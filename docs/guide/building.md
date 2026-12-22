@@ -4,7 +4,16 @@ There is no release yet, and the binary does not do anything useful so far. Buil
 
 ## The compositor
 
-You need a stable Rust toolchain, version 1.89 or newer.
+You need a stable Rust toolchain, version 1.89 or newer, together with a C compiler and `pkg-config`. You also need the development files of these libraries:
+
+- libinput
+- libseat
+- libudev
+- libgbm, which is part of Mesa
+- libwayland
+- libxkbcommon
+
+Most distributions ship them in packages whose names end in `-dev` or `-devel`.
 
 ```sh
 cargo build --release

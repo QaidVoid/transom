@@ -15,6 +15,22 @@ rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[workspace.dependencies]
+smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12", default-features = false, features = [
+  "backend_drm",
+  "backend_egl",
+  "backend_gbm",
+  "backend_libinput",
+  "backend_session_libseat",
+  "backend_udev",
+  "backend_winit",
+  "desktop",
+  "renderer_gl",
+  "renderer_multi",
+  "use_system_lib",
+  "wayland_frontend",
+] }
+
 [workspace.lints.rust]
 missing_docs = "warn"
 unreachable_pub = "warn"
