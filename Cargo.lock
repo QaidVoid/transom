@@ -1385,6 +1385,7 @@ name = "transom"
 version = "0.1.0"
 dependencies = [
  "smithay",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1402,6 +1403,13 @@ version = "0.1.0"
 [[package]]
 name = "transom-test"
 version = "0.1.0"
+dependencies = [
+ "rustix 1.1.7",
+ "smithay",
+ "transom",
+ "wayland-client",
+ "wayland-protocols",
+]
 
 [[package]]
 name = "udev"

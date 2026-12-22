@@ -6,6 +6,11 @@ target="${CARGO_TARGET_DIR:-$PWD/target}"
 logs="$target/gates"
 mkdir -p "$logs"
 
+mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+if [[ -f "$mesa" ]]; then
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$mesa"
+fi
+
 step() {
     local name="$1"
     shift
@@ -39,6 +44,11 @@ git_sources() {
         grep -v 'git+https://github.com/Smithay/smithay'
 }
 
+unsafe_code() {
+    ! grep -rnE '(allow|expect|warn)\((unsafe_code|warnings)' crates --include='*.rs' |
+        grep -v '^crates/transom/src/gl\.rs:'
+}
+
 site() {
     cd docs && bun install --frozen-lockfile && bun run build
 }
@@ -47,6 +57,7 @@ jobs=()
 step format cargo fmt --all -- --check & jobs+=($!)
 step prose-and-comments tests/prose-and-comments.sh & jobs+=($!)
 step git-sources git_sources & jobs+=($!)
+step unsafe-code unsafe_code & jobs+=($!)
 step tests tests_and_binary & jobs+=($!)
 step lint lint & jobs+=($!)
 step api-docs api_docs & jobs+=($!)

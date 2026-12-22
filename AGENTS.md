@@ -35,7 +35,7 @@ Transom is a Wayland compositor and window manager written in Rust. These rules 
 - Avoid allocation in paths that run for every frame or input event. Reuse buffers.
 - Nothing a client, a configuration or another process sends may cause a panic or a hang.
 - Use `expect` only for internal invariants, and write the message as the invariant that was broken.
-- `unsafe` is forbidden in the whole workspace. If it becomes unavoidable, stop and ask first.
+- `unsafe` is denied in the whole workspace. The one exception is `crates/transom/src/gl.rs`, which creates the GL renderer and explains in its doc comments why each call is sound. Ask before using it anywhere else or for anything more.
 - Never copy or translate code from projects under a copyleft license.
 
 ## Comments and documentation

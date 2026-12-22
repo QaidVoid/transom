@@ -16,6 +16,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12", default-features = false, features = [
   "backend_drm",
   "backend_egl",
@@ -30,11 +31,15 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62
   "use_system_lib",
   "wayland_frontend",
 ] }
+thiserror = "2.0"
+transom = { path = "crates/transom" }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
 unreachable_pub = "warn"
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
