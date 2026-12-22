@@ -1,6 +1,8 @@
 # Introduction
 
-Transom is a Wayland compositor and window manager written in Rust. The compositor draws the screen, passes input to your apps and decides where their windows go.
+Your desktop as stained glass: Transom is a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session.
+
+The compositor draws the screen, passes input to your apps and decides where their windows go.
 
 ::: warning Not ready to use
 Transom is in early development. It cannot run a session yet. These pages describe only what works today, and they grow with the project.

@@ -5,7 +5,7 @@
 <h1 align="center">Transom</h1>
 
 <p align="center">
-  A Wayland compositor and window manager, written in Rust.
+  Your desktop as stained glass: a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session.
 </p>
 
 ---

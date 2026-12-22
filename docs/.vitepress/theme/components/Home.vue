@@ -65,7 +65,7 @@ const ideas: { title: string; text: string; drawing: Shape[] }[] = [
       <div class="intro">
         <h1>Every window in&nbsp;its&nbsp;place</h1>
         <p class="lead">
-          Transom is a Wayland compositor and window manager for people who care how their windows are arranged.
+          Your desktop as stained glass: Transom is a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session.
         </p>
         <p class="status">It is in early development, so there is nothing to install yet.</p>
         <VPButton text="Read the introduction" href="/guide/introduction" />

@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitepress'
 
-const description = 'A Wayland compositor and window manager, written in Rust.'
+const description =
+  "Your desktop as stained glass: a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session."
 
 export default defineConfig({
   title: 'Transom',
