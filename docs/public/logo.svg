@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Transom">
+  <path d="M18 50a46 46 0 0 1 92 0v68a6 6 0 0 1-6 6H24a6 6 0 0 1-6-6z" fill="#161b2a"/>
+  <g stroke="#161b2a" stroke-width="5" stroke-linejoin="round">
+    <path d="M64 48H24a40 40 0 0 1 20-34.64z" fill="#f2788f"/>
+    <path d="M64 48 44 13.36a40 40 0 0 1 40 0z" fill="#ffc36b"/>
+    <path d="M64 48 84 13.36A40 40 0 0 1 104 48z" fill="#6cb8f6"/>
+    <path d="M50 48a14 14 0 0 1 28 0z" fill="#fff1d0"/>
+  </g>
+  <rect x="13" y="45" width="102" height="14" rx="5" fill="#161b2a"/>
+  <rect x="17" y="49" width="94" height="6" rx="2" fill="#fff1d0"/>
+  <rect x="25" y="63" width="43" height="54" rx="3" fill="#4a78ec"/>
+  <rect x="73" y="63" width="30" height="24.500" rx="3" fill="#56c7ad"/>
+  <rect x="73" y="92.500" width="30" height="24.500" rx="3" fill="#f2788f"/>
+</svg>

@@ -1,0 +1,110 @@
+:root {
+  --tr-lead: #161b2a;
+  --tr-rose: #f2788f;
+  --tr-lamp: #ffc36b;
+  --tr-sky: #6cb8f6;
+  --tr-cobalt: #4a78ec;
+  --tr-sea: #56c7ad;
+  --tr-cream: #fff1d0;
+  --tr-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 48%);
+
+  --vp-font-family-base: 'Mona Sans Variable', system-ui, sans-serif;
+  --vp-font-family-mono: 'Fira Code Variable', ui-monospace, Menlo, monospace;
+
+  --vp-c-bg: #f6f7fb;
+  --vp-c-bg-alt: #eceef5;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #e9ecf4;
+  --vp-c-text-1: #161b2a;
+  --vp-c-text-2: #495166;
+  --vp-c-text-3: #6a7288;
+  --vp-c-divider: #d7dbe7;
+  --vp-c-border: #c3c9d9;
+  --vp-c-gutter: #d7dbe7;
+
+  --vp-c-brand-1: #2c51bd;
+  --vp-c-brand-2: #3a63d6;
+  --vp-c-brand-3: #4a78ec;
+  --vp-c-brand-soft: rgba(74, 120, 236, 0.14);
+
+  --vp-button-brand-bg: var(--tr-lead);
+  --vp-button-brand-text: var(--tr-cream);
+  --vp-button-brand-hover-bg: #2a3350;
+  --vp-button-brand-hover-text: var(--tr-cream);
+  --vp-button-brand-active-bg: #2a3350;
+  --vp-button-brand-active-text: var(--tr-cream);
+  --vp-nav-logo-height: 28px;
+  --vp-sidebar-bg-color: var(--vp-c-bg);
+}
+
+.dark {
+  --vp-c-bg: #10141f;
+  --vp-c-bg-alt: #0c0f18;
+  --vp-c-bg-elv: #1a2032;
+  --vp-c-bg-soft: #1a2032;
+  --vp-c-text-1: #e8ebf5;
+  --vp-c-text-2: #aab2c8;
+  --vp-c-text-3: #838ca5;
+  --vp-c-divider: #262e44;
+  --vp-c-border: #364060;
+  --vp-c-gutter: #0a0d15;
+
+  --vp-c-brand-1: #9ab6ff;
+  --vp-c-brand-2: #7f9ff7;
+  --vp-c-brand-3: #4a78ec;
+  --vp-c-brand-soft: rgba(110, 148, 255, 0.18);
+
+  --vp-button-brand-bg: var(--tr-lamp);
+  --vp-button-brand-text: var(--tr-lead);
+  --vp-button-brand-hover-bg: #ffd28f;
+  --vp-button-brand-hover-text: var(--tr-lead);
+  --vp-button-brand-active-bg: #ffd28f;
+  --vp-button-brand-active-text: var(--tr-lead);
+}
+
+.VPNav::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--tr-rose) 0 calc(18% - 3px),
+    var(--tr-lead) 0 18%,
+    var(--tr-lamp) 0 calc(30% - 3px),
+    var(--tr-lead) 0 30%,
+    var(--tr-sky) 0 calc(61% - 3px),
+    var(--tr-lead) 0 61%,
+    var(--tr-cobalt) 0 calc(82% - 3px),
+    var(--tr-lead) 0 82%,
+    var(--tr-sea) 0
+  );
+}
+
+.VPNavBar .divider {
+  display: none;
+}
+
+.VPNavBarTitle .title,
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  font-stretch: 112%;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.vp-doc h1 {
+  font-size: 2.5rem;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.VPSidebar {
+  border-right: 1px solid var(--vp-c-divider);
+}
+
+:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 3px;
+}

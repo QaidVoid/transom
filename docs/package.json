@@ -1,0 +1,16 @@
+{
+  "name": "transom-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "@fontsource-variable/fira-code": "5.3.1",
+    "@fontsource-variable/mona-sans": "5.3.1",
+    "vitepress": "1.6.4",
+    "vue": "3.5.44"
+  }
+}
