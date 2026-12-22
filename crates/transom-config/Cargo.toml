@@ -1,0 +1,11 @@
+[package]
+name = "transom-config"
+description = "Typed configuration, hooks and user layouts for Transom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
