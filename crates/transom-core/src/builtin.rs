@@ -20,6 +20,9 @@ pub enum LayoutKind {
     Tile,
     /// One window at a time.
     Monocle,
+    /// Every window floats, apart from those that somebody tiled. The layout
+    /// that the workspace had before arranges these.
+    Floating,
 }
 
 /// Any of the layouts.
@@ -43,7 +46,9 @@ macro_rules! each {
 impl BuiltIn {
     pub(crate) fn new(kind: LayoutKind, settings: &Settings) -> Self {
         match kind {
-            LayoutKind::Scroller => Self::Scroller(Scroller::new(settings.scroller.clone())),
+            LayoutKind::Scroller | LayoutKind::Floating => {
+                Self::Scroller(Scroller::new(settings.scroller.clone()))
+            }
             LayoutKind::Tile => Self::Tile(Tile::new(settings.tile.clone())),
             LayoutKind::Monocle => Self::Monocle(Monocle::default()),
         }

@@ -1,0 +1,441 @@
+use super::*;
+use crate::{
+    Action, Change, Changes, Direction, Input, LayoutKind, NewWindow, OutputId, Refusal, Step,
+    WindowCommand,
+    state::tests::{Desk, number},
+};
+
+impl Desk {
+    fn open_floating(&mut self, width: i32, height: i32) -> WindowId {
+        self.open_as(NewWindow {
+            size: Some(Size { width, height }),
+            floating: Some(true),
+            ..NewWindow::default()
+        })
+    }
+
+    fn open_dialog(&mut self, parent: WindowId) -> WindowId {
+        self.open_as(NewWindow {
+            parent: Some(parent),
+            size: Some(SMALL),
+            ..NewWindow::default()
+        })
+    }
+
+    fn open_as(&mut self, window: NewWindow) -> WindowId {
+        self.apply(Input::WindowOpened(window)).new_window.unwrap()
+    }
+
+    fn float(&mut self, window: WindowId, command: FloatCommand) -> Changes {
+        self.act(Action::Float {
+            window: Some(window),
+            command,
+        })
+    }
+
+    fn resize_output(&mut self, output: OutputId, width: i32, height: i32) {
+        let area = Rect::new(0, 0, width, height);
+        self.apply(Input::OutputChanged {
+            output,
+            area,
+            usable: area,
+        });
+    }
+
+    fn own(&mut self, window: WindowId, parent: Option<WindowId>) -> Result<Changes, Refusal> {
+        self.try_apply(Input::WindowOwned { window, parent })
+    }
+
+    fn is_floating(&self, window: WindowId) -> bool {
+        self.state.window(window).unwrap().is_floating
+    }
+
+    /// The windows of the current workspace from the lowest to the highest.
+    fn order(&self) -> Vec<WindowId> {
+        let plan = self.plan(self.state.current_workspace());
+        plan.placements.iter().map(|other| other.window).collect()
+    }
+}
+
+const SMALL: Size = Size {
+    width: 300,
+    height: 200,
+};
+
+fn desk() -> (Desk, OutputId) {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let output = desk.plug("A");
+    (desk, output)
+}
+
+#[test]
+fn a_window_stays_in_its_corner_when_the_output_changes() {
+    let (mut desk, output) = desk();
+    let window = desk.open_floating(400, 300);
+    assert_eq!(desk.rect(window), Rect::new(760, 390, 400, 300));
+    desk.resize_output(output, 2560, 1440);
+    assert_eq!(desk.rect(window), Rect::new(1080, 570, 400, 300));
+
+    let by = Point { x: 1070, y: 560 };
+    desk.float(window, FloatCommand::MoveBy(by));
+    assert_eq!(desk.rect(window), Rect::new(2150, 1130, 400, 300));
+    desk.resize_output(output, 1280, 720);
+    assert_eq!(desk.rect(window), Rect::new(870, 410, 400, 300));
+}
+
+#[test]
+fn a_window_that_is_larger_than_its_output_stays_in_reach_and_returns() {
+    let (mut desk, output) = desk();
+    let window = desk.open_as(NewWindow {
+        floating: Some(true),
+        spot: Some(Spot {
+            x: Anchor::Start(1500),
+            y: Anchor::Start(900),
+            size: Some((Length::Pixels(400), Length::Pixels(30))),
+        }),
+        ..NewWindow::default()
+    });
+    let before = desk.rect(window);
+    for (width, height) in [(800, 600), (300, 10), (20, 2000)] {
+        desk.resize_output(output, width, height);
+        let area = Rect::new(0, 0, width, height);
+        let reach = i64::from(width.min(48)) * i64::from(height.min(24));
+        assert!(desk.rect(window).common(area) >= reach, "{width} {height}");
+    }
+    desk.resize_output(output, 1920, 1080);
+    assert_eq!(desk.rect(window), before);
+
+    let far = i32::MAX;
+    for (x, y) in [(far, far), (-far, 0), (0, -far), (i32::MIN, i32::MIN)] {
+        desk.float(window, FloatCommand::MoveBy(Point { x, y }));
+        assert!(desk.rect(window).common(Rect::new(0, 0, 1920, 1080)) >= 48 * 24);
+    }
+}
+
+#[test]
+fn a_size_that_is_a_share_follows_the_output() {
+    let (mut desk, output) = desk();
+    let window = desk.open_floating(400, 300);
+    let half = Change::To(Length::Share(500_000));
+    desk.change(WindowCommand::Width(half));
+    assert_eq!(desk.rect(window), Rect::new(480, 390, 960, 300));
+    desk.resize_output(output, 1000, 1080);
+    assert_eq!(desk.rect(window), Rect::new(250, 390, 500, 300));
+}
+
+#[test]
+fn a_window_that_floats_for_a_while_gets_both_places_back() {
+    let (mut desk, _) = desk();
+    let windows = [desk.open(), desk.open(), desk.open()];
+    desk.act(Action::Focus(Step::Toward(Direction::Left)));
+    desk.change(WindowCommand::CycleWidth { forward: true });
+    let tiled = desk.rect(windows[1]);
+
+    desk.float(windows[1], FloatCommand::Toggle);
+    assert_eq!(desk.rect(windows[2]).left(), desk.rect(windows[0]).right());
+    desk.apply(Input::WindowSized {
+        window: windows[1],
+        size: SMALL,
+    });
+    desk.float(windows[1], FloatCommand::MoveBy(Point { x: 123, y: 45 }));
+    let floating = desk.rect(windows[1]);
+    assert_eq!((floating.width(), floating.height()), (300, 200));
+
+    desk.float(windows[1], FloatCommand::Toggle);
+    assert_eq!(desk.rect(windows[1]), tiled);
+    desk.apply(Input::WindowSized {
+        window: windows[1],
+        size: Size {
+            width: tiled.width(),
+            height: tiled.height(),
+        },
+    });
+    desk.float(windows[1], FloatCommand::Set(true));
+    assert_eq!(desk.rect(windows[1]), floating);
+}
+
+#[test]
+fn a_client_that_rounds_its_size_does_not_make_the_window_drift() {
+    let (mut desk, _) = desk();
+    let window = desk.open_floating(400, 300);
+    let right = desk.rect(window).right();
+    for by in [-7, -13, 5, -1, 16] {
+        desk.float(
+            window,
+            FloatCommand::ResizeBy {
+                x: Grip::Start,
+                y: Grip::None,
+                by: Point { x: by, y: 9 },
+            },
+        );
+        let asked = desk.rect(window);
+        let size = Size {
+            width: asked.width() / 10 * 10,
+            height: 300,
+        };
+        desk.apply(Input::WindowSized { window, size });
+        let plan = desk.plan(desk.state.current_workspace());
+        let covered = desk.state.covered(plan.placement(window).unwrap());
+        assert_eq!((covered.width(), covered.right()), (size.width, right));
+        assert_eq!(desk.rect(window), asked);
+    }
+    assert_eq!(desk.rect(window), Rect::new(760, 390, 400, 300));
+}
+
+#[test]
+fn an_edge_stops_where_the_program_accepts_no_other_size() {
+    let (mut desk, _) = desk();
+    let window = desk.open_floating(400, 300);
+    let size = |width, height| Size { width, height };
+    desk.apply(Input::WindowLimited {
+        window,
+        limits: Limits {
+            min: size(200, 0),
+            max: size(500, 0),
+        },
+    });
+    let mut drag = |x| {
+        let by = Point { x, y: 0 };
+        let (x, y) = (Grip::Start, Grip::None);
+        desk.float(window, FloatCommand::ResizeBy { x, y, by });
+        let rect = desk.rect(window);
+        (rect.left(), rect.right())
+    };
+    assert_eq!(drag(5000), (960, 1160));
+    assert_eq!(drag(-5000), (660, 1160));
+}
+
+#[test]
+fn windows_float_by_themselves_when_tiling_makes_no_sense() {
+    let (mut desk, _) = desk();
+    let limits = Limits {
+        min: SMALL,
+        max: SMALL,
+    };
+    let fixed = NewWindow {
+        limits,
+        ..NewWindow::default()
+    };
+    let splash = desk.open_as(fixed.clone());
+    let tiled = desk.open_as(NewWindow {
+        floating: Some(false),
+        ..fixed
+    });
+    let main = desk.open();
+    let dialog = desk.open_dialog(main);
+    let floating = [splash, tiled, main, dialog].map(|window| desk.is_floating(window));
+    assert_eq!(floating, [true, false, false, true]);
+    assert_eq!(desk.rect(splash).width(), 300);
+}
+
+#[test]
+fn a_floating_workspace_places_windows_beside_each_other() {
+    let (mut desk, _) = desk();
+    let workspace = desk.state.current_workspace();
+    let tiled = [desk.open(), desk.open()];
+    let before = desk.plan(workspace);
+    desk.act(Action::SetLayout {
+        workspace: number(1),
+        layout: LayoutKind::Floating,
+    });
+    for window in tiled {
+        assert!(desk.is_floating(window));
+        desk.apply(Input::WindowSized {
+            window,
+            size: SMALL,
+        });
+    }
+    let windows: Vec<_> = (0..10).map(|_| desk.open_floating(300, 200)).collect();
+    for (index, window) in windows.iter().enumerate() {
+        let rect = desk.rect(*window);
+        assert!(Rect::new(0, 0, 1920, 1080).common(rect) == 300 * 200);
+        for other in tiled.iter().chain(&windows[index + 1..]) {
+            assert!(!rect.overlaps(desk.rect(*other)));
+        }
+    }
+
+    for window in windows {
+        desk.apply(Input::WindowClosed(window));
+    }
+    desk.act(Action::SetLayout {
+        workspace: number(1),
+        layout: LayoutKind::Scroller,
+    });
+    assert_eq!(desk.plan(workspace), before);
+}
+
+#[test]
+fn large_windows_do_not_hide_each_other_exactly() {
+    let (mut desk, _) = desk();
+    let windows: Vec<_> = (0..5).map(|_| desk.open_floating(1800, 1000)).collect();
+    let mut corners: Vec<_> = windows
+        .iter()
+        .map(|window| (desk.rect(*window).left(), desk.rect(*window).top()))
+        .collect();
+    corners.sort_unstable();
+    corners.dedup();
+    assert_eq!(corners.len(), 5);
+}
+
+#[test]
+fn a_dialog_opens_where_its_parent_is_and_above_it() {
+    let (mut desk, _) = desk();
+    let parent = desk.open_floating(600, 400);
+    desk.float(parent, FloatCommand::MoveBy(Point { x: -300, y: 100 }));
+    let other = desk.open_floating(500, 500);
+    desk.show(2);
+    let elsewhere = NewWindow {
+        workspace: number(2),
+        parent: Some(parent),
+        size: Some(SMALL),
+        ..NewWindow::default()
+    };
+    let dialog = desk.open_as(elsewhere);
+    assert_eq!(desk.home(dialog), 1);
+    assert_eq!(desk.rect(dialog).center(), desk.rect(parent).center());
+
+    desk.show(1);
+    assert_eq!(desk.order(), [parent, dialog, other]);
+    desk.float(other, FloatCommand::Lower);
+    assert_eq!(desk.order(), [other, parent, dialog]);
+    desk.float(dialog, FloatCommand::Lower);
+    assert_eq!(desk.order(), [parent, dialog, other]);
+    desk.float(dialog, FloatCommand::Raise);
+    assert_eq!(desk.order(), [other, parent, dialog]);
+}
+
+#[test]
+fn a_dialog_goes_where_its_parent_goes_and_takes_it_along() {
+    let (mut desk, _) = desk();
+    let parent = desk.open();
+    let dialog = desk.open_dialog(parent);
+    let nested = desk.open_dialog(dialog);
+    let homes = |desk: &Desk| [parent, dialog, nested].map(|window| desk.home(window));
+    desk.act(Action::SendToWorkspace {
+        window: Some(parent),
+        whole_group: true,
+        workspace: number(2),
+        follow: false,
+    });
+    assert_eq!(homes(&desk), [2; 3]);
+    desk.act(Action::SendToWorkspace {
+        window: Some(dialog),
+        whole_group: false,
+        workspace: number(1),
+        follow: false,
+    });
+    assert_eq!(homes(&desk), [1; 3]);
+    assert_eq!(desk.order(), [parent, dialog, nested]);
+}
+
+#[test]
+fn a_dialog_is_seen_only_with_its_parent() {
+    let (mut desk, _) = desk();
+    let parent = desk.open();
+    let dialog = desk.open_dialog(parent);
+    desk.act(Action::SetLayout {
+        workspace: number(1),
+        layout: LayoutKind::Monocle,
+    });
+    assert!(desk.is_visible(parent) && desk.is_visible(dialog));
+    let other = desk.open();
+    assert!(!desk.is_visible(parent) && !desk.is_visible(dialog));
+
+    desk.apply(Input::WindowClosed(other));
+    assert_eq!(desk.state.focused_window(), Some(dialog));
+    assert!(desk.is_visible(parent) && desk.is_visible(dialog));
+    desk.apply(Input::WindowClosed(dialog));
+    assert_eq!(desk.state.focused_window(), Some(parent));
+}
+
+#[test]
+fn a_parent_that_is_named_late_gathers_its_dialog() {
+    let (mut desk, _) = desk();
+    let parent = desk.open_on(number(2));
+    let window = desk.open();
+    let nested = desk.open_dialog(window);
+    desk.own(window, Some(parent)).unwrap();
+    assert_eq!([window, nested].map(|window| desk.home(window)), [2, 2]);
+    assert!(desk.is_floating(window));
+
+    let next = desk.open();
+    desk.own(window, Some(next)).unwrap();
+    assert_eq!([window, nested].map(|window| desk.home(window)), [1, 1]);
+
+    let before = desk.rect(window);
+    desk.own(window, None).unwrap();
+    assert_eq!((desk.home(window), desk.rect(window)), (1, before));
+    assert!(desk.is_floating(window));
+}
+
+#[test]
+fn a_dialog_outlives_the_window_it_belongs_to() {
+    let (mut desk, _) = desk();
+    let main = desk.open();
+    let dialog = desk.open_dialog(main);
+    let nested = desk.open_dialog(dialog);
+    let before = desk.rect(nested);
+
+    desk.apply(Input::WindowClosed(dialog));
+    assert_eq!(desk.state.window(nested).unwrap().parent, Some(main));
+    desk.apply(Input::WindowClosed(main));
+    assert_eq!(desk.state.window(nested).unwrap().parent, None);
+    assert!(desk.is_floating(nested) && desk.is_visible(nested));
+    assert_eq!(desk.rect(nested), before);
+}
+
+#[test]
+fn windows_cannot_belong_to_each_other_in_a_circle_or_without_end() {
+    let (mut desk, _) = desk();
+    let first = desk.open();
+    let second = desk.open_dialog(first);
+    let third = desk.open_dialog(second);
+    for (window, parent) in [(first, first), (first, second), (first, third)] {
+        assert_eq!(desk.own(window, Some(parent)), Err(Refusal::OwnParent));
+    }
+
+    let mut top = first;
+    let refused = (0..200).find_map(|_| {
+        let above = desk.open();
+        let result = desk.own(top, Some(above));
+        top = above;
+        result.err()
+    });
+    assert_eq!(refused, Some(Refusal::NestedTooDeep));
+    let mut last = third;
+    for _ in 0..200 {
+        last = desk.open_dialog(last);
+    }
+}
+
+#[test]
+fn the_focus_goes_between_floating_windows_and_to_the_tiles() {
+    let (mut desk, _) = desk();
+    let tiled = desk.open();
+    let left = desk.open_floating(400, 300);
+    let right = desk.open_floating(400, 300);
+    desk.float(left, FloatCommand::MoveBy(Point { x: -100, y: 0 }));
+    desk.float(right, FloatCommand::Place(Spot::default()));
+    let mut focus = |action| {
+        desk.act(action);
+        desk.state.focused_window().unwrap()
+    };
+    let toward = |direction| Action::Focus(Step::Toward(direction));
+    assert_eq!(focus(toward(Direction::Left)), left);
+    assert_eq!(focus(toward(Direction::Left)), left);
+    assert_eq!(focus(toward(Direction::Right)), right);
+    assert_eq!(focus(Action::FocusOtherLayer), tiled);
+    assert_eq!(focus(Action::FocusOtherLayer), right);
+}
+
+#[test]
+fn a_dialog_that_somebody_tiles_goes_beside_the_window_used_last() {
+    let (mut desk, _) = desk();
+    let first = desk.open();
+    let last = desk.open();
+    desk.act(Action::Focus(Step::First));
+    let dialog = desk.open_dialog(first);
+    desk.float(dialog, FloatCommand::Set(false));
+    let left = |window| desk.rect(window).left();
+    assert!(left(first) < left(dialog) && left(dialog) < left(last));
+}

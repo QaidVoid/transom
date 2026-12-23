@@ -61,11 +61,15 @@ pub enum ActionKind {
     MoveBoundary,
     /// [`Action::SetLayout`]
     SetLayout,
+    /// [`Action::Float`]
+    Float,
+    /// [`Action::FocusOtherLayer`]
+    FocusOtherLayer,
 }
 
 impl ActionKind {
     /// Every kind of action.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::ShowWorkspace,
         Self::SendToWorkspace,
         Self::ReorderWorkspace,
@@ -78,6 +82,8 @@ impl ActionKind {
         Self::MoveView,
         Self::MoveBoundary,
         Self::SetLayout,
+        Self::Float,
+        Self::FocusOtherLayer,
     ];
 }
 
@@ -97,6 +103,8 @@ impl Action {
             Self::MoveView { .. } => ActionKind::MoveView,
             Self::MoveBoundary { .. } => ActionKind::MoveBoundary,
             Self::SetLayout { .. } => ActionKind::SetLayout,
+            Self::Float { .. } => ActionKind::Float,
+            Self::FocusOtherLayer => ActionKind::FocusOtherLayer,
         }
     }
 }

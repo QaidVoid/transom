@@ -344,7 +344,10 @@ impl Scroller {
             }
             WindowCommand::Width(change) => {
                 let now = self.width(&self.columns[index], input);
-                self.set_width(index, change.apply(now, input.area.width(), input.gap));
+                let set = self.columns[index].width;
+                let set = set.unwrap_or(self.settings.default_width);
+                let width = change.apply(Some(set), now, input.area.width(), input.gap);
+                self.set_width(index, width);
             }
             WindowCommand::CycleWidth { forward } => {
                 let now = self.width(&self.columns[index], input);
@@ -361,8 +364,12 @@ impl Scroller {
             WindowCommand::FillWidth => self.fill_width(index, input),
             WindowCommand::Height(change) => {
                 let (now, space) = self.height(index, window, input);
-                self.columns[index].heights[row] =
-                    Height::Fixed(change.apply(now, space, input.gap));
+                let height = &mut self.columns[index].heights[row];
+                let set = match *height {
+                    Height::Fixed(length) => Some(length),
+                    Height::Auto(_) => None,
+                };
+                *height = Height::Fixed(change.apply(set, now, space, input.gap));
             }
             WindowCommand::CycleHeight { forward } => {
                 let (now, space) = self.height(index, window, input);

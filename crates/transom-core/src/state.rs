@@ -7,13 +7,19 @@ use std::{
 
 use crate::{
     builtin::{BuiltIn, LayoutKind},
-    geometry::{Rect, Size, nearest},
+    floating::{
+        FloatCommand, Grip, Limits, Spot, dragged, free_place, in_order, sized, within_reach,
+    },
+    geometry::{Direction, Point, Rect, Size, nearest, nearest_center},
     id::{Ids, OutputId, WindowId, WorkspaceId},
     input::{
-        Action, Changes, FixedWorkspace, Input, NewOutput, Origin, OutputIdentity, OutputRef,
-        Refusal, Settings, WorkspaceRef,
+        Action, Changes, FixedWorkspace, Input, NewOutput, NewWindow, Origin, OutputIdentity,
+        OutputRef, Refusal, Settings, WorkspaceRef,
     },
-    layout::{Arrangement, Group, Layout, LayoutCommand, Plan, Step, Target as Place, WindowInfo},
+    layout::{
+        Arrangement, Group, Layout, LayoutCommand, Length, Placement, Plan, Step, Target as Place,
+        WindowCommand, WindowInfo,
+    },
     permission::{Allowed, Permissions},
     workspace::{MAX_WORKSPACE_NUMBER, Strip, Workspace},
 };
@@ -67,9 +73,29 @@ pub struct Window {
     pub home: WorkspaceId,
     /// Who chose the workspace.
     pub placed_by: Origin,
-    /// The smallest size that it can take.
-    pub min: Size,
+    /// The sizes that its program accepts.
+    pub limits: Limits,
+    /// The window it belongs to. Both are always on the same workspace.
+    pub parent: Option<WindowId>,
+    /// Whether it lies above the tiles.
+    pub is_floating: bool,
+    /// Where it floats, or none until its size is known.
+    pub spot: Option<Spot>,
+    /// The size that its program gave it.
+    pub size: Option<Size>,
+    /// The size that its program likes when it floats.
+    natural: Option<Size>,
+    /// Whether it floats or not because somebody said so.
+    has_own_placement: bool,
+    /// The edges that were dragged last.
+    grips: [Grip; 2],
 }
+
+/// How far a floating window moves in one step.
+const STEP: i32 = 50;
+
+/// How many windows can belong to each other in one line.
+const MAX_NESTING: usize = 32;
 
 /// What a layout is told about its workspace.
 struct Scene {
@@ -136,12 +162,21 @@ impl State {
             } => self.change_output(output, area, usable, &mut changes)?,
             Input::OutputRemoved(output) => self.remove_output(output, &mut changes)?,
             Input::Configured(settings) => self.configure(settings, &mut changes)?,
-            Input::WindowOpened {
-                workspace,
-                select,
-                origin,
-            } => self.open_window(&workspace, select, origin, &mut changes),
-            Input::WindowLimited { window, min } => self.limit(window, min, &mut changes)?,
+            Input::WindowOpened(window) => self.open_window(window, &mut changes),
+            Input::WindowLimited { window, limits } => {
+                self.update(window, &mut changes, |window| window.limits = limits)?;
+            }
+            Input::WindowSized { window, size } => {
+                self.update(window, &mut changes, |window| {
+                    window.size = Some(size);
+                    if window.is_floating {
+                        window.natural = Some(size);
+                    }
+                })?;
+            }
+            Input::WindowOwned { window, parent } => {
+                self.set_parent(window, parent, &mut changes)?;
+            }
             Input::WindowClosed(window) => self.close_window(window, &mut changes)?,
             Input::Action {
                 action,
@@ -151,6 +186,7 @@ impl State {
         }
         self.settle(&mut changes);
         self.reveal_selected(&mut changes);
+        self.find_spots(&mut changes);
         changes.focus = before != (self.active, self.focused_window());
         Ok(changes)
     }
@@ -208,10 +244,88 @@ impl State {
     /// no space for them.
     pub fn arrange(&self, id: WorkspaceId, plan: &mut Plan) {
         plan.clear();
-        if let Some(workspace) = self.workspaces.get(&id) {
-            let scene = self.scene(id);
-            workspace.layout.arrange(&scene.arrangement(), plan);
+        if self.workspaces.contains_key(&id) {
+            self.arrange_tiles(id, plan);
+            self.arrange_floating(id, plan);
         }
+    }
+
+    /// The space that a window covers with the size its program gave it. This
+    /// may be less or more than what it should fill.
+    pub fn covered(&self, placement: &Placement) -> Rect {
+        let window = &self.windows[&placement.window];
+        let grips = if window.is_floating {
+            window.grips
+        } else {
+            Default::default()
+        };
+        match window.size {
+            Some(size) => sized(placement.rect, size, grips),
+            None => placement.rect,
+        }
+    }
+
+    fn arrange_tiles(&self, id: WorkspaceId, plan: &mut Plan) {
+        let scene = self.scene(id);
+        let layout = &self.workspaces[&id].layout;
+        layout.arrange(&scene.arrangement(), plan);
+    }
+
+    /// Adds the floating windows above the tiles. A dialog can be seen only
+    /// when its parent can.
+    fn arrange_floating(&self, id: WorkspaceId, plan: &mut Plan) {
+        let area = self.usable(id);
+        if area.is_empty() {
+            return;
+        }
+        for window in self.stacked(id) {
+            let parent = self.windows[&window].parent;
+            let is_visible = parent.is_none_or(|parent| {
+                let mut others = plan.placements.iter();
+                others.any(|other| other.window == parent && other.is_visible)
+            });
+            plan.placements.push(Placement {
+                window,
+                rect: self.floating_rect(window, area),
+                is_visible,
+            });
+        }
+    }
+
+    /// The floating windows of a workspace from the lowest to the highest.
+    fn stacked(&self, id: WorkspaceId) -> Vec<WindowId> {
+        in_order(&self.workspaces[&id].stack, |window| {
+            let parents = self.ancestors(window);
+            parents
+                .skip(1)
+                .find(|parent| self.windows[parent].is_floating)
+        })
+    }
+
+    fn floating_rect(&self, id: WindowId, area: Rect) -> Rect {
+        let window = &self.windows[&id];
+        let spot = window.spot.unwrap_or_default();
+        spot.resolve(area, window.natural, window.limits)
+    }
+
+    /// The part of its output that a workspace can use.
+    fn usable(&self, id: WorkspaceId) -> Rect {
+        let output = self.workspaces[&id].output;
+        output.map_or(Rect::default(), |output| self.outputs[&output].usable)
+    }
+
+    /// The window, its parent, the parent of that and so on.
+    fn ancestors(&self, id: WindowId) -> impl Iterator<Item = WindowId> {
+        iter::successors(Some(id), |id| self.windows[id].parent)
+    }
+
+    /// The windows, everything they belong to, and everything that belongs to
+    /// any of these.
+    fn family(&self, windows: &[WindowId]) -> BTreeSet<WindowId> {
+        let root = |id: WindowId| self.ancestors(id).last();
+        let roots: BTreeSet<_> = windows.iter().map(|id| root(*id)).collect();
+        let all = self.windows.keys().copied();
+        all.filter(|id| roots.contains(&root(*id))).collect()
     }
 
     fn act(
@@ -281,8 +395,26 @@ impl State {
             }
             Action::ChangeWindow { window, command } => {
                 let window = self.find_window(window, allowed)?;
-                let home = self.windows[&window].home;
-                self.command(home, LayoutCommand::Window(window, command), changes);
+                if self.windows[&window].is_floating {
+                    self.change_floating(window, command, changes);
+                } else {
+                    let home = self.windows[&window].home;
+                    self.command(home, LayoutCommand::Window(window, command), changes);
+                }
+            }
+            Action::Float { window, command } => {
+                let window = self.find_window(window, allowed)?;
+                self.float(window, command, changes);
+            }
+            Action::FocusOtherLayer => {
+                let id = self.find_existing(&WorkspaceRef::Current, allowed)?;
+                let windows = &self.workspaces[&id].windows;
+                let floats = |id: &WindowId| self.windows[id].is_floating;
+                let now = windows.last().is_some_and(floats);
+                let other = windows.iter().rev().find(|window| floats(window) != now);
+                if let Some(other) = other.copied() {
+                    self.select(other);
+                }
             }
             Action::MoveView { workspace, change } => {
                 let id = self.find_existing(&workspace, allowed)?;
@@ -494,7 +626,17 @@ impl State {
     }
 
     fn set_layout(&mut self, id: WorkspaceId, kind: LayoutKind, changes: &mut Changes) {
-        if self.workspaces[&id].layout.kind() == kind {
+        let floats = kind == LayoutKind::Floating;
+        let workspace = self.workspace_mut(id);
+        if workspace.is_floating != floats {
+            workspace.is_floating = floats;
+            changes.windows = true;
+            for window in workspace.windows.clone() {
+                self.follow_workspace(window);
+            }
+            self.touch(id, changes);
+        }
+        if floats || self.workspaces[&id].layout.kind() == kind {
             return;
         }
         let scene = self.scene(id);
@@ -512,28 +654,38 @@ impl State {
         self.touch(id, changes);
     }
 
-    fn open_window(
-        &mut self,
-        workspace: &WorkspaceRef,
-        select: bool,
-        placed_by: Origin,
-        changes: &mut Changes,
-    ) {
-        let target = self
-            .find(workspace, &Allowed::All)
-            .unwrap_or_else(|_| Target::Existing(self.current_workspace()));
-        let home = self.obtain(target, changes);
+    fn open_window(&mut self, new: NewWindow, changes: &mut Changes) {
+        let parent = new.parent.filter(|parent| {
+            self.windows.contains_key(parent) && self.ancestors(*parent).count() < MAX_NESTING
+        });
+        let home = match parent {
+            Some(parent) => self.windows[&parent].home,
+            None => {
+                let target = self
+                    .find(&new.workspace, &Allowed::All)
+                    .unwrap_or_else(|_| Target::Existing(self.current_workspace()));
+                self.obtain(target, changes)
+            }
+        };
         let id = self.ids.window();
-        self.place(id.into(), home);
         let window = Window {
             home,
-            placed_by,
-            min: Size::default(),
+            placed_by: new.origin,
+            limits: new.limits,
+            parent,
+            is_floating: false,
+            spot: new.spot,
+            size: None,
+            natural: new.size,
+            has_own_placement: new.floating.is_some(),
+            grips: Default::default(),
         };
         self.windows.insert(id, window);
-        let windows = &mut self.workspace_mut(home).windows;
-        let place = if select { windows.len() } else { 0 };
-        windows.insert(place, id);
+        self.set_floating(id, new.floating.unwrap_or(self.floats_by_default(id)));
+        self.workspace_mut(home).windows.insert(0, id);
+        if new.select {
+            self.select(id);
+        }
         changes.new_window = Some(id);
         changes.windows = true;
         self.touch(home, changes);
@@ -543,21 +695,95 @@ impl State {
         let window = self.windows.remove(&id).ok_or(Refusal::NoSuchWindow)?;
         let home = self.workspace_mut(window.home);
         home.windows.retain(|other| *other != id);
+        home.stack.retain(|other| *other != id);
         home.layout.take(id, false);
+        for child in self.windows.values_mut() {
+            if child.parent == Some(id) {
+                child.parent = window.parent;
+                child.has_own_placement |= window.parent.is_none();
+            }
+        }
         changes.windows = true;
         self.touch(window.home, changes);
         Ok(())
     }
 
-    fn limit(&mut self, id: WindowId, min: Size, changes: &mut Changes) -> Result<(), Refusal> {
+    fn update(
+        &mut self,
+        id: WindowId,
+        changes: &mut Changes,
+        change: impl FnOnce(&mut Window),
+    ) -> Result<(), Refusal> {
         let window = self.windows.get_mut(&id).ok_or(Refusal::NoSuchWindow)?;
-        if window.min != min {
-            window.min = min;
-            let home = window.home;
+        let before = window.clone();
+        change(window);
+        if *window != before {
             changes.windows = true;
-            self.touch(home, changes);
+            self.touch(before.home, changes);
         }
         Ok(())
+    }
+
+    /// Makes a window belong to another one, and brings it there with
+    /// everything that belongs to it.
+    fn set_parent(
+        &mut self,
+        id: WindowId,
+        parent: Option<WindowId>,
+        changes: &mut Changes,
+    ) -> Result<(), Refusal> {
+        let window = self.windows.get(&id).ok_or(Refusal::NoSuchWindow)?;
+        let (home, before) = (window.home, window.parent);
+        if before == parent {
+            return Ok(());
+        }
+        if let Some(parent) = parent {
+            if !self.windows.contains_key(&parent) {
+                return Err(Refusal::NoSuchWindow);
+            }
+            if self.ancestors(parent).any(|ancestor| ancestor == id) {
+                return Err(Refusal::OwnParent);
+            }
+            let all = self.windows.keys();
+            let depth = |other: &WindowId| self.ancestors(*other).position(|other| other == id);
+            let below = all.filter_map(depth).max().unwrap_or(0) + 1;
+            if self.ancestors(parent).count() + below > MAX_NESTING {
+                return Err(Refusal::NestedTooDeep);
+            }
+        }
+        let was_selected = self.workspaces[&home].selected() == Some(id);
+        self.window_mut(id).parent = None;
+        let family = self.family(&[id]);
+        let window = self.window_mut(id);
+        window.parent = parent;
+        match parent {
+            Some(parent) => {
+                let origin = window.placed_by;
+                let target = self.windows[&parent].home;
+                self.relocate(&family, home, target, origin, changes);
+                if !self.windows[&id].has_own_placement {
+                    self.set_floating(id, true);
+                }
+                if was_selected {
+                    self.select(id);
+                }
+            }
+            None => window.has_own_placement = true,
+        }
+        changes.windows = true;
+        self.touch(home, changes);
+        Ok(())
+    }
+
+    /// Makes a window the selected one of its workspace. The ones it belongs
+    /// to come right after it.
+    fn select(&mut self, id: WindowId) {
+        let mut line: Vec<_> = self.ancestors(id).collect();
+        line.reverse();
+        let home = self.windows[&id].home;
+        let workspace = self.workspace_mut(home);
+        workspace.windows.retain(|window| !line.contains(window));
+        workspace.windows.extend(line);
     }
 
     fn send_window(
@@ -572,52 +798,264 @@ impl State {
         if source == target {
             return;
         }
-        let home = self.workspace_mut(source);
-        let group = home
-            .layout
-            .take(id, whole_group)
-            .expect("the layout has every window of its workspace");
-        let (mut moved, left): (Vec<_>, Vec<_>) = std::mem::take(&mut home.windows)
-            .into_iter()
-            .partition(|window| group.windows.contains(window));
-        home.windows = left;
-        self.place(group, target);
-        for window in &moved {
-            let window = self.windows.get_mut(window).expect("the window is open");
-            (window.home, window.placed_by) = (target, origin);
+        let mut groups = self.workspaces[&source].layout.groups().into_iter();
+        let is_tiled = !self.windows[&id].is_floating;
+        let group = groups.find(|group| whole_group && is_tiled && group.windows.contains(&id));
+        let windows = group.map_or(vec![id], |group| group.windows);
+        self.relocate(&self.family(&windows), source, target, origin, changes);
+        self.select(id);
+    }
+
+    /// Moves windows to another workspace. Groups that move as a whole stay
+    /// together.
+    fn relocate(
+        &mut self,
+        moved: &BTreeSet<WindowId>,
+        source: WorkspaceId,
+        target: WorkspaceId,
+        origin: Origin,
+        changes: &mut Changes,
+    ) {
+        if source == target {
+            return;
         }
-        self.workspace_mut(target).windows.append(&mut moved);
+        let home = self.workspace_mut(source);
+        let mut groups = Vec::new();
+        for group in home.layout.groups() {
+            let is_whole = group.windows.iter().all(|window| moved.contains(window));
+            let leaving = group.windows.iter().filter(|window| moved.contains(window));
+            let count = if is_whole { 1 } else { usize::MAX };
+            for window in leaving.take(count) {
+                groups.extend(home.layout.take(*window, is_whole));
+            }
+        }
+        let split = |windows: &mut Vec<WindowId>| -> Vec<_> {
+            let is_moved = |window: &WindowId| moved.contains(window);
+            let (moved, left) = std::mem::take(windows).into_iter().partition(is_moved);
+            *windows = left;
+            moved
+        };
+        let (windows, stack) = (split(&mut home.windows), split(&mut home.stack));
+
+        let mut near = None;
+        for group in groups {
+            let last = group.windows.last().copied();
+            self.insert_tiles(group, target, near);
+            near = last;
+        }
+        let home = self.workspace_mut(target);
+        home.windows.extend(&windows);
+        home.stack.extend(stack);
+        for id in windows {
+            let window = self.window_mut(id);
+            (window.home, window.placed_by) = (target, origin);
+            self.follow_workspace(id);
+        }
         changes.windows = true;
         self.touch(source, changes);
         self.touch(target, changes);
     }
 
-    /// Gives windows a place in the layout, next to the selected one.
-    fn place(&mut self, group: Group, target: WorkspaceId) {
+    /// Gives windows a place in the layout, next to one of them or else to
+    /// the tiled one that was used last.
+    fn insert_tiles(&mut self, group: Group, target: WorkspaceId, near: Option<WindowId>) {
         let scene = self.scene(target);
-        let near = Place::Default(scene.focused);
+        let mut tiled = self.workspaces[&target].windows.iter().rev();
+        let last = tiled.find(|id| !self.windows[id].is_floating && !group.windows.contains(id));
+        let near = Place::Default(near.or(last.copied()));
         let layout = &mut self.workspace_mut(target).layout;
         layout.insert(group, near, &scene.arrangement());
     }
 
+    /// Whether a window floats when nobody chose anything for it.
+    fn floats_by_default(&self, id: WindowId) -> bool {
+        let window = &self.windows[&id];
+        window.parent.is_some()
+            || window.limits.is_fixed()
+            || self.workspaces[&window.home].is_floating
+    }
+
+    fn follow_workspace(&mut self, id: WindowId) {
+        if !self.windows[&id].has_own_placement {
+            self.set_floating(id, self.floats_by_default(id));
+        }
+    }
+
+    /// Makes a window float or tiles it. It needs a place in the layout only
+    /// when it is tiled for the first time.
+    fn set_floating(&mut self, id: WindowId, floating: bool) {
+        self.window_mut(id).is_floating = floating;
+        let home = self.windows[&id].home;
+        let workspace = self.workspace_mut(home);
+        let is_stacked = workspace.stack.contains(&id);
+        if floating && !is_stacked {
+            workspace.stack.push(id);
+        } else if !floating {
+            workspace.stack.retain(|window| *window != id);
+            let groups = workspace.layout.groups();
+            if !groups.iter().any(|group| group.windows.contains(&id)) {
+                self.insert_tiles(id.into(), home, None);
+            }
+        }
+    }
+
+    fn float(&mut self, id: WindowId, command: FloatCommand, changes: &mut Changes) {
+        let is_floating = self.windows[&id].is_floating;
+        let home = self.windows[&id].home;
+        let area = self.usable(home);
+        let window = self.windows[&id].clone();
+        let (stack, order) = (self.workspaces[&home].stack.clone(), self.stacked(home));
+        match command {
+            FloatCommand::Set(floating) => self.choose_floating(id, floating),
+            FloatCommand::Toggle => self.choose_floating(id, !is_floating),
+            FloatCommand::Place(spot) => self.window_mut(id).spot = Some(spot),
+            FloatCommand::MoveBy(by) if is_floating && !area.is_empty() => {
+                let old = self.floating_rect(id, area);
+                let at = Point {
+                    x: old.left().saturating_add(by.x),
+                    y: old.top().saturating_add(by.y),
+                };
+                self.move_floating(id, old, within_reach(at, old.size(), area), area);
+            }
+            FloatCommand::ResizeBy { x, y, by } if is_floating && !area.is_empty() => {
+                let old = self.floating_rect(id, area);
+                let new = dragged(old, [x, y], by, self.windows[&id].limits);
+                self.window_mut(id).grips = [x, y];
+                self.move_floating(id, old, new, area);
+            }
+            FloatCommand::Raise | FloatCommand::Lower if is_floating => {
+                let mut line: Vec<_> = self.ancestors(id).collect();
+                line.reverse();
+                line.retain(|window| self.windows[window].is_floating);
+                let stack = &mut self.workspace_mut(home).stack;
+                stack.retain(|window| !line.contains(window));
+                let place = if command == FloatCommand::Raise {
+                    stack.len()
+                } else {
+                    0
+                };
+                stack.splice(place..place, line);
+            }
+            _ => {}
+        }
+        if order == self.stacked(home) {
+            self.workspace_mut(home).stack = stack;
+            if window == self.windows[&id] {
+                return;
+            }
+        }
+        changes.windows = true;
+        self.touch(home, changes);
+    }
+
+    fn choose_floating(&mut self, id: WindowId, floating: bool) {
+        self.window_mut(id).has_own_placement = true;
+        self.set_floating(id, floating);
+    }
+
+    fn move_floating(&mut self, id: WindowId, old: Rect, new: Rect, area: Rect) {
+        if old == new {
+            return;
+        }
+        let window = self.window_mut(id);
+        let mut spot = window.spot.unwrap_or_default().moved_to(new, area);
+        if old.size() != new.size() {
+            spot.size = Some((Length::Pixels(new.width()), Length::Pixels(new.height())));
+        }
+        window.spot = Some(spot);
+    }
+
+    /// What the commands for tiles do with a floating window.
+    fn change_floating(&mut self, id: WindowId, command: WindowCommand, changes: &mut Changes) {
+        let area = self.usable(self.windows[&id].home);
+        let rect = self.floating_rect(id, area);
+        let mut spot = self.windows[&id].spot.unwrap_or_default();
+        let now = (Length::Pixels(rect.width()), Length::Pixels(rect.height()));
+        let (width, height) = spot.size.unwrap_or(now);
+        match command {
+            WindowCommand::Width(change) => {
+                let width = change.apply(Some(width), rect.width(), area.width(), 0);
+                spot.size = Some((width, height));
+            }
+            WindowCommand::Height(change) => {
+                let height = change.apply(Some(height), rect.height(), area.height(), 0);
+                spot.size = Some((width, height));
+            }
+            WindowCommand::Center => (spot.x, spot.y) = Default::default(),
+            WindowCommand::Move { direction, .. } => {
+                let (x, y) = match direction {
+                    Direction::Left => (-STEP, 0),
+                    Direction::Right => (STEP, 0),
+                    Direction::Up => (0, -STEP),
+                    Direction::Down => (0, STEP),
+                };
+                return self.float(id, FloatCommand::MoveBy(Point { x, y }), changes);
+            }
+            _ => return,
+        }
+        self.float(id, FloatCommand::Place(spot), changes);
+    }
+
+    /// Gives every floating window a spot as soon as its size is known.
+    fn find_spots(&mut self, changes: &mut Changes) {
+        let is_lost = |window: &Window| {
+            window.is_floating && window.spot.is_none() && window.natural.is_some()
+        };
+        let lost = self.windows().filter(|(_, window)| is_lost(window));
+        let lost: Vec<_> = lost.map(|(id, _)| id).collect();
+        for id in lost {
+            let home = self.windows[&id].home;
+            let area = self.usable(home);
+            if area.is_empty() {
+                continue;
+            }
+            let mut plan = Plan::default();
+            self.arrange(home, &mut plan);
+            let rect = self.floating_rect(id, area);
+            let size = rect.size();
+            let parent = self.windows[&id].parent;
+            let parent = parent.and_then(|parent| plan.placement(parent));
+            let rect = match parent {
+                Some(parent) => {
+                    let middle = self.covered(parent).center();
+                    let at = Point {
+                        x: middle.x - size.width / 2,
+                        y: middle.y - size.height / 2,
+                    };
+                    within_reach(at, size, area)
+                }
+                None => {
+                    let others = plan.placements.iter().filter(|other| {
+                        let window = &self.windows[&other.window];
+                        window.is_floating && window.spot.is_some()
+                    });
+                    let others: Vec<_> = others.map(|other| other.rect).collect();
+                    free_place(size, area, &others)
+                }
+            };
+            self.window_mut(id).spot = Some(Spot::default().moved_to(rect, area));
+            changes.windows = true;
+            self.touch(home, changes);
+        }
+    }
+
     fn scene(&self, id: WorkspaceId) -> Scene {
         let workspace = &self.workspaces[&id];
+        let is_tiled = |id: &&WindowId| !self.windows[id].is_floating;
+        let mut tiled = workspace.windows.iter().filter(is_tiled);
         let info = |id: &WindowId| WindowInfo {
             id: *id,
-            min: self.windows[id].min,
+            min: self.windows[id].limits.min,
         };
-        let mut windows: Vec<_> = workspace.windows.iter().map(info).collect();
+        let mut windows: Vec<_> = tiled.clone().map(info).collect();
         windows.sort_unstable_by_key(|window| window.id);
-        let usable = workspace.output.map(|output| self.outputs[&output].usable);
-        let (area, gap) = self
-            .settings
-            .gaps
-            .apply(usable.unwrap_or_default(), windows.len());
+        let gaps = self.settings.gaps;
+        let (area, gap) = gaps.apply(self.usable(id), windows.len());
         Scene {
             area,
             gap,
             windows,
-            focused: workspace.selected(),
+            focused: tiled.next_back().copied(),
         }
     }
 
@@ -631,26 +1069,47 @@ impl State {
     }
 
     fn step(&mut self, id: WorkspaceId, step: Step) {
-        let scene = self.scene(id);
-        let Some(from) = scene.focused else {
+        let Some(from) = self.workspaces[&id].selected() else {
             return;
         };
         let mut plan = Plan::default();
-        let workspace = self.workspace_mut(id);
-        workspace.layout.arrange(&scene.arrangement(), &mut plan);
-        if let Some(next) = workspace.layout.neighbor(&plan, from, step) {
-            workspace.windows.retain(|window| *window != next);
-            workspace.windows.push(next);
+        let next = if self.windows[&from].is_floating {
+            self.arrange_tiles(id, &mut plan);
+            let tiles = plan.placements.len();
+            self.arrange_floating(id, &mut plan);
+            let from = plan.placement(from).map(|placement| placement.rect);
+            let floating = plan.placements[tiles..].iter();
+            let mut floating = floating
+                .filter(|placement| placement.is_visible)
+                .map(|placement| (placement.window, placement.rect));
+            match step {
+                Step::Toward(direction) => {
+                    from.and_then(|from| nearest_center(from, direction, floating))
+                }
+                Step::First => floating.next().map(|(window, _)| window),
+                Step::Last => floating.next_back().map(|(window, _)| window),
+            }
+        } else {
+            self.arrange_tiles(id, &mut plan);
+            self.workspaces[&id].layout.neighbor(&plan, from, step)
+        };
+        if let Some(next) = next.filter(|next| *next != from) {
+            self.select(next);
         }
     }
 
-    /// Brings the selected window of every workspace into view.
+    /// Brings the tiled window that was used last into view on every
+    /// workspace. When a dialog is selected, this is its parent.
     fn reveal_selected(&mut self, changes: &mut Changes) {
+        let is_tiled = |id: &&WindowId| !self.windows[id].is_floating;
         let selected: Vec<_> = self
             .workspaces
             .iter()
             .filter(|(_, workspace)| workspace.output.is_some())
-            .filter_map(|(id, workspace)| Some((*id, workspace.selected()?)))
+            .filter_map(|(id, workspace)| {
+                let window = workspace.windows.iter().rev().find(is_tiled)?;
+                Some((*id, *window))
+            })
             .collect();
         for (id, window) in selected {
             self.command(id, LayoutCommand::Reveal(window), changes);
@@ -815,6 +1274,8 @@ impl State {
                 output: host,
                 preferred,
                 windows: Vec::new(),
+                stack: Vec::new(),
+                is_floating: self.settings.layout == LayoutKind::Floating,
                 layout: BuiltIn::new(self.settings.layout, &self.settings),
                 earlier: Vec::new(),
                 has_own_layout: false,
@@ -991,6 +1452,12 @@ impl State {
         }
     }
 
+    fn window_mut(&mut self, id: WindowId) -> &mut Window {
+        self.windows
+            .get_mut(&id)
+            .expect("the window is open while something refers to it")
+    }
+
     fn workspace_mut(&mut self, id: WorkspaceId) -> &mut Workspace {
         self.workspaces
             .get_mut(&id)
@@ -1040,4 +1507,4 @@ fn check(fixed: &[FixedWorkspace]) -> Result<(), Refusal> {
 
 #[cfg(test)]
 #[path = "state_tests.rs"]
-mod tests;
+pub(crate) mod tests;

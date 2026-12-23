@@ -107,6 +107,22 @@ impl Rect {
         self.bottom - self.top
     }
 
+    /// The width and the height.
+    pub fn size(self) -> Size {
+        Size {
+            width: self.width(),
+            height: self.height(),
+        }
+    }
+
+    /// The left or the upper edge.
+    pub fn start(self, axis: Axis) -> i32 {
+        match axis {
+            Axis::Horizontal => self.left,
+            Axis::Vertical => self.top,
+        }
+    }
+
     /// The width or the height.
     pub fn length(self, axis: Axis) -> i32 {
         match axis {
@@ -133,10 +149,16 @@ impl Rect {
         (self.left..self.right).contains(&point.x) && (self.top..self.bottom).contains(&point.y)
     }
 
+    /// How many pixels both have in common.
+    pub fn common(self, other: Self) -> i64 {
+        let width = self.right.min(other.right) - self.left.max(other.left);
+        let height = self.bottom.min(other.bottom) - self.top.max(other.top);
+        i64::from(width.max(0)) * i64::from(height.max(0))
+    }
+
     /// Whether both have a pixel in common.
     pub fn overlaps(self, other: Self) -> bool {
-        self.left.max(other.left) < self.right.min(other.right)
-            && self.top.max(other.top) < self.bottom.min(other.bottom)
+        self.common(other) > 0
     }
 
     /// Moves every edge inward. Nothing is left when it is too small.
@@ -202,6 +224,31 @@ pub(crate) fn nearest<T>(
             Direction::Up | Direction::Down => to.left - from.left,
         };
         (distance >= 0).then_some((aside >= 0, distance, aside.max(0), offset.abs()))
+    };
+    others
+        .filter_map(|(item, rect)| Some((rank(rect)?, item)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, item)| item)
+}
+
+/// The rectangle whose center is closest in a direction. Unlike [`nearest`],
+/// this finds one that overlaps.
+pub(crate) fn nearest_center<T>(
+    from: Rect,
+    direction: Direction,
+    others: impl Iterator<Item = (T, Rect)>,
+) -> Option<T> {
+    let from = from.center();
+    let rank = |to: Rect| {
+        let to = to.center();
+        let (x, y) = (i64::from(to.x - from.x), i64::from(to.y - from.y));
+        let (ahead, aside) = match direction {
+            Direction::Left => (-x, y),
+            Direction::Right => (x, y),
+            Direction::Up => (-y, x),
+            Direction::Down => (y, x),
+        };
+        (ahead > 0 && ahead >= aside.abs() / 2).then_some(ahead + aside.abs() * 2)
     };
     others
         .filter_map(|(item, rect)| Some((rank(rect)?, item)))

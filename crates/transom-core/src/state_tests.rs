@@ -3,29 +3,30 @@ use std::collections::BTreeSet;
 use super::State;
 use crate::layout::Layout;
 use crate::{
-    Action, ActionKind, Allowed, Changes, Direction, FixedWorkspace, Gaps, Input, LayoutKind,
-    NewOutput, Origin, OutputId, OutputIdentity, OutputRef, Permissions, Plan, Rect, Refusal,
-    Settings, Size, Step, ViewChange, WindowCommand, WindowId, WorkspaceId, WorkspaceRef,
+    Action, ActionKind, Allowed, Change, Changes, Direction, FixedWorkspace, FloatCommand, Gaps,
+    Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId, OutputIdentity,
+    OutputRef, Permissions, Plan, Rect, Refusal, Settings, Size, Step, ViewChange, WindowCommand,
+    WindowId, WorkspaceId, WorkspaceRef,
 };
 
 /// A state that is checked after every input.
 #[derive(Default)]
-struct Desk {
-    state: State,
+pub(crate) struct Desk {
+    pub(crate) state: State,
 }
 
 impl Desk {
-    fn with_fixed(numbers: &[u32]) -> Self {
+    pub(crate) fn with_fixed(numbers: &[u32]) -> Self {
         let mut desk = Self::default();
         desk.fix(numbers);
         desk
     }
 
-    fn apply(&mut self, input: Input) -> Changes {
+    pub(crate) fn apply(&mut self, input: Input) -> Changes {
         self.try_apply(input).expect("the input is applied")
     }
 
-    fn try_apply(&mut self, input: Input) -> Result<Changes, Refusal> {
+    pub(crate) fn try_apply(&mut self, input: Input) -> Result<Changes, Refusal> {
         let before = self.state.clone();
         let result = self.state.apply(input);
         self.check();
@@ -37,8 +38,21 @@ impl Desk {
         result
     }
 
-    fn check(&self) {
+    pub(crate) fn check(&self) {
         let state = &self.state;
+        for (id, workspace) in &state.workspaces {
+            let mut stack = workspace.stack.clone();
+            stack.sort();
+            let floating = state.windows().filter(|(_, window)| window.is_floating);
+            let floating = floating.filter(|(_, window)| window.home == *id);
+            assert!(floating.map(|(window, _)| window).eq(stack));
+        }
+        for (id, window) in state.windows() {
+            if let Some(parent) = window.parent {
+                assert_eq!(state.window(parent).unwrap().home, window.home, "{id:?}");
+            }
+        }
+
         let mut listed = Vec::new();
         for id in state.waiting_workspaces() {
             assert_eq!(state.workspace(*id).unwrap().output, None);
@@ -74,16 +88,20 @@ impl Desk {
         }
         for (id, workspace) in &state.workspaces {
             let mut placed: Vec<_> = self.plan(*id).placements;
-            if placed.is_empty() {
-                let groups = workspace.layout.groups().into_iter();
-                assert_eq!(
-                    groups.flat_map(|group| group.windows).count(),
-                    workspace.windows.len()
-                );
-                continue;
-            }
+            let known = workspace.layout.groups().into_iter();
+            let known: Vec<_> = known.flat_map(|group| group.windows).collect();
+            let mut tiled = workspace.windows.iter();
+            assert!(tiled.all(|id| state.windows[id].is_floating || known.contains(id)));
+            assert!(known.iter().all(|id| workspace.windows.contains(id)));
+            let has_tiles = !state.scene(*id).area.is_empty();
+            let has_floating = !state.usable(*id).is_empty();
+
             placed.sort_by_key(|placement| placement.window);
             let mut windows = workspace.windows.clone();
+            windows.retain(|id| match state.windows[id].is_floating {
+                true => has_floating,
+                false => has_tiles,
+            });
             windows.sort();
             assert!(
                 placed
@@ -94,45 +112,45 @@ impl Desk {
         }
     }
 
-    fn plan(&self, id: WorkspaceId) -> Plan {
+    pub(crate) fn plan(&self, id: WorkspaceId) -> Plan {
         let mut plan = Plan::default();
         self.state.arrange(id, &mut plan);
         plan
     }
 
-    fn rect(&self, window: WindowId) -> Rect {
+    pub(crate) fn rect(&self, window: WindowId) -> Rect {
         let home = self.state.window(window).unwrap().home;
         self.plan(home).placement(window).unwrap().rect
     }
 
-    fn is_visible(&self, window: WindowId) -> bool {
+    pub(crate) fn is_visible(&self, window: WindowId) -> bool {
         let home = self.state.window(window).unwrap().home;
         self.plan(home).placement(window).unwrap().is_visible
     }
 
-    fn change(&mut self, command: WindowCommand) -> Changes {
+    pub(crate) fn change(&mut self, command: WindowCommand) -> Changes {
         self.act(Action::ChangeWindow {
             window: None,
             command,
         })
     }
 
-    fn pan(&mut self, change: ViewChange) -> Changes {
+    pub(crate) fn pan(&mut self, change: ViewChange) -> Changes {
         self.act(Action::MoveView {
             workspace: WorkspaceRef::Current,
             change,
         })
     }
 
-    fn act(&mut self, action: Action) -> Changes {
+    pub(crate) fn act(&mut self, action: Action) -> Changes {
         self.apply(by_user(action))
     }
 
-    fn plug(&mut self, name: &str) -> OutputId {
+    pub(crate) fn plug(&mut self, name: &str) -> OutputId {
         self.plug_as(name, false)
     }
 
-    fn plug_as(&mut self, name: &str, is_virtual: bool) -> OutputId {
+    pub(crate) fn plug_as(&mut self, name: &str, is_virtual: bool) -> OutputId {
         let changes = self.apply(Input::OutputAdded(NewOutput {
             identity: OutputIdentity(name.into()),
             area: Rect::new(0, 0, 1920, 1080),
@@ -141,42 +159,41 @@ impl Desk {
         changes.new_output.unwrap()
     }
 
-    fn unplug(&mut self, output: OutputId) -> Changes {
+    pub(crate) fn unplug(&mut self, output: OutputId) -> Changes {
         self.apply(Input::OutputRemoved(output))
     }
 
-    fn fix(&mut self, numbers: &[u32]) -> Changes {
+    pub(crate) fn fix(&mut self, numbers: &[u32]) -> Changes {
         self.apply(Input::Configured(settings(numbers)))
     }
 
-    fn open(&mut self) -> WindowId {
+    pub(crate) fn open(&mut self) -> WindowId {
         self.open_on(WorkspaceRef::Current)
     }
 
-    fn open_on(&mut self, workspace: WorkspaceRef) -> WindowId {
-        let changes = self.apply(Input::WindowOpened {
+    pub(crate) fn open_on(&mut self, workspace: WorkspaceRef) -> WindowId {
+        let changes = self.apply(Input::WindowOpened(NewWindow {
             workspace,
-            select: true,
-            origin: Origin::Default,
-        });
+            ..NewWindow::default()
+        }));
         changes.new_window.unwrap()
     }
 
     /// Opens a window that does not become the selected one.
-    fn open_quietly(&mut self) -> WindowId {
-        let changes = self.apply(Input::WindowOpened {
+    pub(crate) fn open_quietly(&mut self) -> WindowId {
+        let changes = self.apply(Input::WindowOpened(NewWindow {
             workspace: WorkspaceRef::Current,
             select: false,
-            origin: Origin::Default,
-        });
+            ..NewWindow::default()
+        }));
         changes.new_window.unwrap()
     }
 
-    fn show(&mut self, number: u32) -> Changes {
+    pub(crate) fn show(&mut self, number: u32) -> Changes {
         self.act(Action::ShowWorkspace(WorkspaceRef::Number(number)))
     }
 
-    fn send(&mut self, number: u32, follow: bool) -> Changes {
+    pub(crate) fn send(&mut self, number: u32, follow: bool) -> Changes {
         self.act(Action::SendToWorkspace {
             window: None,
             whole_group: false,
@@ -185,25 +202,25 @@ impl Desk {
         })
     }
 
-    fn numbers(&self, output: OutputId) -> Vec<u32> {
+    pub(crate) fn numbers(&self, output: OutputId) -> Vec<u32> {
         let order = self.state.output(output).unwrap().workspaces();
         order.iter().map(|id| self.number(*id)).collect()
     }
 
-    fn number(&self, id: WorkspaceId) -> u32 {
+    pub(crate) fn number(&self, id: WorkspaceId) -> u32 {
         self.state.workspace(id).unwrap().number
     }
 
-    fn current(&self) -> u32 {
+    pub(crate) fn current(&self) -> u32 {
         self.number(self.state.current_workspace())
     }
 
-    fn home(&self, window: WindowId) -> u32 {
+    pub(crate) fn home(&self, window: WindowId) -> u32 {
         self.number(self.state.window(window).unwrap().home)
     }
 }
 
-fn by_user(action: Action) -> Input {
+pub(crate) fn by_user(action: Action) -> Input {
     Input::Action {
         action,
         origin: Origin::User,
@@ -211,14 +228,14 @@ fn by_user(action: Action) -> Input {
     }
 }
 
-fn settings(numbers: &[u32]) -> Settings {
+pub(crate) fn settings(numbers: &[u32]) -> Settings {
     Settings {
         fixed: numbers.iter().map(|number| fixed(*number)).collect(),
         ..Settings::default()
     }
 }
 
-fn fixed(number: u32) -> FixedWorkspace {
+pub(crate) fn fixed(number: u32) -> FixedWorkspace {
     FixedWorkspace {
         number,
         name: None,
@@ -227,7 +244,7 @@ fn fixed(number: u32) -> FixedWorkspace {
     }
 }
 
-fn number(number: u32) -> WorkspaceRef {
+pub(crate) fn number(number: u32) -> WorkspaceRef {
     WorkspaceRef::Number(number)
 }
 
@@ -519,11 +536,11 @@ fn a_window_that_opens_in_the_background_leaves_the_focus_alone() {
     let output = desk.plug("A");
     let focused = desk.open();
 
-    let changes = desk.apply(Input::WindowOpened {
+    let changes = desk.apply(Input::WindowOpened(NewWindow {
         workspace: WorkspaceRef::Current,
         select: false,
-        origin: Origin::Default,
-    });
+        ..NewWindow::default()
+    }));
 
     assert!(!changes.focus);
     assert!(changes.arrange.contains(&output));
@@ -550,11 +567,10 @@ fn closing_the_focused_window_focuses_the_one_used_before() {
 fn a_change_out_of_sight_draws_nothing() {
     let mut desk = Desk::with_fixed(&[1, 2]);
     desk.plug("A");
-    let changes = desk.apply(Input::WindowOpened {
+    let changes = desk.apply(Input::WindowOpened(NewWindow {
         workspace: number(2),
-        select: true,
-        origin: Origin::Default,
-    });
+        ..NewWindow::default()
+    }));
     assert!(changes.arrange.is_empty() && !changes.focus);
     assert_eq!(desk.show(1), Changes::default());
 }
@@ -789,6 +805,11 @@ fn every_action(output: OutputId) -> Vec<Action> {
         Action::SetLayout {
             workspace,
             layout: LayoutKind::Monocle,
+        },
+        Action::FocusOtherLayer,
+        Action::Float {
+            window: None,
+            command: FloatCommand::Toggle,
         },
     ]
 }
@@ -1047,7 +1068,10 @@ fn an_absurd_smallest_size_does_not_hide_other_windows() {
     };
     desk.apply(Input::WindowLimited {
         window: windows[1],
-        min,
+        limits: Limits {
+            min,
+            ..Limits::default()
+        },
     });
     for (step, window) in [(Step::First, windows[0]), (Step::Last, windows[2])] {
         desk.act(Action::Focus(step));
@@ -1155,4 +1179,47 @@ fn panels_that_cover_everything_leave_no_place_for_windows() {
     assert_eq!(cover(Rect::new(0, 1080, 1920, 0)), 0);
     assert_eq!(cover(area), 1);
     assert_eq!(desk.state.focused_window(), Some(window));
+}
+
+#[test]
+fn a_window_made_smaller_and_larger_by_the_same_share_has_its_size_again() {
+    for (kind, floats) in [
+        (LayoutKind::Scroller, false),
+        (LayoutKind::Scroller, true),
+        (LayoutKind::Tile, false),
+    ] {
+        for length in 1201..1240 {
+            let mut desk = Desk::default();
+            let output = desk.plug("A");
+            let area = Rect::new(0, 0, length, length);
+            desk.apply(Input::OutputChanged {
+                output,
+                area,
+                usable: area,
+            });
+            desk.act(Action::SetLayout {
+                workspace: WorkspaceRef::Current,
+                layout: kind,
+            });
+            let [_, middle, _] = [desk.open(), desk.open(), desk.open()];
+            let window = Some(middle);
+            desk.act(Action::ChangeWindow {
+                window,
+                command: WindowCommand::Join,
+            });
+            desk.act(Action::Float {
+                window,
+                command: FloatCommand::Set(floats),
+            });
+            let before = desk.rect(middle).size();
+            for by in [-100_000, 100_000, 50_000, -50_000] {
+                let change = Change::By(Length::Share(by));
+                for command in [WindowCommand::Width(change), WindowCommand::Height(change)] {
+                    desk.act(Action::ChangeWindow { window, command });
+                }
+            }
+            let after = desk.rect(middle).size();
+            assert_eq!(after, before, "{kind:?} {floats} {length}");
+        }
+    }
 }

@@ -5,6 +5,7 @@
 //! only way to change it.
 
 mod builtin;
+mod floating;
 mod geometry;
 mod id;
 mod input;
@@ -17,11 +18,12 @@ mod tile;
 mod workspace;
 
 pub use builtin::LayoutKind;
+pub use floating::{Anchor, FloatCommand, Grip, Limits, Spot};
 pub use geometry::{Axis, Direction, Point, Rect, Share, Size, Split};
 pub use id::{OutputId, WindowId, WorkspaceId};
 pub use input::{
-    Action, Changes, Definition, FixedWorkspace, Input, NewOutput, Origin, OutputIdentity,
-    OutputRef, Refusal, Settings, WorkspaceRef,
+    Action, Changes, Definition, FixedWorkspace, Input, NewOutput, NewWindow, Origin,
+    OutputIdentity, OutputRef, Refusal, Settings, WorkspaceRef,
 };
 pub use layout::{
     Arrangement, Boundary, Change, Gaps, Group, GroupPlacement, Height, Layout, LayoutCommand,

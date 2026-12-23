@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     builtin::LayoutKind,
+    floating::{FloatCommand, Limits, Spot},
     geometry::{Direction, Rect, Size},
     id::{OutputId, WindowId, WorkspaceId},
     layout::{Gaps, Step, ViewChange, WindowCommand},
@@ -32,21 +33,27 @@ pub enum Input {
     /// The settings were loaded.
     Configured(Settings),
     /// A window opened.
-    WindowOpened {
-        /// Where it should be. When there is no such workspace and none can
-        /// be created, it opens on the present one.
-        workspace: WorkspaceRef,
-        /// Whether it becomes the selected window of its workspace.
-        select: bool,
-        /// Who chose the workspace.
-        origin: Origin,
-    },
-    /// The program of a window said how small it can be.
+    WindowOpened(NewWindow),
+    /// The program of a window said which sizes it accepts.
     WindowLimited {
         /// The window.
         window: WindowId,
-        /// Its smallest size.
-        min: Size,
+        /// The sizes.
+        limits: Limits,
+    },
+    /// A window has a size now. It may differ from the one it should have.
+    WindowSized {
+        /// The window.
+        window: WindowId,
+        /// The size that its program gave it.
+        size: Size,
+    },
+    /// The program of a window said which one it belongs to.
+    WindowOwned {
+        /// The window.
+        window: WindowId,
+        /// Its parent.
+        parent: Option<WindowId>,
     },
     /// A window closed.
     WindowClosed(WindowId),
@@ -61,12 +68,53 @@ pub enum Input {
     },
 }
 
+/// A window that opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWindow {
+    /// Where it should be. When there is no such workspace and none can be
+    /// created, it opens on the present one. One with a parent opens where
+    /// that is.
+    pub workspace: WorkspaceRef,
+    /// Whether it becomes the selected window of its workspace.
+    pub select: bool,
+    /// Who chose the workspace.
+    pub origin: Origin,
+    /// The window it belongs to, as a dialog does.
+    pub parent: Option<WindowId>,
+    /// The sizes that its program accepts.
+    pub limits: Limits,
+    /// The size that its program would like, if it is known.
+    pub size: Option<Size>,
+    /// Whether it floats. Without a choice, a window with a parent or with
+    /// one fixed size does, and one on a floating workspace too.
+    pub floating: Option<bool>,
+    /// Where it floats. Without a choice, a dialog is centered above its
+    /// parent, and others cover as little as possible.
+    pub spot: Option<Spot>,
+}
+
+impl Default for NewWindow {
+    fn default() -> Self {
+        Self {
+            workspace: WorkspaceRef::Current,
+            select: true,
+            origin: Origin::Default,
+            parent: None,
+            limits: Limits::default(),
+            size: None,
+            floating: None,
+            spot: None,
+        }
+    }
+}
+
 /// Everything that a user can ask for by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Shows a workspace on its output and makes that output the active one.
     ShowWorkspace(WorkspaceRef),
-    /// Sends a window to a workspace, where it becomes the selected one.
+    /// Sends a window to a workspace, where it becomes the selected one. Its
+    /// dialogs and its parent go with it.
     SendToWorkspace {
         /// The window, or the focused one.
         window: Option<WindowId>,
@@ -107,7 +155,8 @@ pub enum Action {
     /// Gives the focus to the window that is one step away on the current
     /// workspace. Without one, it stays where it is.
     Focus(Step),
-    /// Changes a window in the layout of its workspace.
+    /// Changes a window in the layout of its workspace. One that floats knows
+    /// only the commands for its size, for the center and for one step.
     ChangeWindow {
         /// The window, or the focused one.
         window: Option<WindowId>,
@@ -138,6 +187,16 @@ pub enum Action {
         /// The layout.
         layout: LayoutKind,
     },
+    /// Makes a window float, or changes one that does.
+    Float {
+        /// The window, or the focused one.
+        window: Option<WindowId>,
+        /// What happens to it.
+        command: FloatCommand,
+    },
+    /// Gives the focus to the floating window that had it last, or to the
+    /// tiled one if a floating one has it now.
+    FocusOtherLayer,
 }
 
 /// Who caused something.
@@ -301,6 +360,12 @@ pub enum Refusal {
     /// The window does not exist.
     #[error("there is no such window")]
     NoSuchWindow,
+    /// The window would belong to itself, directly or through others.
+    #[error("a window cannot belong to itself")]
+    OwnParent,
+    /// Too many windows belong to each other in one line.
+    #[error("too many windows belong to each other in one line")]
+    NestedTooDeep,
     /// No window has the focus.
     #[error("no window has the focus")]
     NothingFocused,

@@ -452,19 +452,37 @@ pub(crate) fn direction_at(rect: Rect, at: Point) -> Direction {
 }
 
 impl Change {
-    /// The new length of something that is `now` pixels long.
-    pub(crate) fn apply(self, now: i32, space: i32, gap: i32) -> Length {
+    /// The new length of something that is `now` pixels long. When it has that
+    /// size because of the length that is `set`, a share is added to that one,
+    /// so that the opposite change restores it.
+    pub(crate) fn apply(self, set: Option<Length>, now: i32, space: i32, gap: i32) -> Length {
+        let set = set.filter(|set| set.resolve(space, gap) == now);
         let length = match self {
             Self::To(length) => length,
             Self::By(Length::Pixels(by)) => Length::Pixels(now.saturating_add(by)),
-            Self::By(Length::Share(by)) => match Length::share_of(now, space, gap) {
-                Length::Share(share) => Length::Share(share.saturating_add(by)),
-                Length::Pixels(pixels) => Length::Pixels(pixels),
+            Self::By(Length::Share(by)) => match (set, Length::share_of(now, space, gap)) {
+                (Some(Length::Share(share)), _) | (_, Length::Share(share)) => {
+                    Length::Share(share.saturating_add(by))
+                }
+                (_, pixels) => pixels,
             },
         };
         match length {
             Length::Share(share) => Length::Share(share.clamp(10_000, 10_000_000)),
             Length::Pixels(pixels) => Length::Pixels(pixels.max(1)),
+        }
+    }
+
+    /// The new number of pixels of something that keeps only pixels. The
+    /// opposite change restores it.
+    pub(crate) fn apply_to_pixels(self, now: i32, space: i32, gap: i32) -> i32 {
+        match self {
+            Self::By(Length::Share(share)) => {
+                let whole = i64::from(space) + i64::from(gap);
+                let by = whole * i64::from(share) / 1_000_000;
+                (i64::from(now) + by).clamp(1, i64::from(i32::MAX)) as i32
+            }
+            _ => self.apply(None, now, space, gap).resolve(space, gap),
         }
     }
 }

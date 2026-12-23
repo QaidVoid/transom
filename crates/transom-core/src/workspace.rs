@@ -27,6 +27,10 @@ pub struct Workspace {
     /// The windows that have their home here. The one that was used last
     /// comes last.
     pub windows: Vec<WindowId>,
+    /// The floating ones, in the order in which they were raised.
+    pub(crate) stack: Vec<WindowId>,
+    /// Whether its windows float.
+    pub(crate) is_floating: bool,
     pub(crate) layout: BuiltIn,
     /// The layouts that it had before, as they were.
     pub(crate) earlier: Vec<BuiltIn>,
@@ -43,7 +47,11 @@ impl Workspace {
 
     /// The layout of its windows.
     pub fn layout(&self) -> LayoutKind {
-        self.layout.kind()
+        if self.is_floating {
+            LayoutKind::Floating
+        } else {
+            self.layout.kind()
+        }
     }
 
     pub(crate) fn is_disposable(&self) -> bool {

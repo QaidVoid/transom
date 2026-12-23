@@ -169,11 +169,7 @@ impl Tile {
         else {
             return;
         };
-        let new = |now, space| {
-            change
-                .apply(now, space, input.gap)
-                .resolve(space, input.gap)
-        };
+        let new = |now, space| change.apply_to_pixels(now, space, input.gap);
         if axis == self.axis() {
             let [masters, stack] = &sides[..] else {
                 return;
