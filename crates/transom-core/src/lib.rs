@@ -7,14 +7,21 @@
 mod geometry;
 mod id;
 mod input;
+mod layout;
+mod permission;
 mod state;
 mod workspace;
 
-pub use geometry::Rect;
+pub use geometry::{Axis, Point, Rect, Size, Split};
 pub use id::{OutputId, WindowId, WorkspaceId};
 pub use input::{
-    Action, Changes, FixedWorkspace, Input, NewOutput, OutputIdentity, Refusal, Settings,
-    WorkspaceRef,
+    Action, Changes, Definition, FixedWorkspace, Input, NewOutput, Origin, OutputIdentity, Refusal,
+    Settings, WorkspaceRef,
 };
+pub use layout::{
+    Arrangement, Boundary, Direction, Gaps, Group, GroupPlacement, Layout, LayoutCommand,
+    Placement, Plan, Target, WindowInfo,
+};
+pub use permission::{ActionKind, Allowed, Permissions};
 pub use state::{Output, State, Window};
 pub use workspace::{MAX_WORKSPACE_NUMBER, Workspace};

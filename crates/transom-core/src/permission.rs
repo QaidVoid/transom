@@ -1,0 +1,82 @@
+//! What somebody may do.
+
+use std::collections::BTreeSet;
+
+use crate::{id::WorkspaceId, input::Action};
+
+/// What the origin of an action may do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Permissions {
+    /// The kinds of actions.
+    pub actions: Allowed<ActionKind>,
+    /// The workspaces that an action may change or show, together with the
+    /// windows on them.
+    pub workspaces: Allowed<WorkspaceId>,
+}
+
+/// Everything, or only what is listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Allowed<T> {
+    /// Everything, also what does not exist yet.
+    #[default]
+    All,
+    /// Only these.
+    Only(BTreeSet<T>),
+}
+
+impl<T: Ord> Allowed<T> {
+    /// Whether the item is allowed.
+    pub fn contains(&self, item: &T) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(items) => items.contains(item),
+        }
+    }
+}
+
+/// The kind of an [`Action`], without its arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ActionKind {
+    /// [`Action::ShowWorkspace`]
+    ShowWorkspace,
+    /// [`Action::SendToWorkspace`]
+    SendToWorkspace,
+    /// [`Action::ReorderWorkspace`]
+    ReorderWorkspace,
+    /// [`Action::SendWorkspaceToOutput`]
+    SendWorkspaceToOutput,
+    /// [`Action::RenameWorkspace`]
+    RenameWorkspace,
+    /// [`Action::ToggleKeepWorkspace`]
+    ToggleKeepWorkspace,
+    /// [`Action::CloseWindow`]
+    CloseWindow,
+}
+
+impl ActionKind {
+    /// Every kind of action.
+    pub const ALL: [Self; 7] = [
+        Self::ShowWorkspace,
+        Self::SendToWorkspace,
+        Self::ReorderWorkspace,
+        Self::SendWorkspaceToOutput,
+        Self::RenameWorkspace,
+        Self::ToggleKeepWorkspace,
+        Self::CloseWindow,
+    ];
+}
+
+impl Action {
+    /// The kind of this action.
+    pub fn kind(&self) -> ActionKind {
+        match self {
+            Self::ShowWorkspace(_) => ActionKind::ShowWorkspace,
+            Self::SendToWorkspace { .. } => ActionKind::SendToWorkspace,
+            Self::ReorderWorkspace { .. } => ActionKind::ReorderWorkspace,
+            Self::SendWorkspaceToOutput { .. } => ActionKind::SendWorkspaceToOutput,
+            Self::RenameWorkspace { .. } => ActionKind::RenameWorkspace,
+            Self::ToggleKeepWorkspace(_) => ActionKind::ToggleKeepWorkspace,
+            Self::CloseWindow(_) => ActionKind::CloseWindow,
+        }
+    }
+}

@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use super::State;
 use crate::{
-    Action, Changes, FixedWorkspace, Input, NewOutput, OutputId, OutputIdentity, Rect, Refusal,
-    Settings, WindowId, WorkspaceId, WorkspaceRef,
+    Action, ActionKind, Allowed, Changes, FixedWorkspace, Input, NewOutput, Origin, OutputId,
+    OutputIdentity, Permissions, Rect, Refusal, Settings, WindowId, WorkspaceId, WorkspaceRef,
 };
 
 /// A state that is checked after every input.
@@ -73,7 +73,7 @@ impl Desk {
     }
 
     fn act(&mut self, action: Action) -> Changes {
-        self.apply(Input::Action(action))
+        self.apply(by_user(action))
     }
 
     fn plug(&mut self, name: &str) -> OutputId {
@@ -105,6 +105,7 @@ impl Desk {
         let changes = self.apply(Input::WindowOpened {
             workspace,
             select: true,
+            origin: Origin::Default,
         });
         changes.new_window.unwrap()
     }
@@ -136,6 +137,14 @@ impl Desk {
 
     fn home(&self, window: WindowId) -> u32 {
         self.number(self.state.window(window).unwrap().home)
+    }
+}
+
+fn by_user(action: Action) -> Input {
+    Input::Action {
+        action,
+        origin: Origin::User,
+        permissions: Permissions::default(),
     }
 }
 
@@ -247,7 +256,7 @@ fn without_dynamic_workspaces_only_the_fixed_ones_can_be_reached() {
     }));
     assert_eq!(desk.numbers(output), [1, 2]);
 
-    let show = Input::Action(Action::ShowWorkspace(number(9)));
+    let show = by_user(Action::ShowWorkspace(number(9)));
     assert_eq!(desk.try_apply(show), Err(Refusal::NoSuchWorkspace));
 
     let window = desk.open_on(number(9));
@@ -292,7 +301,7 @@ fn a_workspace_that_leaves_the_settings_stays_as_long_as_it_is_used() {
 
     desk.apply(Input::WindowClosed(window));
     assert_eq!(desk.numbers(output), [1, 2]);
-    let gone = Input::Action(Action::ShowWorkspace(WorkspaceRef::Name("web".into())));
+    let gone = by_user(Action::ShowWorkspace(WorkspaceRef::Name("web".into())));
     assert_eq!(desk.try_apply(gone), Err(Refusal::NoSuchWorkspace));
 }
 
@@ -369,7 +378,7 @@ fn moving_a_workspace_in_the_order_keeps_its_number() {
 fn going_back_returns_to_the_workspace_shown_before() {
     let mut desk = Desk::with_fixed(&[1, 2, 3]);
     desk.plug("A");
-    let back = Input::Action(Action::ShowWorkspace(WorkspaceRef::Last));
+    let back = by_user(Action::ShowWorkspace(WorkspaceRef::Last));
     assert_eq!(desk.try_apply(back.clone()), Err(Refusal::NoSuchWorkspace));
 
     desk.show(3);
@@ -397,7 +406,7 @@ fn a_name_belongs_to_one_workspace() {
     let mut desk = Desk::with_fixed(&[1, 2]);
     desk.plug("A");
     let rename = |target| {
-        Input::Action(Action::RenameWorkspace {
+        by_user(Action::RenameWorkspace {
             workspace: number(target),
             name: Some("web".into()),
         })
@@ -448,6 +457,7 @@ fn a_window_that_opens_in_the_background_leaves_the_focus_alone() {
     let changes = desk.apply(Input::WindowOpened {
         workspace: WorkspaceRef::Current,
         select: false,
+        origin: Origin::Default,
     });
 
     assert!(!changes.focus);
@@ -478,6 +488,7 @@ fn a_change_out_of_sight_draws_nothing() {
     let changes = desk.apply(Input::WindowOpened {
         workspace: number(2),
         select: true,
+        origin: Origin::Default,
     });
     assert!(changes.arrange.is_empty() && !changes.focus);
     assert_eq!(desk.show(1), Changes::default());
@@ -665,4 +676,123 @@ fn an_output_that_is_there_cannot_appear_again() {
         desk.try_apply(Input::OutputRemoved(output)),
         Err(Refusal::NoSuchOutput)
     );
+}
+
+/// One action of every kind for the focused window and its workspace.
+fn every_action(output: OutputId) -> Vec<Action> {
+    let workspace = WorkspaceRef::Current;
+    vec![
+        Action::ShowWorkspace(workspace.clone()),
+        Action::SendToWorkspace {
+            window: None,
+            workspace: workspace.clone(),
+            follow: true,
+        },
+        Action::ReorderWorkspace {
+            workspace: workspace.clone(),
+            forward: true,
+        },
+        Action::SendWorkspaceToOutput {
+            workspace: workspace.clone(),
+            output,
+        },
+        Action::RenameWorkspace {
+            workspace: workspace.clone(),
+            name: None,
+        },
+        Action::ToggleKeepWorkspace(workspace),
+        Action::CloseWindow(None),
+    ]
+}
+
+#[test]
+fn an_action_needs_its_permission_and_that_of_the_workspace() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let output = desk.plug("A");
+    desk.open();
+    let actions = every_action(output);
+    let kinds: BTreeSet<_> = actions.iter().map(Action::kind).collect();
+    assert_eq!(kinds.len(), ActionKind::ALL.len());
+
+    for action in actions {
+        let kind = action.kind();
+        let mut other_kinds = kinds.clone();
+        other_kinds.remove(&kind);
+        let current = desk.state.current_workspace();
+        let others = desk.state.workspaces.keys().copied();
+        let others: BTreeSet<_> = others.filter(|id| *id != current).collect();
+        let mut with = |actions, workspaces| {
+            desk.try_apply(Input::Action {
+                action: action.clone(),
+                origin: Origin::Program,
+                permissions: Permissions {
+                    actions,
+                    workspaces,
+                },
+            })
+        };
+        assert_eq!(
+            with(Allowed::Only(other_kinds), Allowed::All),
+            Err(Refusal::ActionNotAllowed(kind))
+        );
+        assert_eq!(
+            with(Allowed::All, Allowed::Only(others)),
+            Err(Refusal::WorkspaceNotAllowed)
+        );
+        let enough = Allowed::Only([current].into());
+        assert!(with(Allowed::Only([kind].into()), enough).is_ok());
+    }
+}
+
+#[test]
+fn a_limited_program_cannot_reach_other_workspaces_by_number() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    desk.plug("A");
+    desk.open();
+    let own = desk.state.current_workspace();
+    for (target, refusal) in [
+        (2, Refusal::WorkspaceNotAllowed),
+        (9, Refusal::NoSuchWorkspace),
+    ] {
+        let result = desk.try_apply(Input::Action {
+            action: Action::SendToWorkspace {
+                window: None,
+                workspace: number(target),
+                follow: false,
+            },
+            origin: Origin::Program,
+            permissions: Permissions {
+                actions: Allowed::All,
+                workspaces: Allowed::Only([own].into()),
+            },
+        });
+        assert_eq!(result, Err(refusal));
+    }
+}
+
+#[test]
+fn closing_a_window_asks_it_and_draws_nothing() {
+    let mut desk = Desk::default();
+    desk.plug("A");
+    let window = desk.open();
+    let changes = desk.act(Action::CloseWindow(None));
+    assert_eq!(
+        changes,
+        Changes {
+            close: [window].into(),
+            ..Changes::default()
+        }
+    );
+    assert!(desk.state.window(window).is_some());
+}
+
+#[test]
+fn a_window_knows_who_chose_its_workspace() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    desk.plug("A");
+    let window = desk.open();
+    let placed_by = |desk: &Desk| desk.state.window(window).unwrap().placed_by;
+    assert_eq!(placed_by(&desk), Origin::Default);
+    desk.send(2, false);
+    assert_eq!(placed_by(&desk), Origin::User);
 }

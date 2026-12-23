@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use crate::{
     geometry::Rect,
     id::{OutputId, WindowId, WorkspaceId},
+    permission::{ActionKind, Permissions},
 };
 
 /// Everything that can change the model.
@@ -31,11 +32,20 @@ pub enum Input {
         workspace: WorkspaceRef,
         /// Whether it becomes the selected window of its workspace.
         select: bool,
+        /// Who chose the workspace.
+        origin: Origin,
     },
     /// A window closed.
     WindowClosed(WindowId),
-    /// The user asked for something.
-    Action(Action),
+    /// Somebody asked for something.
+    Action {
+        /// What they asked for.
+        action: Action,
+        /// Who asked.
+        origin: Origin,
+        /// What they may do.
+        permissions: Permissions,
+    },
 }
 
 /// Everything that a user can ask for by name.
@@ -77,6 +87,34 @@ pub enum Action {
     },
     /// Keeps a dynamic workspace also when it is empty, or stops keeping it.
     ToggleKeepWorkspace(WorkspaceRef),
+    /// Asks a window to close, or the focused one.
+    CloseWindow(Option<WindowId>),
+}
+
+/// Who caused something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The user, with a key, a button or a gesture.
+    User,
+    /// The program of the window.
+    Client,
+    /// Another program.
+    Program,
+    /// A rule of the configuration.
+    Rule(Definition),
+    /// A function of the configuration.
+    Hook(Definition),
+    /// Nobody chose anything, so the default applied.
+    Default,
+}
+
+/// Something that the configuration defines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Definition {
+    /// Its place among the others of its kind.
+    pub index: u32,
+    /// Which loading of the configuration it belongs to.
+    pub generation: u32,
 }
 
 /// A way to say which workspace is meant.
@@ -153,6 +191,8 @@ pub struct Changes {
     pub new_output: Option<OutputId>,
     /// The id of the window that opened.
     pub new_window: Option<WindowId>,
+    /// The windows that should be asked to close.
+    pub close: BTreeSet<WindowId>,
     /// The outputs whose windows changed.
     pub arrange: BTreeSet<OutputId>,
     /// Whether another window has the focus, or another output is active.
@@ -167,6 +207,12 @@ pub struct Changes {
 /// Why an input was refused. The model is the same as before.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
+    /// Whoever asked may not do this kind of thing.
+    #[error("this needs the permission {0:?}")]
+    ActionNotAllowed(ActionKind),
+    /// Whoever asked may not touch this workspace or its windows.
+    #[error("this workspace is out of bounds")]
+    WorkspaceNotAllowed,
     /// The output is not there.
     #[error("there is no such output")]
     NoSuchOutput,

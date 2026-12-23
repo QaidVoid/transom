@@ -9,9 +9,10 @@ use crate::{
     geometry::Rect,
     id::{Ids, OutputId, WindowId, WorkspaceId},
     input::{
-        Action, Changes, FixedWorkspace, Input, NewOutput, OutputIdentity, Refusal, Settings,
-        WorkspaceRef,
+        Action, Changes, FixedWorkspace, Input, NewOutput, Origin, OutputIdentity, Refusal,
+        Settings, WorkspaceRef,
     },
+    permission::{Allowed, Permissions},
     workspace::{MAX_WORKSPACE_NUMBER, Strip, Workspace},
 };
 
@@ -60,6 +61,8 @@ impl Output {
 pub struct Window {
     /// The workspace it belongs to.
     pub home: WorkspaceId,
+    /// Who chose the workspace.
+    pub placed_by: Origin,
 }
 
 enum Target {
@@ -106,11 +109,17 @@ impl State {
             }
             Input::OutputRemoved(output) => self.remove_output(output, &mut changes)?,
             Input::Configured(settings) => self.configure(settings, &mut changes)?,
-            Input::WindowOpened { workspace, select } => {
-                self.open_window(&workspace, select, &mut changes);
-            }
+            Input::WindowOpened {
+                workspace,
+                select,
+                origin,
+            } => self.open_window(&workspace, select, origin, &mut changes),
             Input::WindowClosed(window) => self.close_window(window, &mut changes)?,
-            Input::Action(action) => self.act(action, &mut changes)?,
+            Input::Action {
+                action,
+                origin,
+                permissions,
+            } => self.act(action, origin, &permissions, &mut changes)?,
         }
         self.settle(&mut changes);
         changes.focus = before != (self.active, self.focused_window());
@@ -165,10 +174,21 @@ impl State {
         self.workspaces[&self.current_workspace()].selected()
     }
 
-    fn act(&mut self, action: Action, changes: &mut Changes) -> Result<(), Refusal> {
+    fn act(
+        &mut self,
+        action: Action,
+        origin: Origin,
+        permissions: &Permissions,
+        changes: &mut Changes,
+    ) -> Result<(), Refusal> {
+        let kind = action.kind();
+        if !permissions.actions.contains(&kind) {
+            return Err(Refusal::ActionNotAllowed(kind));
+        }
+        let allowed = &permissions.workspaces;
         match action {
             Action::ShowWorkspace(workspace) => {
-                let target = self.find(&workspace)?;
+                let target = self.find(&workspace, allowed)?;
                 let id = self.obtain(target, changes);
                 self.show(id, changes);
             }
@@ -177,24 +197,20 @@ impl State {
                 workspace,
                 follow,
             } => {
-                let window = match window {
-                    Some(window) if self.windows.contains_key(&window) => window,
-                    Some(_) => return Err(Refusal::NoSuchWindow),
-                    None => self.focused_window().ok_or(Refusal::NothingFocused)?,
-                };
-                let target = self.find(&workspace)?;
+                let window = self.find_window(window, allowed)?;
+                let target = self.find(&workspace, allowed)?;
                 let id = self.obtain(target, changes);
-                self.send_window(window, id, changes);
+                self.send_window(window, id, origin, changes);
                 if follow {
                     self.show(id, changes);
                 }
             }
             Action::ReorderWorkspace { workspace, forward } => {
-                let id = self.find_existing(&workspace)?;
+                let id = self.find_existing(&workspace, allowed)?;
                 self.reorder(id, forward, changes);
             }
             Action::SendWorkspaceToOutput { workspace, output } => {
-                let id = self.find_existing(&workspace)?;
+                let id = self.find_existing(&workspace, allowed)?;
                 let target = self.outputs.get(&output).ok_or(Refusal::NoSuchOutput)?;
                 let identity = Some(target.identity.clone());
                 let workspace = self.workspace_mut(id);
@@ -204,16 +220,19 @@ impl State {
                 self.show(id, changes);
             }
             Action::RenameWorkspace { workspace, name } => {
-                let id = self.find_existing(&workspace)?;
+                let id = self.find_existing(&workspace, allowed)?;
                 self.rename(id, name, changes)?;
             }
             Action::ToggleKeepWorkspace(workspace) => {
-                let id = self.find_existing(&workspace)?;
+                let id = self.find_existing(&workspace, allowed)?;
                 let workspace = self.workspace_mut(id);
                 if !workspace.fixed {
                     workspace.kept = !workspace.kept;
                     changes.workspaces = true;
                 }
+            }
+            Action::CloseWindow(window) => {
+                changes.close.insert(self.find_window(window, allowed)?);
             }
         }
         Ok(())
@@ -379,13 +398,19 @@ impl State {
         Ok(())
     }
 
-    fn open_window(&mut self, workspace: &WorkspaceRef, select: bool, changes: &mut Changes) {
+    fn open_window(
+        &mut self,
+        workspace: &WorkspaceRef,
+        select: bool,
+        placed_by: Origin,
+        changes: &mut Changes,
+    ) {
         let target = self
-            .find(workspace)
+            .find(workspace, &Allowed::All)
             .unwrap_or_else(|_| Target::Existing(self.current_workspace()));
         let home = self.obtain(target, changes);
         let id = self.ids.window();
-        self.windows.insert(id, Window { home });
+        self.windows.insert(id, Window { home, placed_by });
         let windows = &mut self.workspace_mut(home).windows;
         let place = if select { windows.len() } else { 0 };
         windows.insert(place, id);
@@ -404,12 +429,19 @@ impl State {
         Ok(())
     }
 
-    fn send_window(&mut self, id: WindowId, target: WorkspaceId, changes: &mut Changes) {
+    fn send_window(
+        &mut self,
+        id: WindowId,
+        target: WorkspaceId,
+        origin: Origin,
+        changes: &mut Changes,
+    ) {
         let window = self.windows.get_mut(&id).expect("the window is open");
         let source = std::mem::replace(&mut window.home, target);
         if source == target {
             return;
         }
+        window.placed_by = origin;
         self.workspace_mut(source)
             .windows
             .retain(|other| *other != id);
@@ -467,8 +499,28 @@ impl State {
         Ok(())
     }
 
-    /// Finds what a reference means, without changing anything.
-    fn find(&self, reference: &WorkspaceRef) -> Result<Target, Refusal> {
+    fn find_window(
+        &self,
+        window: Option<WindowId>,
+        allowed: &Allowed<WorkspaceId>,
+    ) -> Result<WindowId, Refusal> {
+        let id = window
+            .or(self.focused_window())
+            .ok_or(Refusal::NothingFocused)?;
+        let window = self.windows.get(&id).ok_or(Refusal::NoSuchWindow)?;
+        if !allowed.contains(&window.home) {
+            return Err(Refusal::WorkspaceNotAllowed);
+        }
+        Ok(id)
+    }
+
+    /// Finds what a reference means, without changing anything. Creating a
+    /// workspace needs the permission for all of them.
+    fn find(
+        &self,
+        reference: &WorkspaceRef,
+        allowed: &Allowed<WorkspaceId>,
+    ) -> Result<Target, Refusal> {
         let strip = self.strip(self.active);
         let current = self.current_workspace();
         let position = strip
@@ -486,17 +538,25 @@ impl State {
                     return Err(Refusal::InvalidNumber(*number));
                 }
                 let found = self.numbered(*number);
-                if found.is_none() && self.settings.dynamic {
+                if found.is_none() && self.settings.dynamic && *allowed == Allowed::All {
                     return Ok(Target::New(*number));
                 }
                 found
             }
         };
-        found.map(Target::Existing).ok_or(Refusal::NoSuchWorkspace)
+        let found = found.ok_or(Refusal::NoSuchWorkspace)?;
+        if !allowed.contains(&found) {
+            return Err(Refusal::WorkspaceNotAllowed);
+        }
+        Ok(Target::Existing(found))
     }
 
-    fn find_existing(&self, reference: &WorkspaceRef) -> Result<WorkspaceId, Refusal> {
-        match self.find(reference)? {
+    fn find_existing(
+        &self,
+        reference: &WorkspaceRef,
+        allowed: &Allowed<WorkspaceId>,
+    ) -> Result<WorkspaceId, Refusal> {
+        match self.find(reference, allowed)? {
             Target::Existing(id) => Ok(id),
             Target::New(_) => Err(Refusal::NoSuchWorkspace),
         }
