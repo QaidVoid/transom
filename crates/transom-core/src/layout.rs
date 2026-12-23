@@ -249,6 +249,8 @@ pub enum Step {
 pub enum LayoutCommand {
     /// Brings a window into view, because it is the selected one.
     Reveal(WindowId),
+    /// Makes a window the selected one without moving the view.
+    Use(WindowId),
     /// Moves the view without changing the focus.
     View(ViewChange),
     /// Changes a window or its group.

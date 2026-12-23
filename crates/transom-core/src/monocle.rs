@@ -46,7 +46,9 @@ impl Layout for Monocle {
     fn command(&mut self, command: &LayoutCommand, input: &Arrangement<'_>) -> bool {
         let before = self.clone();
         match *command {
-            LayoutCommand::Reveal(window) => self.revealed = Some(window),
+            LayoutCommand::Reveal(window) | LayoutCommand::Use(window) => {
+                self.revealed = Some(window);
+            }
             LayoutCommand::Window(window, command) => {
                 let Some(place) = self.position(window) else {
                     return false;

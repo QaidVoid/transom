@@ -197,7 +197,7 @@ impl State {
             .position(current)
             .expect("the active output lists the workspace it shows");
         let found = match reference {
-            WorkspaceRef::On(output) => self.outputs[&self.find_output(*output)?].shown(),
+            WorkspaceRef::On(output) => self.outputs[&self.find_output(output)?].shown(),
             WorkspaceRef::Current => Some(current),
             WorkspaceRef::Next => strip.order.get(position + 1).copied().or(Some(current)),
             WorkspaceRef::Previous => Some(strip.order[position.saturating_sub(1)]),

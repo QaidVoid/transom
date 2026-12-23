@@ -6,7 +6,7 @@ use crate::{
     Action, ActionKind, Allowed, Change, Changes, Direction, FixedWorkspace, FloatCommand, Gaps,
     Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId, OutputIdentity,
     OutputRef, Permissions, Plan, Rect, Refusal, Settings, Size, Step, Switch, ViewChange,
-    WindowCommand, WindowId, WindowState, WorkspaceId, WorkspaceRef,
+    WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId, WorkspaceRef,
 };
 
 /// A state that is checked after every input.
@@ -236,6 +236,13 @@ impl Desk {
 
     pub(crate) fn home(&self, window: WindowId) -> u32 {
         self.number(self.state.window(window).unwrap().home)
+    }
+}
+
+pub(crate) fn focus(step: Step) -> Action {
+    Action::Focus {
+        step,
+        across_outputs: false,
     }
 }
 
@@ -783,7 +790,7 @@ fn an_output_that_is_there_cannot_appear_again() {
 }
 
 /// One action of every kind for the focused window and its workspace.
-fn every_action(output: OutputId) -> Vec<Action> {
+fn every_action(output: OutputId, window: WindowId) -> Vec<Action> {
     let workspace = WorkspaceRef::Current;
     vec![
         Action::ShowWorkspace(workspace.clone()),
@@ -807,7 +814,7 @@ fn every_action(output: OutputId) -> Vec<Action> {
         },
         Action::ToggleKeepWorkspace(workspace.clone()),
         Action::CloseWindow(None),
-        Action::Focus(Step::First),
+        focus(Step::First),
         Action::ChangeWindow {
             window: None,
             command: WindowCommand::Center,
@@ -826,6 +833,7 @@ fn every_action(output: OutputId) -> Vec<Action> {
             layout: LayoutKind::Monocle,
         },
         Action::FocusOtherLayer,
+        Action::FocusWindow(WindowRef::Id(window)),
         Action::SetState {
             window: None,
             state: WindowState::Maximized,
@@ -842,8 +850,8 @@ fn every_action(output: OutputId) -> Vec<Action> {
 fn an_action_needs_its_permission_and_that_of_the_workspace() {
     let mut desk = Desk::with_fixed(&[1, 2]);
     let output = desk.plug("A");
-    desk.open();
-    let actions = every_action(output);
+    let window = desk.open();
+    let actions = every_action(output, window);
     let kinds: BTreeSet<_> = actions.iter().map(Action::kind).collect();
     assert_eq!(kinds.len(), ActionKind::ALL.len());
 
@@ -938,7 +946,7 @@ fn desk_with_tabs() -> (Desk, WindowId, Vec<WindowId>) {
     let alone = desk.open();
     let tabs: Vec<_> = (0..3).map(|_| desk.open()).collect();
     for _ in 1..tabs.len() {
-        desk.act(Action::Focus(Step::Toward(Direction::Left)));
+        desk.act(focus(Step::Toward(Direction::Left)));
     }
     for _ in 1..tabs.len() {
         desk.change(WindowCommand::Join);
@@ -996,7 +1004,7 @@ fn a_file_is_dragged_to_a_column_three_screens_away() {
     assert!(desk.is_visible(target));
     desk.pan(ViewChange::Release { cancel: false });
     assert!(desk.is_visible(target));
-    desk.act(Action::Focus(Step::Toward(Direction::Left)));
+    desk.act(focus(Step::Toward(Direction::Left)));
     assert!(desk.is_visible(desk.state.focused_window().unwrap()));
 }
 
@@ -1005,7 +1013,7 @@ fn a_new_window_opens_beside_the_focused_one_and_is_in_view() {
     let mut desk = Desk::default();
     desk.plug("A");
     let windows: Vec<_> = (0..3).map(|_| desk.open()).collect();
-    desk.act(Action::Focus(Step::First));
+    desk.act(focus(Step::First));
     assert_eq!(desk.state.focused_window(), Some(windows[0]));
     let new = desk.open();
     assert!(desk.is_visible(new));
@@ -1098,7 +1106,7 @@ fn an_absurd_smallest_size_does_not_hide_other_windows() {
         },
     });
     for (step, window) in [(Step::First, windows[0]), (Step::Last, windows[2])] {
-        desk.act(Action::Focus(step));
+        desk.act(focus(step));
         assert_eq!(desk.state.focused_window(), Some(window));
         assert_eq!(desk.rect(window).width(), 960);
         assert!(desk.is_visible(window));
@@ -1205,12 +1213,12 @@ fn panels_that_cover_everything_leave_no_place_for_windows() {
     assert_eq!(desk.state.focused_window(), Some(window));
 }
 
-fn screen() -> Rect {
+pub(crate) fn screen() -> Rect {
     Rect::new(0, 0, 1920, 1080)
 }
 
 /// A desk with a panel at the top, and the space below it.
-fn desk_with_panel() -> (Desk, Rect) {
+pub(crate) fn desk_with_panel() -> (Desk, Rect) {
     let mut desk = Desk::with_fixed(&[1, 2]);
     let output = desk.plug("A");
     let usable = Rect::new(0, 40, 1920, 1040);
@@ -1292,9 +1300,9 @@ fn the_fullscreen_window_used_last_covers_its_output_with_its_dialog() {
     };
     assert_eq!(shown(&desk), (Some(windows[0]), vec![windows[0], dialog]));
 
-    desk.act(Action::Focus(Step::Toward(Direction::Right)));
+    desk.act(focus(Step::Toward(Direction::Right)));
     desk.act(Action::FocusOtherLayer);
-    desk.act(Action::Focus(Step::Toward(Direction::Right)));
+    desk.act(focus(Step::Toward(Direction::Right)));
     assert_eq!(shown(&desk), (Some(windows[1]), vec![windows[1]]));
 
     desk.apply(Input::WindowClosed(windows[1]));
@@ -1331,7 +1339,7 @@ fn a_tile_that_is_used_after_a_maximized_one_is_visible() {
     let other = desk.open();
     assert!(desk.is_visible(other));
     assert_eq!(desk.rect(other).left(), desk.rect(maximized).right());
-    desk.act(Action::Focus(Step::First));
+    desk.act(focus(Step::First));
     assert_eq!(desk.rect(maximized), usable);
     assert!(!desk.is_visible(other));
 }
@@ -1397,7 +1405,7 @@ fn minimizing_moves_the_focus_on_and_leaves_no_space() {
 fn a_fullscreen_tile_moves_with_its_column_and_keeps_its_place() {
     let (mut desk, _) = desk_with_panel();
     let windows = [desk.open(), desk.open()];
-    desk.act(Action::Focus(Step::First));
+    desk.act(focus(Step::First));
     desk.change(WindowCommand::Join);
     let columns = |desk: &Desk| windows.map(|window| desk.rect(window));
     let before = columns(&desk);
@@ -1472,6 +1480,7 @@ fn a_parent_that_is_named_late_comes_in_front_of_a_fullscreen_window() {
     desk.apply(Input::WindowOwned {
         window: dialog,
         parent: Some(parent),
+        is_modal: false,
     });
     assert_eq!(desk.state.focused_window(), Some(dialog));
     let visible = [game, parent, dialog].map(|window| desk.is_visible(window));

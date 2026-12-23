@@ -290,7 +290,7 @@ impl Layout for Tile {
     fn command(&mut self, command: &LayoutCommand, input: &Arrangement<'_>) -> bool {
         let before = self.clone();
         match *command {
-            LayoutCommand::Reveal(window) => self.reveal(window),
+            LayoutCommand::Reveal(window) | LayoutCommand::Use(window) => self.reveal(window),
             LayoutCommand::View(_) => {}
             LayoutCommand::Window(window, command) => self.change(window, command, input),
             LayoutCommand::MoveBoundary { mut index, by } => {

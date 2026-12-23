@@ -597,6 +597,13 @@ impl Layout for Scroller {
         let before = self.clone();
         match *command {
             LayoutCommand::Reveal(window) => self.reveal(window, input),
+            LayoutCommand::Use(window) => {
+                if let Some(index) = self.column_of(window) {
+                    self.columns[index].selected = window;
+                    self.revealed = Some(window);
+                    self.is_free = true;
+                }
+            }
             LayoutCommand::Window(window, command) => self.change(window, command, input),
             LayoutCommand::View(change) => self.change_view(change, input),
             LayoutCommand::MoveBoundary { mut index, by } => {

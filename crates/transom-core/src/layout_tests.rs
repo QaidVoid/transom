@@ -256,7 +256,7 @@ impl Layout for Tree {
             return false;
         };
         match *command {
-            LayoutCommand::Reveal(window) => {
+            LayoutCommand::Reveal(window) | LayoutCommand::Use(window) => {
                 if let Some(Node::Tabs(group)) = root.leaf(window) {
                     group.selected = window;
                 }

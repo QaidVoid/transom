@@ -1,6 +1,7 @@
 //! The whole model, and the one way to change it.
 
 mod arrange;
+mod focus;
 mod outputs;
 mod windows;
 mod workspaces;
@@ -11,11 +12,14 @@ use crate::{
     floating::{Grip, Limits, Spot},
     geometry::{Rect, Size},
     id::{Ids, OutputId, WindowId, WorkspaceId},
-    input::{Action, Changes, Input, Origin, OutputIdentity, Refusal, Settings, WorkspaceRef},
-    layout::LayoutCommand,
+    input::{
+        Action, Changes, Input, Origin, OutputIdentity, OutputRef, Refusal, Settings, WorkspaceRef,
+    },
+    layout::{LayoutCommand, Step},
     permission::Permissions,
     workspace::{Strip, Workspace},
 };
+
 /// Outputs, workspaces and windows.
 ///
 /// The same inputs always lead to an equal state. A new state has no output,
@@ -30,6 +34,9 @@ pub struct State {
     workspaces: BTreeMap<WorkspaceId, Workspace>,
     windows: BTreeMap<WindowId, Window>,
     active: Option<OutputId>,
+    chosen: Option<OutputId>,
+    /// Counts the changes of the focus and the calls for attention.
+    moments: u64,
 }
 
 /// An output that is there.
@@ -71,6 +78,14 @@ pub struct Window {
     pub parent: Option<WindowId>,
     /// Whether it lies above the tiles.
     pub is_floating: bool,
+    /// Whether its parent waits for it and gives it the focus.
+    pub is_modal: bool,
+    /// Whether it can have the focus.
+    pub accepts_focus: bool,
+    /// When it had the focus last, compared with other windows.
+    pub used: Option<u64>,
+    /// When it asked for attention, until it gets the focus.
+    pub urgent: Option<u64>,
     /// Where it floats, or none until its size is known.
     pub spot: Option<Spot>,
     /// The size that its program gave it.
@@ -107,6 +122,8 @@ impl State {
             workspaces: BTreeMap::new(),
             windows: BTreeMap::new(),
             active: None,
+            chosen: None,
+            moments: 0,
         };
         state.settle(&mut Changes::default());
         state
@@ -119,7 +136,14 @@ impl State {
     /// Returns the reason when the input cannot be applied. The state is then
     /// the same as before.
     pub fn apply(&mut self, input: Input) -> Result<Changes, Refusal> {
-        let before = (self.active, self.focused_window());
+        let before = (self.active, self.chosen, self.focused_window());
+        let is_for_user = matches!(
+            input,
+            Input::Action {
+                origin: Origin::User | Origin::Program | Origin::Hook(_),
+                ..
+            }
+        );
         let mut changes = Changes::default();
         match input {
             Input::OutputAdded(output) => self.add_output(output, &mut changes)?,
@@ -142,9 +166,17 @@ impl State {
                     }
                 })?;
             }
-            Input::WindowOwned { window, parent } => {
-                self.set_parent(window, parent, &mut changes)?;
-            }
+            Input::WindowOwned {
+                window,
+                parent,
+                is_modal,
+            } => self.set_parent(window, parent, is_modal, &mut changes)?,
+            Input::WindowUrgent(window) => self.make_urgent(window, &mut changes)?,
+            Input::Pointer {
+                output,
+                window,
+                is_pressed,
+            } => self.point_at(output, window, is_pressed, &mut changes)?,
             Input::WindowClosed(window) => self.close_window(window, &mut changes)?,
             Input::Action {
                 action,
@@ -155,7 +187,10 @@ impl State {
         self.settle(&mut changes);
         self.bring_into_view(&mut changes);
         self.find_spots(&mut changes);
-        changes.focus = before != (self.active, self.focused_window());
+        let after = (self.active, self.focused_window());
+        let is_picked = is_for_user && after != (before.0, before.2);
+        self.note_focus(before.2, is_picked, &mut changes);
+        changes.focus = before != (self.active, self.chosen, self.focused_window());
         Ok(changes)
     }
 
@@ -173,6 +208,14 @@ impl State {
     /// one appears that a person can see.
     pub fn active_output(&self) -> Option<OutputId> {
         self.active
+    }
+
+    /// The output that the user picked last with an action or a click. Another
+    /// program and a function of the configuration act for the user. A rule, the
+    /// program of a window and a pointer that passes over an output can make it
+    /// the active one but do not pick it.
+    pub fn chosen_output(&self) -> Option<OutputId> {
+        self.chosen
     }
 
     /// The workspaces that wait for an output, in their order.
@@ -203,9 +246,9 @@ impl State {
     }
 
     /// The window that has the focus when its workspace does. Minimized ones
-    /// never have it.
+    /// and those that do not accept the focus never have it.
     pub fn selected_window(&self, id: WorkspaceId) -> Option<WindowId> {
-        self.by_use(id).next()
+        self.by_use(id).find(|id| self.windows[id].accepts_focus)
     }
 
     /// The window that has the focus.
@@ -251,7 +294,7 @@ impl State {
             }
             Action::SendWorkspaceToOutput { workspace, output } => {
                 let id = self.find_existing(&workspace, allowed)?;
-                let output = self.find_output(output)?;
+                let output = self.find_output(&output)?;
                 let identity = Some(self.outputs[&output].identity.clone());
                 let workspace = self.workspace_mut(id);
                 changes.workspaces |= workspace.preferred != identity;
@@ -274,9 +317,25 @@ impl State {
             Action::CloseWindow(window) => {
                 changes.close.insert(self.find_window(window, allowed)?);
             }
-            Action::Focus(step) => {
+            Action::Focus {
+                step,
+                across_outputs,
+            } => {
                 let id = self.find_existing(&WorkspaceRef::Current, allowed)?;
-                self.step(id, step);
+                match (self.step(id, step), step) {
+                    (Some(next), _) => self.select(next),
+                    (None, Step::Toward(direction)) if across_outputs => {
+                        let output = WorkspaceRef::On(OutputRef::Toward(direction));
+                        let next = self.find_existing(&output, allowed)?;
+                        self.show(next, changes);
+                    }
+                    _ => {}
+                }
+            }
+            Action::FocusWindow(window) => {
+                let window = self.find_used(window)?;
+                let window = self.find_window(Some(window), allowed)?;
+                self.focus(window, changes);
             }
             Action::ChangeWindow { window, command } => {
                 let window = self.find_window(window, allowed)?;
@@ -303,7 +362,10 @@ impl State {
                 let id = self.find_existing(&WorkspaceRef::Current, allowed)?;
                 let floats = |id: &WindowId| self.windows[id].is_floating;
                 let now = self.selected_window(id).is_some_and(|id| floats(&id));
-                let other = self.by_use(id).find(|window| floats(window) != now);
+                let accepts = |id: &WindowId| self.windows[id].accepts_focus;
+                let is_free = |id: &WindowId| accepts(id) && self.waits_for(*id) == *id;
+                let is_other = |id: &WindowId| is_free(id) && floats(id) != now;
+                let other = self.by_use(id).find(is_other);
                 if let Some(other) = other {
                     self.select(other);
                 }

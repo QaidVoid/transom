@@ -67,11 +67,13 @@ pub enum ActionKind {
     FocusOtherLayer,
     /// [`Action::SetState`]
     SetState,
+    /// [`Action::FocusWindow`]
+    FocusWindow,
 }
 
 impl ActionKind {
     /// Every kind of action.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::ShowWorkspace,
         Self::SendToWorkspace,
         Self::ReorderWorkspace,
@@ -87,6 +89,7 @@ impl ActionKind {
         Self::Float,
         Self::FocusOtherLayer,
         Self::SetState,
+        Self::FocusWindow,
     ];
 }
 
@@ -101,7 +104,8 @@ impl Action {
             Self::RenameWorkspace { .. } => ActionKind::RenameWorkspace,
             Self::ToggleKeepWorkspace(_) => ActionKind::ToggleKeepWorkspace,
             Self::CloseWindow(_) => ActionKind::CloseWindow,
-            Self::Focus(_) => ActionKind::Focus,
+            Self::Focus { .. } => ActionKind::Focus,
+            Self::FocusWindow(_) => ActionKind::FocusWindow,
             Self::ChangeWindow { .. } => ActionKind::ChangeWindow,
             Self::MoveView { .. } => ActionKind::MoveView,
             Self::MoveBoundary { .. } => ActionKind::MoveBoundary,

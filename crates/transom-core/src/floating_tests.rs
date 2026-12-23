@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     Action, Change, Changes, Direction, Gaps, Input, LayoutKind, NewWindow, OutputId, Refusal,
-    Settings, Step, Switch, WindowCommand,
-    state::tests::{Desk, number},
+    Settings, Step, Switch, WindowCommand, WindowRef, WindowState, WorkspaceRef,
+    state::tests::{Desk, focus, number},
 };
 
 impl Desk {
@@ -39,7 +39,11 @@ impl Desk {
     }
 
     fn own(&mut self, window: WindowId, parent: Option<WindowId>) -> Result<Changes, Refusal> {
-        self.try_apply(Input::WindowOwned { window, parent })
+        self.try_apply(Input::WindowOwned {
+            window,
+            parent,
+            is_modal: false,
+        })
     }
 
     fn is_floating(&self, window: WindowId) -> bool {
@@ -123,7 +127,7 @@ fn a_size_that_is_a_share_follows_the_output() {
 fn a_window_that_floats_for_a_while_gets_both_places_back() {
     let (mut desk, _) = desk();
     let windows = [desk.open(), desk.open(), desk.open()];
-    desk.act(Action::Focus(Step::Toward(Direction::Left)));
+    desk.act(focus(Step::Toward(Direction::Left)));
     desk.change(WindowCommand::CycleWidth { forward: true });
     let tiled = desk.rect(windows[1]);
 
@@ -412,16 +416,16 @@ fn the_focus_goes_between_floating_windows_and_to_the_tiles() {
     let right = desk.open_floating(400, 300);
     desk.float(left, FloatCommand::MoveBy(Point { x: -100, y: 0 }));
     desk.float(right, FloatCommand::Place(Spot::default()));
-    let mut focus = |action| {
+    let mut after = |action| {
         desk.act(action);
         desk.state.focused_window().unwrap()
     };
-    let toward = |direction| Action::Focus(Step::Toward(direction));
-    assert_eq!(focus(toward(Direction::Left)), left);
-    assert_eq!(focus(toward(Direction::Left)), left);
-    assert_eq!(focus(toward(Direction::Right)), right);
-    assert_eq!(focus(Action::FocusOtherLayer), tiled);
-    assert_eq!(focus(Action::FocusOtherLayer), right);
+    let toward = |direction| focus(Step::Toward(direction));
+    assert_eq!(after(toward(Direction::Left)), left);
+    assert_eq!(after(toward(Direction::Left)), left);
+    assert_eq!(after(toward(Direction::Right)), right);
+    assert_eq!(after(Action::FocusOtherLayer), tiled);
+    assert_eq!(after(Action::FocusOtherLayer), right);
 }
 
 #[test]
@@ -429,7 +433,7 @@ fn a_dialog_that_somebody_tiles_goes_beside_the_window_used_last() {
     let (mut desk, _) = desk();
     let first = desk.open();
     let last = desk.open();
-    desk.act(Action::Focus(Step::First));
+    desk.act(focus(Step::First));
     let dialog = desk.open_dialog(first);
     desk.float(dialog, FloatCommand::Set(Switch::Off));
     let left = |window| desk.rect(window).left();
@@ -457,4 +461,24 @@ fn a_dialog_is_seen_when_there_is_no_space_for_its_parent() {
     let plan = desk.plan(desk.state.current_workspace());
     assert_eq!(plan.placement(parent), None);
     assert!(desk.is_visible(dialog));
+}
+
+#[test]
+fn a_tiled_dialog_that_the_layout_hides_stays_hidden_above_its_fullscreen_parent() {
+    let mut desk = Desk::default();
+    desk.plug("A");
+    let parent = desk.open();
+    let dialogs = [desk.open_dialog(parent), desk.open_dialog(parent)];
+    for dialog in dialogs {
+        desk.float(dialog, FloatCommand::Set(Switch::Off));
+    }
+    desk.act(Action::SetLayout {
+        workspace: WorkspaceRef::Current,
+        layout: LayoutKind::Monocle,
+    });
+    desk.act(Action::FocusWindow(WindowRef::Id(parent)));
+    let seen = |desk: &Desk| [parent, dialogs[0], dialogs[1]].map(|id| desk.is_visible(id));
+    assert_eq!(seen(&desk), [true, false, false]);
+    desk.set(parent, WindowState::Fullscreen, Switch::On);
+    assert_eq!(seen(&desk), [true, false, false]);
 }

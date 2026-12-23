@@ -54,6 +54,20 @@ pub enum Input {
         window: WindowId,
         /// Its parent.
         parent: Option<WindowId>,
+        /// Whether its parent waits for it.
+        is_modal: bool,
+    },
+    /// A window wants attention.
+    WindowUrgent(WindowId),
+    /// The pointer is over something else than before, or a button was
+    /// pressed.
+    Pointer {
+        /// The output below it.
+        output: OutputId,
+        /// The window below it.
+        window: Option<WindowId>,
+        /// Whether a button was pressed there.
+        is_pressed: bool,
     },
     /// A window closed.
     WindowClosed(WindowId),
@@ -81,6 +95,10 @@ pub struct NewWindow {
     pub origin: Origin,
     /// The window it belongs to, as a dialog does.
     pub parent: Option<WindowId>,
+    /// Whether its parent waits for it and gives it the focus.
+    pub is_modal: bool,
+    /// Whether it can have the focus.
+    pub accepts_focus: bool,
     /// The sizes that its program accepts.
     pub limits: Limits,
     /// The size that its program would like, if it is known.
@@ -104,6 +122,8 @@ impl Default for NewWindow {
             select: true,
             origin: Origin::Default,
             parent: None,
+            is_modal: false,
+            accepts_focus: true,
             limits: Limits::default(),
             size: None,
             floating: None,
@@ -160,7 +180,14 @@ pub enum Action {
     CloseWindow(Option<WindowId>),
     /// Gives the focus to the window that is one step away on the current
     /// workspace. Without one, it stays where it is.
-    Focus(Step),
+    Focus {
+        /// The step.
+        step: Step,
+        /// Whether it goes on to the next output in that direction.
+        across_outputs: bool,
+    },
+    /// Gives the focus to a window wherever it is, and shows it.
+    FocusWindow(WindowRef),
     /// Changes a window in the layout of its workspace. One that floats knows
     /// only the commands for its size, for the center and for one step.
     ChangeWindow {
@@ -299,11 +326,27 @@ pub enum WorkspaceRef {
     On(OutputRef),
 }
 
-/// A way to say which output is meant.
+/// A way to say which window should have the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRef {
+    /// The one with this id.
+    Id(WindowId),
+    /// The one that had the focus before the present one.
+    Last,
+    /// The one that asked for attention last.
+    Urgent,
+}
+
+/// A way to say which output is meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputRef {
     /// The one with this id.
     Id(OutputId),
+    /// The one with this identity.
+    Identity(OutputIdentity),
+    /// The one after the active one from left to right, and the first one
+    /// after the last.
+    Next,
     /// The closest one in a direction from the active one, among those that
     /// a person can see. Without one, it is the active one itself.
     Toward(Direction),
@@ -333,6 +376,8 @@ pub struct Settings {
     pub fixed: Vec<FixedWorkspace>,
     /// Whether further workspaces come and go as they are used.
     pub dynamic: bool,
+    /// Whether the window below the pointer gets the focus without a click.
+    pub focus_follows_pointer: bool,
     /// The space around windows.
     pub gaps: Gaps,
     /// The layout of a workspace for which nobody chose another one.
@@ -348,6 +393,7 @@ impl Default for Settings {
         Self {
             fixed: Vec::new(),
             dynamic: true,
+            focus_follows_pointer: false,
             gaps: Gaps::default(),
             layout: LayoutKind::default(),
             scroller: ScrollerSettings::default(),
@@ -381,7 +427,8 @@ pub struct Changes {
     pub close: BTreeSet<WindowId>,
     /// The outputs whose windows changed.
     pub arrange: BTreeSet<OutputId>,
-    /// Whether another window has the focus, or another output is active.
+    /// Whether another window has the focus, or another output is active or
+    /// the chosen one.
     pub focus: bool,
     /// Whether a window opened, closed or got another home, or something
     /// about the place of windows changed on any workspace.

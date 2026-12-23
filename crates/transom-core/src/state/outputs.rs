@@ -127,10 +127,25 @@ impl State {
             .map(|(id, _)| id)
     }
 
-    pub(super) fn find_output(&self, reference: OutputRef) -> Result<OutputId, Refusal> {
+    pub(super) fn find_output(&self, reference: &OutputRef) -> Result<OutputId, Refusal> {
         match reference {
-            OutputRef::Id(id) if self.outputs.contains_key(&id) => Ok(id),
+            OutputRef::Id(id) if self.outputs.contains_key(id) => Ok(*id),
             OutputRef::Id(_) => Err(Refusal::NoSuchOutput),
+            OutputRef::Identity(identity) => {
+                self.live_output(identity).ok_or(Refusal::NoSuchOutput)
+            }
+            OutputRef::Next => {
+                let active = self.active.ok_or(Refusal::NoSuchOutput)?;
+                let visible = self.outputs().filter(|(_, output)| !output.is_virtual);
+                let place = |id| {
+                    let area = self.outputs[&id].area;
+                    (area.left(), area.top(), id)
+                };
+                let mut order: Vec<_> = visible.map(|(id, _)| place(id)).collect();
+                order.sort_unstable();
+                let next = order.iter().find(|other| **other > place(active));
+                Ok(next.or(order.first()).map_or(active, |(.., id)| *id))
+            }
             OutputRef::Toward(direction) => {
                 let active = self.active.ok_or(Refusal::NoSuchOutput)?;
                 let others = self.outputs();
@@ -138,7 +153,7 @@ impl State {
                     .filter(|(id, output)| *id != active && !output.is_virtual)
                     .map(|(id, output)| (id, output.area));
                 let from = self.outputs[&active].area;
-                Ok(nearest(from, direction, others).unwrap_or(active))
+                Ok(nearest(from, *direction, others).unwrap_or(active))
             }
         }
     }
