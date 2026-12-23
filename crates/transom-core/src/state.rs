@@ -24,6 +24,7 @@ pub struct State {
     ids: Ids,
     settings: Settings,
     outputs: BTreeMap<OutputId, Output>,
+    absent: BTreeMap<OutputIdentity, Strip>,
     waiting: Strip,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
     windows: BTreeMap<WindowId, Window>,
@@ -50,7 +51,7 @@ impl Output {
 
     /// The workspace that it shows.
     pub fn shown(&self) -> Option<WorkspaceId> {
-        self.strip.shown
+        self.strip.shown()
     }
 }
 
@@ -79,6 +80,7 @@ impl State {
             ids: Ids::default(),
             settings: Settings::default(),
             outputs: BTreeMap::new(),
+            absent: BTreeMap::new(),
             waiting: Strip::default(),
             workspaces: BTreeMap::new(),
             windows: BTreeMap::new(),
@@ -99,6 +101,10 @@ impl State {
         let mut changes = Changes::default();
         match input {
             Input::OutputAdded(output) => self.add_output(output, &mut changes)?,
+            Input::OutputChanged { output, area } => {
+                self.change_output(output, area, &mut changes)?;
+            }
+            Input::OutputRemoved(output) => self.remove_output(output, &mut changes)?,
             Input::Configured(settings) => self.configure(settings, &mut changes)?,
             Input::WindowOpened { workspace, select } => {
                 self.open_window(&workspace, select, &mut changes);
@@ -140,7 +146,7 @@ impl State {
     /// The workspace that receives new windows.
     pub fn current_workspace(&self) -> WorkspaceId {
         self.strip(self.active)
-            .shown
+            .shown()
             .expect("the active output shows a workspace")
     }
 
@@ -218,9 +224,9 @@ impl State {
             return Err(Refusal::OutputExists);
         }
         let id = self.ids.output();
-        let takes_waiting = !new.is_virtual;
-        let shown = self.waiting.shown;
         let identity = new.identity.clone();
+        let is_visible = !new.is_virtual;
+        let current = self.current_workspace();
         self.outputs.insert(
             id,
             Output {
@@ -231,35 +237,88 @@ impl State {
             },
         );
 
-        let waiting = self.waiting.order.iter().copied();
-        let others = self.outputs.values().flat_map(|output| &output.strip.order);
-        let moving: Vec<_> = waiting
-            .filter(|_| takes_waiting)
-            .chain(
-                others
-                    .copied()
-                    .chain(self.waiting.order.iter().copied())
-                    .filter(|workspace| {
-                        self.workspaces[workspace].preferred.as_ref() == Some(&identity)
-                    }),
-            )
+        let returning = |workspace: &&Workspace| workspace.preferred.as_ref() == Some(&identity);
+        let is_waiting = |workspace: &&Workspace| is_visible && workspace.output.is_none();
+        let arriving: Vec<_> = self
+            .hosts()
+            .into_iter()
+            .flat_map(|host| self.strip(host).order.iter().copied())
+            .filter(|id| {
+                let workspace = &self.workspaces[id];
+                returning(&workspace) || is_waiting(&workspace)
+            })
             .collect();
-        for workspace in moving {
+        for workspace in arriving {
             self.host(workspace, Some(id), changes);
         }
 
+        let before = self.absent.remove(&identity).unwrap_or_default();
+        let brings_current = is_visible && self.workspaces[&current].output == Some(id);
         let strip = self.strip_mut(Some(id));
-        strip.last = None;
-        strip.shown = shown
-            .filter(|shown| strip.order.contains(shown))
-            .or(strip.order.first().copied());
-        if self.active.is_none() && takes_waiting {
+        strip.sort_like(&before.order);
+        strip.recent = before.recent;
+        strip.recent.retain(|shown| strip.order.contains(shown));
+        if brings_current {
+            strip.show(current);
             self.active = Some(id);
         }
         changes.new_output = Some(id);
         changes.arrange.insert(id);
         changes.workspaces = true;
         Ok(())
+    }
+
+    fn change_output(
+        &mut self,
+        id: OutputId,
+        area: Rect,
+        changes: &mut Changes,
+    ) -> Result<(), Refusal> {
+        let output = self.outputs.get_mut(&id).ok_or(Refusal::NoSuchOutput)?;
+        if output.area != area {
+            output.area = area;
+            changes.arrange.insert(id);
+        }
+        Ok(())
+    }
+
+    fn remove_output(&mut self, id: OutputId, changes: &mut Changes) -> Result<(), Refusal> {
+        let output = self.outputs.get(&id).ok_or(Refusal::NoSuchOutput)?;
+        let (identity, strip) = (output.identity.clone(), output.strip.clone());
+        for workspace in &strip.order {
+            self.host(*workspace, self.shelter(*workspace, id), changes);
+        }
+        self.outputs.remove(&id);
+        self.absent.insert(identity, strip.clone());
+        changes.arrange.remove(&id);
+        changes.workspaces = true;
+
+        if self.active == Some(id) {
+            self.active = self.visible_output(id);
+            let shown = strip.shown().expect("an output shows a workspace");
+            if self.workspaces[&shown].output == self.active {
+                self.show(shown, changes);
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a workspace goes when its output goes away: to the output it
+    /// belongs to, to the active one, or to any that a person can see.
+    fn shelter(&self, id: WorkspaceId, leaving: OutputId) -> Option<OutputId> {
+        let preferred = self.workspaces[&id].preferred.as_ref();
+        let home = preferred.and_then(|identity| self.live_output(identity));
+        let is_left = |id: &OutputId| *id != leaving;
+        let is_visible = |id: &OutputId| !self.outputs[id].is_virtual;
+        home.filter(is_left)
+            .or(self.active.filter(is_left).filter(is_visible))
+            .or_else(|| self.visible_output(leaving))
+    }
+
+    fn visible_output(&self, leaving: OutputId) -> Option<OutputId> {
+        self.outputs()
+            .find(|(id, output)| *id != leaving && !output.is_virtual)
+            .map(|(id, _)| id)
     }
 
     fn configure(&mut self, settings: Settings, changes: &mut Changes) -> Result<(), Refusal> {
@@ -310,11 +369,12 @@ impl State {
         for id in before.into_values() {
             self.workspace_mut(id).fixed = false;
         }
-        for host in self.hosts() {
-            let place = |id: &WorkspaceId| order.iter().position(|fixed| fixed == id);
-            self.strip_mut(host)
-                .order
-                .sort_by_key(|id| place(id).unwrap_or(usize::MAX));
+        let outputs = self.outputs.values_mut().map(|output| &mut output.strip);
+        for strip in outputs
+            .chain(self.absent.values_mut())
+            .chain([&mut self.waiting])
+        {
+            strip.sort_like(&order);
         }
         Ok(())
     }
@@ -418,7 +478,7 @@ impl State {
             WorkspaceRef::Current => Some(current),
             WorkspaceRef::Next => strip.order.get(position + 1).copied().or(Some(current)),
             WorkspaceRef::Previous => Some(strip.order[position.saturating_sub(1)]),
-            WorkspaceRef::Last => strip.last,
+            WorkspaceRef::Last => strip.previous(),
             WorkspaceRef::Id(id) => self.workspaces.contains_key(id).then_some(*id),
             WorkspaceRef::Name(name) => self.named(name),
             WorkspaceRef::Number(number) => {
@@ -484,7 +544,7 @@ impl State {
         if source == host {
             return;
         }
-        if self.strip(source).shown == Some(id) {
+        if self.strip(source).shown() == Some(id) {
             changes.arrange.extend(source);
         }
         self.strip_mut(source).remove(id);
@@ -514,7 +574,7 @@ impl State {
                 .filter(|(place, id)| {
                     let workspace = &self.workspaces[id];
                     let is_the_empty_one = wants_empty && *place == end && workspace.name.is_none();
-                    workspace.is_disposable() && strip.shown != Some(**id) && !is_the_empty_one
+                    workspace.is_disposable() && strip.shown() != Some(**id) && !is_the_empty_one
                 })
                 .map(|(_, id)| *id)
                 .collect();
@@ -532,9 +592,21 @@ impl State {
                 changes.workspaces = true;
             }
             let strip = self.strip_mut(host);
-            strip.shown = strip.shown.or(strip.order.first().copied());
+            if strip.recent.is_empty() {
+                strip.recent.extend(strip.order.first());
+            }
         }
         self.number_unused(changes);
+        self.forget_outputs();
+    }
+
+    /// Forgets the outputs that no workspace would return to.
+    fn forget_outputs(&mut self) {
+        let workspaces = &self.workspaces;
+        self.absent.retain(|identity, _| {
+            let mut preferred = workspaces.values().map(|other| other.preferred.as_ref());
+            preferred.any(|preferred| preferred == Some(identity))
+        });
     }
 
     /// Numbers the empty workspaces that nobody looks at after all others.
@@ -561,8 +633,8 @@ impl State {
         let (host, is_disposable) = (workspace.output, workspace.is_disposable());
         let id = self.create(number, host);
         let strip = self.strip_mut(host);
-        if is_disposable && strip.shown == Some(old) {
-            strip.shown = Some(id);
+        if is_disposable && strip.shown() == Some(old) {
+            strip.show(id);
         }
         self.workspace_mut(id).fixed = true;
         self.number_unused(changes);
@@ -577,7 +649,7 @@ impl State {
             .filter_map(|host| {
                 let strip = self.strip(host);
                 let last = *strip.order.get(self.end(host))?;
-                (strip.shown != Some(last)).then_some(last)
+                (strip.shown() != Some(last)).then_some(last)
             })
             .collect()
     }
@@ -605,7 +677,7 @@ impl State {
 
     fn touch(&self, id: WorkspaceId, changes: &mut Changes) {
         let host = self.workspaces[&id].output;
-        if self.strip(host).shown == Some(id) {
+        if self.strip(host).shown() == Some(id) {
             changes.arrange.extend(host);
         }
     }

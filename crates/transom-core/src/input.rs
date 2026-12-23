@@ -12,6 +12,16 @@ use crate::{
 pub enum Input {
     /// An output appeared.
     OutputAdded(NewOutput),
+    /// An output has another size or place.
+    OutputChanged {
+        /// The output.
+        output: OutputId,
+        /// Its place among the other outputs.
+        area: Rect,
+    },
+    /// An output went away. One that is only turned off is still there. Its
+    /// workspaces move to another output and return with it.
+    OutputRemoved(OutputId),
     /// The settings of the workspaces were loaded.
     Configured(Settings),
     /// A window opened.

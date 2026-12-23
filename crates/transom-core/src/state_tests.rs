@@ -89,6 +89,10 @@ impl Desk {
         changes.new_output.unwrap()
     }
 
+    fn unplug(&mut self, output: OutputId) -> Changes {
+        self.apply(Input::OutputRemoved(output))
+    }
+
     fn fix(&mut self, numbers: &[u32]) -> Changes {
         self.apply(Input::Configured(settings(numbers)))
     }
@@ -305,8 +309,8 @@ fn a_fixed_workspace_goes_to_its_output_when_that_appears() {
 
     assert_eq!(desk.numbers(a), [1, 3, 4]);
     assert_eq!(desk.numbers(b), [2, 5]);
-    assert_eq!(desk.state.active_output(), Some(a));
-    assert_eq!(desk.current(), 3);
+    assert_eq!(desk.state.active_output(), Some(b));
+    assert_eq!(desk.current(), 2);
 }
 
 #[test]
@@ -493,4 +497,172 @@ fn a_workspace_belongs_to_the_first_output_it_is_shown_on() {
     let workspace = desk.state.workspace(desk.state.current_workspace());
     let identity = Some(OutputIdentity("stream".into()));
     assert_eq!(workspace.unwrap().preferred, identity);
+}
+
+/// Three outputs with two fixed workspaces and one window on each.
+fn three_outputs() -> (Desk, [OutputId; 3]) {
+    let mut desk = Desk::default();
+    let mut settings = settings(&[1, 2, 3, 4, 5, 6]);
+    for (fixed, output) in settings
+        .fixed
+        .iter_mut()
+        .zip(["A", "A", "B", "B", "C", "C"])
+    {
+        fixed.output = Some(OutputIdentity(output.into()));
+    }
+    desk.apply(Input::Configured(settings));
+    let outputs = ["A", "B", "C"].map(|name| desk.plug(name));
+    for number in [6, 4, 2] {
+        desk.show(number);
+        desk.open();
+    }
+    (desk, outputs)
+}
+
+fn fixed_on(desk: &Desk, output: OutputId) -> Vec<u32> {
+    let numbers = desk.numbers(output).into_iter();
+    numbers.filter(|number| *number <= 6).collect()
+}
+
+fn shown_on(desk: &Desk, output: OutputId) -> u32 {
+    desk.number(desk.state.output(output).unwrap().shown().unwrap())
+}
+
+#[test]
+fn workspaces_return_to_their_outputs_in_any_order() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for leaving in orders {
+        for count in 1..=3 {
+            for returning in orders {
+                let (mut desk, mut outputs) = three_outputs();
+                let focused = desk.state.focused_window();
+                desk.act(Action::ReorderWorkspace {
+                    workspace: number(4),
+                    forward: false,
+                });
+                let gone = &leaving[..count];
+                for place in gone {
+                    desk.unplug(outputs[*place]);
+                    assert_eq!(desk.state.focused_window(), focused);
+                }
+                for place in returning.iter().filter(|place| gone.contains(place)) {
+                    outputs[*place] = desk.plug(["A", "B", "C"][*place]);
+                    assert_eq!(desk.state.focused_window(), focused);
+                }
+
+                let [a, b, c] = outputs;
+                assert_eq!(fixed_on(&desk, a), [1, 2], "{gone:?} {returning:?}");
+                assert_eq!(fixed_on(&desk, b), [4, 3], "{gone:?} {returning:?}");
+                assert_eq!(fixed_on(&desk, c), [5, 6], "{gone:?} {returning:?}");
+                assert_eq!([a, b, c].map(|id| shown_on(&desk, id)), [2, 4, 6]);
+                assert_eq!(desk.state.active_output(), Some(a));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_workspace_that_the_user_moved_does_not_return() {
+    let (mut desk, [a, b, c]) = three_outputs();
+    desk.unplug(a);
+    desk.unplug(b);
+    desk.act(Action::SendWorkspaceToOutput {
+        workspace: number(1),
+        output: c,
+    });
+
+    let b = desk.plug("B");
+    let a = desk.plug("A");
+
+    assert_eq!(fixed_on(&desk, a), [2]);
+    assert_eq!(fixed_on(&desk, b), [3, 4]);
+    assert_eq!(fixed_on(&desk, c), [5, 6, 1]);
+}
+
+#[test]
+fn the_other_output_shows_what_it_showed_before() {
+    let (mut desk, [a, b, c]) = three_outputs();
+    desk.unplug(c);
+    desk.unplug(a);
+    assert_eq!((desk.current(), shown_on(&desk, b)), (2, 2));
+
+    desk.plug("A");
+    assert_eq!((desk.current(), shown_on(&desk, b)), (2, 4));
+}
+
+#[test]
+fn an_unplugged_output_leaves_its_windows_to_people_and_not_to_a_virtual_output() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let monitor = desk.plug("A");
+    let screen = desk.plug_as("stream", true);
+    let window = desk.open();
+
+    let changes = desk.unplug(monitor);
+
+    assert_eq!(desk.state.waiting_workspaces().len(), 3);
+    assert_eq!(desk.state.output(screen).unwrap().workspaces().len(), 1);
+    assert_eq!(desk.state.active_output(), None);
+    assert_eq!(desk.state.focused_window(), Some(window));
+    assert!(changes.arrange.is_empty());
+
+    let other = desk.plug("B");
+    assert_eq!(fixed_on(&desk, other)[..2], [1, 2]);
+    assert_eq!(desk.state.focused_window(), Some(window));
+}
+
+#[test]
+fn a_virtual_output_that_goes_away_gives_its_windows_back() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let monitor = desk.plug("A");
+    let screen = desk.plug_as("stream", true);
+    let window = desk.open();
+    desk.act(Action::SendWorkspaceToOutput {
+        workspace: number(1),
+        output: screen,
+    });
+
+    desk.unplug(screen);
+    assert_eq!(desk.state.active_output(), Some(monitor));
+    assert_eq!(desk.state.focused_window(), Some(window));
+
+    let screen = desk.plug_as("stream", true);
+    assert_eq!(desk.home(window), 1);
+    assert_eq!(shown_on(&desk, screen), 1);
+    assert_eq!(desk.state.active_output(), Some(monitor));
+}
+
+#[test]
+fn an_output_that_changes_its_size_is_arranged_again() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let mut resize = |width| {
+        let area = Rect::new(0, 0, width, 1080);
+        desk.apply(Input::OutputChanged { output, area })
+    };
+    assert!(resize(1280).arrange.contains(&output));
+    assert_eq!(resize(1280), Changes::default());
+}
+
+#[test]
+fn an_output_that_is_there_cannot_appear_again() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let again = Input::OutputAdded(NewOutput {
+        identity: OutputIdentity("A".into()),
+        area: Rect::default(),
+        is_virtual: false,
+    });
+    assert_eq!(desk.try_apply(again), Err(Refusal::OutputExists));
+    desk.unplug(output);
+    assert_eq!(
+        desk.try_apply(Input::OutputRemoved(output)),
+        Err(Refusal::NoSuchOutput)
+    );
 }

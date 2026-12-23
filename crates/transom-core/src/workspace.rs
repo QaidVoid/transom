@@ -39,12 +39,12 @@ impl Workspace {
     }
 }
 
-/// The workspaces of one output in their order.
+/// The workspaces of one output.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Strip {
     pub(crate) order: Vec<WorkspaceId>,
-    pub(crate) shown: Option<WorkspaceId>,
-    pub(crate) last: Option<WorkspaceId>,
+    /// The ones that were shown, the present one last.
+    pub(crate) recent: Vec<WorkspaceId>,
 }
 
 impl Strip {
@@ -52,29 +52,41 @@ impl Strip {
         self.order.iter().position(|other| *other == id)
     }
 
+    pub(crate) fn shown(&self) -> Option<WorkspaceId> {
+        self.recent.last().copied()
+    }
+
+    /// The one that was shown before the present one.
+    pub(crate) fn previous(&self) -> Option<WorkspaceId> {
+        self.recent.iter().rev().nth(1).copied()
+    }
+
+    /// Sorts the workspaces that are listed in `order` in front of the others.
+    pub(crate) fn sort_like(&mut self, order: &[WorkspaceId]) {
+        let place = |id: &WorkspaceId| order.iter().position(|other| other == id);
+        self.order.sort_by_key(|id| place(id).unwrap_or(usize::MAX));
+    }
+
     pub(crate) fn show(&mut self, id: WorkspaceId) -> bool {
-        if self.shown == Some(id) {
+        if self.shown() == Some(id) {
             return false;
         }
-        self.last = self.shown.replace(id);
+        self.recent.retain(|other| *other != id);
+        self.recent.push(id);
         true
     }
 
-    /// Removes a workspace. When it was shown, its neighbor takes its place.
+    /// Removes a workspace. When it was shown, the one shown before it takes
+    /// its place, or else its neighbor.
     pub(crate) fn remove(&mut self, id: WorkspaceId) {
         let Some(position) = self.position(id) else {
             return;
         };
         self.order.remove(position);
-        if self.last == Some(id) {
-            self.last = None;
-        }
-        if self.shown == Some(id) {
+        self.recent.retain(|other| *other != id);
+        if self.recent.is_empty() {
             let neighbor = position.min(self.order.len().saturating_sub(1));
-            self.shown = self.order.get(neighbor).copied();
-            if self.last == self.shown {
-                self.last = None;
-            }
+            self.recent.extend(self.order.get(neighbor));
         }
     }
 }
