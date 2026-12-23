@@ -52,6 +52,7 @@ impl State {
             home,
             at,
             pin: None,
+            scratchpad: None,
             placed_by: new.origin,
             limits: new.limits,
             parent,
@@ -67,6 +68,9 @@ impl State {
             size: None,
             natural: new.size,
             has_own_placement: new.floating.is_some(),
+            was_tiled: false,
+            opened_fixed: new.limits.is_fixed(),
+            found_spot: None,
             grips: Default::default(),
         };
         self.windows.insert(id, window);
@@ -90,7 +94,10 @@ impl State {
         }
         let heir = self.heir(&[id].into());
         let window = self.windows.remove(&id).ok_or(Refusal::NoSuchWindow)?;
-        self.forget_places(id, None);
+        self.forget_places(id, &[]);
+        if let Some(name) = &window.scratchpad {
+            self.scratchpads.remove(name);
+        }
         self.held = self.held.filter(|held| *held != id);
         let mut orphans = Vec::new();
         for (other, child) in &mut self.windows {
@@ -161,6 +168,9 @@ impl State {
 
         self.window_mut(id).parent = None;
         self.window_mut(id).pin = None;
+        if let Some(name) = self.window_mut(id).scratchpad.take() {
+            self.scratchpads.remove(&name);
+        }
         self.settle_down(id);
         let family = self.family(&[id]);
         let window = self.window_mut(id);
@@ -253,7 +263,7 @@ impl State {
         let (windows, stack) = (list(&home.windows), list(&home.stack));
 
         for window in &left {
-            self.forget_place(*window, source);
+            self.forget_places(*window, &[]);
         }
         for window in moved {
             self.forget_place(*window, target);
@@ -301,7 +311,8 @@ impl State {
     pub(super) fn floats_by_default(&self, id: WindowId) -> bool {
         let window = &self.windows[&id];
         window.parent.is_some()
-            || window.limits.is_fixed()
+            || window.scratchpad.is_some()
+            || window.opened_fixed
             || self.workspaces[&window.at].is_floating
     }
 
@@ -395,7 +406,7 @@ impl State {
         let is_on = match state {
             WindowState::Maximized => window.is_maximized,
             WindowState::Fullscreen => window.is_fullscreen,
-            WindowState::Minimized => !self.is_present(id),
+            WindowState::Minimized => self.is_minimized(id),
         };
         let turn_on = switch.apply(is_on);
         if turn_on == is_on {

@@ -205,7 +205,9 @@ impl State {
         spot.resolve(area, window.natural, window.limits)
     }
 
-    /// Gives every floating window a spot as soon as its size is known.
+    /// Gives every floating window a spot as soon as its size is known: a
+    /// dialog above its parent, a scratchpad in the center, and any other where
+    /// it covers the least.
     pub(super) fn find_spots(&mut self, changes: &mut Changes) {
         let is_lost = |window: &Window| {
             window.is_floating && window.spot.is_none() && window.natural.is_some()
@@ -224,7 +226,9 @@ impl State {
             let size = rect.size();
             let parent = self.windows[&id].parent;
             let parent = parent.and_then(|parent| plan.placement(parent));
+            let is_scratchpad = self.windows[&id].scratchpad.is_some();
             let rect = match parent {
+                _ if is_scratchpad => rect,
                 Some(parent) => {
                     let middle = self.covered(parent).center();
                     let at = Point {
@@ -242,7 +246,9 @@ impl State {
                     free_place(size, area, &others)
                 }
             };
-            self.window_mut(id).spot = Some(Spot::default().moved_to(rect, area));
+            let spot = Some(Spot::default().moved_to(rect, area));
+            let window = self.window_mut(id);
+            (window.spot, window.found_spot) = (spot, spot);
             changes.windows = true;
             self.touch(home, changes);
         }

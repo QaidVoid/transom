@@ -4,6 +4,7 @@ mod arrange;
 mod focus;
 mod outputs;
 mod pins;
+mod scratchpads;
 mod windows;
 mod workspaces;
 
@@ -18,6 +19,7 @@ use crate::{
     },
     layout::{LayoutCommand, Step},
     permission::Permissions,
+    state::scratchpads::Scratchpad,
     workspace::{Strip, Workspace},
 };
 
@@ -38,6 +40,10 @@ pub struct State {
     chosen: Option<OutputId>,
     /// The window that somebody drags or resizes.
     held: Option<WindowId>,
+    /// The scratchpads that have a window or wait for one, by name.
+    scratchpads: BTreeMap<String, Scratchpad>,
+    /// How many programs were started for scratchpads.
+    starts: u64,
     /// Counts the changes of the focus and the calls for attention.
     moments: u64,
 }
@@ -78,6 +84,9 @@ pub struct Window {
     pub at: WorkspaceId,
     /// Where it is pinned to. Dialogs follow their parent instead.
     pub pin: Option<Pin>,
+    /// The name of the scratchpad it is in. Dialogs follow their parent
+    /// instead.
+    pub scratchpad: Option<String>,
     /// Who chose the workspace.
     pub placed_by: Origin,
     /// The sizes that its program accepts.
@@ -108,6 +117,13 @@ pub struct Window {
     natural: Option<Size>,
     /// Whether it floats or not because somebody said so.
     has_own_placement: bool,
+    /// Whether somebody tiled it before it came into a scratchpad.
+    was_tiled: bool,
+    /// Whether it opened with a fixed size, so that it floats by default.
+    /// Later limits do not make it float or tile it.
+    opened_fixed: bool,
+    /// The spot that was found for it because nobody gave it one.
+    found_spot: Option<Spot>,
     /// The edges that were dragged last.
     grips: [Grip; 2],
 }
@@ -143,6 +159,8 @@ impl State {
             active: None,
             chosen: None,
             held: None,
+            scratchpads: BTreeMap::new(),
+            starts: 0,
             moments: 0,
         };
         state.settle(&mut Changes::default());
@@ -193,6 +211,11 @@ impl State {
             } => self.set_parent(window, parent, is_modal, &mut changes)?,
             Input::WindowUrgent(window) => self.make_urgent(window, &mut changes)?,
             Input::WindowHeld(window) => self.hold(window, &mut changes)?,
+            Input::ScratchpadStarted {
+                name,
+                number,
+                window,
+            } => self.end_start(name, number, window, &mut changes)?,
             Input::Pointer {
                 output,
                 window,
@@ -352,6 +375,17 @@ impl State {
                         self.show(next, changes);
                     }
                     _ => {}
+                }
+            }
+            Action::ShowScratchpad { name, switch } => {
+                self.find_existing(&WorkspaceRef::Current, allowed)?;
+                self.show_scratchpad(name, switch, allowed, changes)?;
+            }
+            Action::PutInScratchpad { window, name } => {
+                let window = self.find_window(window, allowed)?;
+                match name {
+                    Some(name) => self.put_in_scratchpad(window, name, changes)?,
+                    None => self.take_out(window, changes),
                 }
             }
             Action::Pin { window, to } => {

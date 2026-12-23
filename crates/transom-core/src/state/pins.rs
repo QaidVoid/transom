@@ -20,7 +20,7 @@ impl State {
     }
 
     /// The window that this one belongs to in the end, or itself.
-    fn root(&self, id: WindowId) -> WindowId {
+    pub(super) fn root(&self, id: WindowId) -> WindowId {
         self.ancestors(id).last().unwrap_or(id)
     }
 
@@ -48,7 +48,8 @@ impl State {
         }
     }
 
-    /// Pins a window with everything it belongs to, or unpins them.
+    /// Pins a window with everything it belongs to, or unpins them. In a
+    /// scratchpad they keep their home.
     pub(super) fn set_pin(&mut self, id: WindowId, pin: Option<Pin>, changes: &mut Changes) {
         let root = self.root(id);
         if self.windows[&root].pin == pin {
@@ -65,10 +66,18 @@ impl State {
                 window.home = home.unwrap_or(window.home);
             }
         }
-        let is_pinned = pin.is_some();
         self.window_mut(root).pin = pin;
-        if !is_pinned {
-            self.settle_down(root);
+        let window = &self.windows[&root];
+        let (home, at) = (window.home, window.at);
+        match (&window.pin, &window.scratchpad) {
+            (Some(_), _) => {}
+            (None, None) => self.settle_down(root),
+            (None, Some(_)) => {
+                self.move_scratchpad(root, at, changes);
+                for member in self.family(&[root]) {
+                    self.forget_places(member, &[home, at]);
+                }
+            }
         }
         changes.windows = true;
     }
@@ -95,11 +104,16 @@ impl State {
         changes: &mut Changes,
     ) {
         for id in moved {
+            self.move_scratchpad(*id, home, changes);
             let window = self.window_mut(*id);
             changes.windows |= window.home != home;
             window.home = home;
             if let Some(Pin::Workspaces(listed)) = &mut window.pin {
                 changes.windows |= listed.insert(home);
+            }
+            if self.pin(*id).is_none() {
+                let at = self.windows[id].at;
+                self.forget_places(*id, &[home, at]);
             }
         }
     }
@@ -111,14 +125,14 @@ impl State {
             let window = self.window_mut(member);
             window.home = window.at;
             let at = window.at;
-            self.forget_places(member, Some(at));
+            self.forget_places(member, &[at]);
         }
     }
 
-    /// Removes the places of a window on all workspaces except one.
-    pub(super) fn forget_places(&mut self, id: WindowId, kept: Option<WorkspaceId>) {
+    /// Removes the places of a window on all workspaces except some.
+    pub(super) fn forget_places(&mut self, id: WindowId, kept: &[WorkspaceId]) {
         let others = self.workspaces.keys().copied();
-        let others: Vec<_> = others.filter(|other| Some(*other) != kept).collect();
+        let others: Vec<_> = others.filter(|other| !kept.contains(other)).collect();
         for other in others {
             self.forget_place(id, other);
         }
@@ -142,12 +156,17 @@ impl State {
         }
     }
 
-    /// The workspace that shows a pinned window: the present one while
-    /// somebody holds it, the one on the chosen output, the present one, or
-    /// the first. When none can show it, this is its home.
-    fn presenter(&self, id: WindowId, pin: &Pin) -> WorkspaceId {
+    /// The workspace that shows a window. Without a pin, this is the one where
+    /// its scratchpad was opened, or else its home. With one, it is the
+    /// present one while somebody holds the window, the one on the chosen
+    /// output, the present one, or the first.
+    pub(super) fn presenter(&self, id: WindowId) -> WorkspaceId {
         let window = &self.windows[&id];
-        let output = self.workspaces[&window.home].output;
+        let base = self.scratchpad_at(id).unwrap_or(window.home);
+        let Some(pin) = &window.pin else {
+            return base;
+        };
+        let output = self.workspaces[&base].output;
         let shown = self
             .outputs()
             .filter_map(|(id, other)| Some((id, other.shown()?)));
@@ -155,7 +174,7 @@ impl State {
             .filter(|(id, workspace)| match pin {
                 Pin::Output => Some(*id) == output,
                 Pin::Everywhere => true,
-                Pin::Workspaces(listed) => listed.contains(workspace),
+                Pin::Workspaces(listed) => listed.contains(workspace) || *workspace == base,
             })
             .collect();
         let present = shown.iter().find(|(_, workspace)| *workspace == window.at);
@@ -163,43 +182,58 @@ impl State {
         let is_held = self.held.is_some_and(|held| self.root(held) == id);
         let held = present.filter(|_| is_held);
         let presenter = held.or(chosen).or(present).or(shown.first());
-        presenter.map_or(window.home, |(_, workspace)| *workspace)
+        presenter.map_or(base, |(_, workspace)| *workspace)
     }
 
-    /// Brings every pinned window to the workspace that shows it. There it has
-    /// the focus only when it had it before, or when no other window accepts
-    /// it. On a workspace that is not the current one, it returns to the place
-    /// it had, and does not come before the windows there.
+    /// Brings every window to the workspace that shows it. There it has the
+    /// focus only when it had it before, or when no other window accepts it.
+    /// One that leaves for another output does not come before the windows
+    /// there.
     pub(super) fn present_pins(&mut self, focused: Option<WindowId>, changes: &mut Changes) {
-        let pinned = self.windows().filter_map(|(id, window)| {
-            let to = self.presenter(id, window.pin.as_ref()?);
-            (to != window.at).then_some((id, window.at, to))
-        });
-        let pinned: Vec<_> = pinned.collect();
+        let roots = self.windows().filter(|(_, window)| window.parent.is_none());
+        let moves = roots.map(|(id, window)| (id, window.at, self.presenter(id)));
+        let moves: Vec<_> = moves.filter(|(_, from, to)| from != to).collect();
         let current = self.current_workspace();
-        for (id, from, to) in pinned {
+        for (id, _, to) in moves {
+            self.bring(id, to, changes);
             let family = self.family(&[id]);
-            for member in &family {
-                self.window_mut(*member).at = to;
-                let workspace = self.workspace_mut(to);
-                let used = workspace.windows.iter().position(|other| other == member);
-                workspace.windows.retain(|other| other != member);
-                self.set_floating(*member, self.windows[member].is_floating);
-                self.follow_workspace(*member);
-                let place = used.filter(|_| to != current).unwrap_or(0);
-                self.workspace_mut(to).windows.insert(place, *member);
-            }
             if let Some(focused) =
                 focused.filter(|focused| to == current && family.contains(focused))
             {
                 self.select(focused);
             }
-            if self.workspaces.contains_key(&from) {
-                self.touch(from, changes);
-            }
-            self.touch(to, changes);
-            changes.windows = true;
         }
+    }
+
+    /// Shows a window and its dialogs on another workspace. They keep their
+    /// place at home, and a pinned one also where it was. On the current
+    /// workspace they come after the windows that were used there, so they do
+    /// not take the focus. Elsewhere they return to the place they had.
+    pub(super) fn bring(&mut self, id: WindowId, to: WorkspaceId, changes: &mut Changes) {
+        let (from, home) = (self.windows[&id].at, self.windows[&id].home);
+        if from == to {
+            return;
+        }
+        let current = self.current_workspace();
+        let leaves = self.workspaces.contains_key(&from) && from != home && self.pin(id).is_none();
+        for member in self.family(&[id]) {
+            self.window_mut(member).at = to;
+            let workspace = self.workspace_mut(to);
+            let used = workspace.windows.iter().position(|other| *other == member);
+            workspace.windows.retain(|other| *other != member);
+            self.set_floating(member, self.windows[&member].is_floating);
+            self.follow_workspace(member);
+            let place = used.filter(|_| to != current).unwrap_or(0);
+            self.workspace_mut(to).windows.insert(place, member);
+            if leaves {
+                self.forget_place(member, from);
+            }
+        }
+        if self.workspaces.contains_key(&from) {
+            self.touch(from, changes);
+        }
+        self.touch(to, changes);
+        changes.windows = true;
     }
 }
 

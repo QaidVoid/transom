@@ -52,7 +52,7 @@ impl Desk {
             if let Some(parent) = window.parent {
                 let parent = state.window(parent).unwrap();
                 assert_eq!((parent.home, parent.at), (window.home, window.at), "{id:?}");
-                assert_eq!(window.pin, None);
+                assert_eq!((&window.pin, &window.scratchpad), (&None, &None));
             }
         }
 
@@ -86,7 +86,10 @@ impl Desk {
         for (id, window) in state.windows() {
             let places = workspaces().filter(|workspace| workspace.windows.contains(&id));
             assert!(state.workspace(window.at).unwrap().windows.contains(&id));
-            if state.pin(id).is_none() {
+            let name = &state.window(state.root(id)).unwrap().scratchpad;
+            if name.is_some() && state.pin(id).is_none() {
+                assert!(places.count() <= 2, "{id:?}");
+            } else if state.pin(id).is_none() {
                 assert_eq!((window.home, places.count()), (window.at, 1), "{id:?}");
             } else if let Some(Pin::Workspaces(listed)) = &window.pin {
                 assert!(listed.contains(&window.home));
@@ -848,6 +851,14 @@ fn every_action(output: OutputId, window: WindowId) -> Vec<Action> {
         Action::Pin {
             window: None,
             to: None,
+        },
+        Action::ShowScratchpad {
+            name: "notes".into(),
+            switch: Switch::On,
+        },
+        Action::PutInScratchpad {
+            window: None,
+            name: None,
         },
         Action::SetState {
             window: None,

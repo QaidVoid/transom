@@ -37,9 +37,15 @@ impl State {
         windows.filter(move |id| listed.insert(*id))
     }
 
-    /// Whether neither the window nor one that it belongs to is minimized.
+    /// Whether the window or one that it belongs to is minimized.
+    pub(super) fn is_minimized(&self, id: WindowId) -> bool {
+        self.ancestors(id).any(|id| self.windows[&id].is_minimized)
+    }
+
+    /// Whether neither the window nor one that it belongs to is minimized or in
+    /// a hidden scratchpad.
     pub(super) fn is_present(&self, id: WindowId) -> bool {
-        self.ancestors(id).all(|id| !self.windows[&id].is_minimized)
+        !self.is_minimized(id) && !self.is_stowed(id)
     }
 
     /// The modal dialog that a window waits for, or the window itself.
@@ -105,6 +111,9 @@ impl State {
     /// Shows a window wherever it is and gives it the focus.
     pub(super) fn focus(&mut self, id: WindowId, changes: &mut Changes) {
         self.set_state(id, WindowState::Minimized, Switch::Off, changes);
+        if self.is_stowed(id) {
+            self.open_scratchpad(id, self.current_workspace(), changes);
+        }
         if self.windows[&id].accepts_focus {
             self.select(id);
         }

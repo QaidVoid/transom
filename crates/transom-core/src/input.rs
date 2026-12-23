@@ -62,6 +62,16 @@ pub enum Input {
     /// Somebody drags or resizes this window, or none any more. A pinned one
     /// stays on its output that long.
     WindowHeld(Option<WindowId>),
+    /// The start of a program for a scratchpad ended.
+    ScratchpadStarted {
+        /// The name of the scratchpad.
+        name: String,
+        /// The number of the start, from [`Changes::start`].
+        number: u64,
+        /// The window that it brought, or none when it failed or took too
+        /// long.
+        window: Option<WindowId>,
+    },
     /// The pointer is over something else than before, or a button was
     /// pressed.
     Pointer {
@@ -191,6 +201,23 @@ pub enum Action {
     },
     /// Gives the focus to a window wherever it is, and shows it.
     FocusWindow(WindowRef),
+    /// Shows or hides the window of a scratchpad. When it has none, its
+    /// program is started. It counts as shown when it is on the current
+    /// workspace, and otherwise it is brought there.
+    ShowScratchpad {
+        /// The name of the scratchpad.
+        name: String,
+        /// Whether to show it.
+        switch: Switch,
+    },
+    /// Puts a window with its dialogs into a scratchpad and hides it, or takes
+    /// it out. It then returns to its home.
+    PutInScratchpad {
+        /// The window, or none for the focused one.
+        window: Option<WindowId>,
+        /// The name of the scratchpad, or none to take it out.
+        name: Option<String>,
+    },
     /// Pins a window with its dialogs, or unpins it. An unpinned window stays
     /// on the workspace that shows it.
     Pin {
@@ -337,6 +364,15 @@ pub enum WorkspaceRef {
     On(OutputRef),
 }
 
+/// The start of the program of a scratchpad.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The name of the scratchpad.
+    pub scratchpad: String,
+    /// Its number, which no other start has.
+    pub number: u64,
+}
+
 /// Where a pinned window should be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinTo {
@@ -458,6 +494,8 @@ pub struct Changes {
     /// Whether the list of workspaces, a number, a name or a shown workspace
     /// changed.
     pub workspaces: bool,
+    /// The program of a scratchpad that has to be started.
+    pub start: Option<Start>,
 }
 
 /// Why an input was refused. The model is the same as before.
@@ -499,4 +537,10 @@ pub enum Refusal {
     /// Two workspaces would have the same name.
     #[error("two workspaces have the name {0:?}")]
     NameTwice(String),
+    /// The scratchpad has another window.
+    #[error("the scratchpad {0:?} has another window")]
+    ScratchpadTaken(String),
+    /// The start of a program is over, or a newer one took its place.
+    #[error("this start is over")]
+    StartIsOver,
 }

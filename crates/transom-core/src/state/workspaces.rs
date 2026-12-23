@@ -320,6 +320,7 @@ impl State {
                 self.strip_mut(host).remove(id);
                 self.workspaces.remove(&id);
                 self.forget_in_pins(id);
+                self.close_scratchpads(id);
                 changes.workspaces = true;
             }
 

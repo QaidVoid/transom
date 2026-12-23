@@ -23,7 +23,7 @@ pub use geometry::{Axis, Direction, Point, Rect, Share, Size, Split};
 pub use id::{OutputId, WindowId, WorkspaceId};
 pub use input::{
     Action, Changes, Definition, FixedWorkspace, Input, NewOutput, NewWindow, Origin,
-    OutputIdentity, OutputRef, PinTo, Refusal, Settings, Switch, WindowRef, WindowState,
+    OutputIdentity, OutputRef, PinTo, Refusal, Settings, Start, Switch, WindowRef, WindowState,
     WorkspaceRef,
 };
 pub use layout::{

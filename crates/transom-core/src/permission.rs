@@ -71,11 +71,15 @@ pub enum ActionKind {
     FocusWindow,
     /// [`Action::Pin`]
     Pin,
+    /// [`Action::ShowScratchpad`]
+    ShowScratchpad,
+    /// [`Action::PutInScratchpad`]
+    PutInScratchpad,
 }
 
 impl ActionKind {
     /// Every kind of action.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::ShowWorkspace,
         Self::SendToWorkspace,
         Self::ReorderWorkspace,
@@ -93,6 +97,8 @@ impl ActionKind {
         Self::SetState,
         Self::FocusWindow,
         Self::Pin,
+        Self::ShowScratchpad,
+        Self::PutInScratchpad,
     ];
 }
 
@@ -110,6 +116,8 @@ impl Action {
             Self::Focus { .. } => ActionKind::Focus,
             Self::FocusWindow(_) => ActionKind::FocusWindow,
             Self::Pin { .. } => ActionKind::Pin,
+            Self::ShowScratchpad { .. } => ActionKind::ShowScratchpad,
+            Self::PutInScratchpad { .. } => ActionKind::PutInScratchpad,
             Self::ChangeWindow { .. } => ActionKind::ChangeWindow,
             Self::MoveView { .. } => ActionKind::MoveView,
             Self::MoveBoundary { .. } => ActionKind::MoveBoundary,
