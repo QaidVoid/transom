@@ -29,6 +29,19 @@ pub enum Axis {
     Vertical,
 }
 
+/// A direction on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// To the left.
+    Left,
+    /// To the right.
+    Right,
+    /// Upward.
+    Up,
+    /// Downward.
+    Down,
+}
+
 /// A rectangle in logical pixels. The right and the bottom edge are not part
 /// of it, so two neighbors share an edge without sharing a pixel.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -121,27 +134,67 @@ impl Rect {
         let count = weights.len() as i64;
         let gaps = i64::from(gap.max(0)) * (count - 1).max(0);
         let fits = i64::from(length) >= gaps + count;
-        let (gap, spare) = if fits {
-            (i64::from(gap.max(0)), i64::from(length) - gaps - count)
+        let (gap, space) = if fits {
+            (gap.max(0), length - gaps as i32)
         } else {
-            (0, (i64::from(length) - count).max(0))
+            (0, length)
         };
-        let total: i64 = weights.iter().map(|weight| i64::from(*weight).max(1)).sum();
-        let mut before = 0;
-        let mut from = i64::from(start);
+        let mut from = start;
         let mut parts = Vec::with_capacity(weights.len());
-        for (index, weight) in (1..).zip(weights) {
-            before += i64::from(*weight).max(1);
-            let to = i64::from(start) + (index - 1) * gap + index + spare * before / total;
-            let (first, length) = (from as i32, (to - from) as i32);
-            parts.push(match axis {
-                Axis::Horizontal => Self::new(first, self.top, length, self.height()),
-                Axis::Vertical => Self::new(self.left, first, self.width(), length),
-            });
-            from = to + gap;
+        for length in shares(space, weights) {
+            let part = match axis {
+                Axis::Horizontal => Self::new(from, self.top, length, self.height()),
+                Axis::Vertical => Self::new(self.left, from, self.width(), length),
+            };
+            from = from.saturating_add(length).saturating_add(gap);
+            parts.push(part);
         }
         Split { parts, fits }
     }
+}
+
+/// The rectangle that is closest in a direction. One that lies straight ahead
+/// comes before one that does not.
+pub(crate) fn nearest<T>(
+    from: Rect,
+    direction: Direction,
+    others: impl Iterator<Item = (T, Rect)>,
+) -> Option<T> {
+    let rank = |to: Rect| {
+        let distance = match direction {
+            Direction::Left => from.left - to.right,
+            Direction::Right => to.left - from.right,
+            Direction::Up => from.top - to.bottom,
+            Direction::Down => to.top - from.bottom,
+        };
+        let aside = match direction {
+            Direction::Left | Direction::Right => (from.top - to.bottom).max(to.top - from.bottom),
+            Direction::Up | Direction::Down => (from.left - to.right).max(to.left - from.right),
+        };
+        (distance >= 0).then_some((aside >= 0, distance, aside))
+    };
+    others
+        .filter_map(|(item, rect)| Some((rank(rect)?, item)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, item)| item)
+}
+
+/// Divides a length by weight. Every part gets at least one, also when there
+/// is not enough for that, and otherwise they add up to the whole.
+pub(crate) fn shares(length: i32, weights: &[u32]) -> Vec<i32> {
+    let spare = (i64::from(length) - weights.len() as i64).max(0);
+    let weights = weights.iter().map(|weight| i64::from(*weight).max(1));
+    let total: i64 = weights.clone().sum();
+    let mut before = 0;
+    let mut given = 0;
+    let parts = weights.map(|weight| {
+        before += weight;
+        let until = (i128::from(spare) * i128::from(before) / i128::from(total)) as i64;
+        let part = until - given + 1;
+        given = until;
+        part as i32
+    });
+    parts.collect()
 }
 
 /// The parts of a rectangle.

@@ -51,11 +51,19 @@ pub enum ActionKind {
     ToggleKeepWorkspace,
     /// [`Action::CloseWindow`]
     CloseWindow,
+    /// [`Action::Focus`]
+    Focus,
+    /// [`Action::ChangeWindow`]
+    ChangeWindow,
+    /// [`Action::MoveView`]
+    MoveView,
+    /// [`Action::MoveBoundary`]
+    MoveBoundary,
 }
 
 impl ActionKind {
     /// Every kind of action.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::ShowWorkspace,
         Self::SendToWorkspace,
         Self::ReorderWorkspace,
@@ -63,6 +71,10 @@ impl ActionKind {
         Self::RenameWorkspace,
         Self::ToggleKeepWorkspace,
         Self::CloseWindow,
+        Self::Focus,
+        Self::ChangeWindow,
+        Self::MoveView,
+        Self::MoveBoundary,
     ];
 }
 
@@ -77,6 +89,10 @@ impl Action {
             Self::RenameWorkspace { .. } => ActionKind::RenameWorkspace,
             Self::ToggleKeepWorkspace(_) => ActionKind::ToggleKeepWorkspace,
             Self::CloseWindow(_) => ActionKind::CloseWindow,
+            Self::Focus(_) => ActionKind::Focus,
+            Self::ChangeWindow { .. } => ActionKind::ChangeWindow,
+            Self::MoveView { .. } => ActionKind::MoveView,
+            Self::MoveBoundary { .. } => ActionKind::MoveBoundary,
         }
     }
 }

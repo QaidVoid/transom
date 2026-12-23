@@ -1,7 +1,7 @@
 //! What every layout has in common.
 
 use crate::{
-    geometry::{Point, Rect, Size},
+    geometry::{Direction, Point, Rect, Size},
     id::WindowId,
 };
 
@@ -30,8 +30,8 @@ pub trait Layout: Clone + Eq {
     /// at any time and also for a workspace that is not shown.
     fn arrange(&self, input: &Arrangement<'_>, plan: &mut Plan);
 
-    /// The window that is next in a direction, by the order of the layout.
-    fn neighbor(&self, plan: &Plan, from: WindowId, direction: Direction) -> Option<WindowId>;
+    /// The window that is one step away, by the order of the layout.
+    fn neighbor(&self, plan: &Plan, from: WindowId, step: Step) -> Option<WindowId>;
 
     /// Where dragged windows would go if they were dropped at a point.
     fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target>;
@@ -98,8 +98,33 @@ pub struct Group {
     pub selected: WindowId,
     /// Whether it shows one window at a time.
     pub tabbed: bool,
-    /// Its width in logical pixels, if it chose one for itself.
-    pub width: Option<i32>,
+    /// Its width, if it has one of its own.
+    pub width: Option<Length>,
+    /// Whether it fills the whole width until this is turned off again.
+    pub is_full_width: bool,
+    /// The heights of the windows, or nothing when they have none of their
+    /// own.
+    pub heights: Vec<Height>,
+}
+
+impl Group {
+    pub(crate) fn row(&self, window: WindowId) -> usize {
+        let mut windows = self.windows.iter();
+        windows
+            .position(|other| *other == window)
+            .expect("the group has the window")
+    }
+
+    /// The height that makes a new window as high as the others that share
+    /// the space.
+    pub(crate) fn usual_height(&self) -> Height {
+        let weights = self.heights.iter().filter_map(|height| match height {
+            Height::Auto(weight) => Some(u64::from(*weight)),
+            Height::Fixed(_) => None,
+        });
+        let count = weights.clone().count().max(1) as u64;
+        Height::Auto((weights.sum::<u64>() / count).max(1) as u32)
+    }
 }
 
 impl From<WindowId> for Group {
@@ -109,8 +134,65 @@ impl From<WindowId> for Group {
             selected: window,
             tabbed: false,
             width: None,
+            is_full_width: false,
+            heights: Vec::new(),
         }
     }
+}
+
+/// How long something is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Length {
+    /// A part of the space, in millionths. Two halves and the gap between
+    /// them fill it.
+    Share(i32),
+    /// Logical pixels.
+    Pixels(i32),
+}
+
+impl Length {
+    /// The number of pixels in a space, at least one.
+    pub fn resolve(self, space: i32, gap: i32) -> i32 {
+        match self {
+            Self::Pixels(pixels) => pixels.max(1),
+            Self::Share(share) => {
+                let whole = i64::from(space) + i64::from(gap);
+                let pixels = whole * i64::from(share) / 1_000_000 - i64::from(gap);
+                pixels.clamp(1, i64::from(i32::MAX)) as i32
+            }
+        }
+    }
+
+    /// The share that gives a number of pixels in a space.
+    pub fn share_of(pixels: i32, space: i32, gap: i32) -> Self {
+        let whole = (i64::from(space) + i64::from(gap)).max(1);
+        let part = (i64::from(pixels) + i64::from(gap)).max(0) * 1_000_000;
+        Self::Share(((part + whole - 1) / whole).min(i64::from(i32::MAX)) as i32)
+    }
+}
+
+/// How high a window in a column is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Height {
+    /// It shares what the others leave, by weight.
+    Auto(u32),
+    /// It has a height of its own.
+    Fixed(Length),
+}
+
+impl Default for Height {
+    fn default() -> Self {
+        Self::Auto(1)
+    }
+}
+
+/// A change of a length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// To a new length.
+    To(Length),
+    /// Longer, or shorter with a negative length.
+    By(Length),
 }
 
 /// A place in a layout.
@@ -124,26 +206,27 @@ pub enum Target {
     With(WindowId),
 }
 
-/// A direction on the screen.
+/// A step from one window to another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
-    /// To the left.
-    Left,
-    /// To the right.
-    Right,
-    /// Upward.
-    Up,
-    /// Downward.
-    Down,
+pub enum Step {
+    /// To the next one in a direction.
+    Toward(Direction),
+    /// To the start of the layout, such as the first column.
+    First,
+    /// To the end of the layout.
+    Last,
 }
 
-/// Something that a layout can be told to do.
+/// Something that a layout can be told to do. A layout ignores what it does
+/// not know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutCommand {
-    /// Brings a window into view.
+    /// Brings a window into view, because it is the selected one.
     Reveal(WindowId),
     /// Moves the view without changing the focus.
-    Pan(i32),
+    View(ViewChange),
+    /// Changes a window or its group.
+    Window(WindowId, WindowCommand),
     /// Moves a [`Boundary`] of the present plan.
     MoveBoundary {
         /// Its place in [`Plan::boundaries`].
@@ -151,6 +234,70 @@ pub enum LayoutCommand {
         /// How far it moves to the right or down.
         by: i32,
     },
+}
+
+/// Something that moves the view directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewChange {
+    /// Somebody takes hold of the view. It does not follow the focus until it
+    /// is released.
+    Hold,
+    /// Moves it to the right by a number of pixels.
+    By(i32),
+    /// Lets it go. It stays where it is until the focus changes.
+    Release {
+        /// Whether it returns to where it was before.
+        cancel: bool,
+    },
+}
+
+/// Something that a user can do with a window in a layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCommand {
+    /// Moves the window by one step. In a scroller, a window that moves
+    /// sideways leaves its column, or joins the next one if it is alone.
+    Move {
+        /// Where to.
+        direction: Direction,
+        /// Whether its whole group moves sideways.
+        whole_group: bool,
+    },
+    /// Moves the group of the window to the start or the end.
+    MoveToEdge {
+        /// Whether it goes to the end.
+        last: bool,
+    },
+    /// Takes the first window of the next group into this one.
+    Join,
+    /// Moves the last window of the group into a new one after it.
+    Expel,
+    /// Changes the width of the group.
+    Width(Change),
+    /// Goes to the next width of the settings.
+    CycleWidth {
+        /// Whether it goes to the wider ones.
+        forward: bool,
+    },
+    /// Fills the whole width, or returns to the width before.
+    ToggleFullWidth,
+    /// Takes the width that the groups in view leave free.
+    FillWidth,
+    /// Changes the height of the window.
+    Height(Change),
+    /// Goes to the next height of the settings.
+    CycleHeight {
+        /// Whether it goes to the higher ones.
+        forward: bool,
+    },
+    /// Lets the window share the height with the others again.
+    ResetHeight,
+    /// Shows one window of the group at a time, or all of them.
+    ToggleTabbed,
+    /// Moves the view so that the group is in the center.
+    Center,
+    /// Moves the view so that all groups that are wholly in view are in the
+    /// center.
+    CenterVisible,
 }
 
 /// Where everything goes.
@@ -219,6 +366,28 @@ pub struct Boundary {
     pub moves_sideways: bool,
 }
 
+/// The window on top at a point, apart from those that are dragged.
+pub(crate) fn hovered(plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Placement> {
+    let is_hit = |placement: &&Placement| {
+        placement.is_visible && placement.rect.contains(at) && !dragged.contains(&placement.window)
+    };
+    plan.placements.iter().rev().find(is_hit).copied()
+}
+
+/// The side of a rectangle that a point in it is closest to, measured from
+/// its center.
+pub(crate) fn direction_at(rect: Rect, at: Point) -> Direction {
+    let x = i64::from(at.x - rect.left()) * 2 - i64::from(rect.width());
+    let y = i64::from(at.y - rect.top()) * 2 - i64::from(rect.height());
+    let is_sideways = x.abs() * i64::from(rect.height()) > y.abs() * i64::from(rect.width());
+    match (is_sideways, x < 0, y < 0) {
+        (true, true, _) => Direction::Left,
+        (true, false, _) => Direction::Right,
+        (false, _, true) => Direction::Up,
+        (false, _, false) => Direction::Down,
+    }
+}
+
 #[cfg(test)]
 #[path = "layout_tests.rs"]
-mod tests;
+pub(crate) mod tests;

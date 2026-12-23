@@ -1,9 +1,12 @@
 use super::*;
-use crate::{geometry::Axis, id::Ids};
+use crate::{
+    geometry::{Axis, nearest},
+    id::Ids,
+};
 
 const AREA: (i32, i32) = (1000, 600);
 
-fn infos(windows: &[WindowId]) -> Vec<WindowInfo> {
+pub(crate) fn infos(windows: &[WindowId]) -> Vec<WindowInfo> {
     let info = |id: &WindowId| WindowInfo {
         id: *id,
         min: Size::default(),
@@ -11,7 +14,7 @@ fn infos(windows: &[WindowId]) -> Vec<WindowInfo> {
     windows.iter().map(info).collect()
 }
 
-fn arrangement<'a>(windows: &'a [WindowInfo], focused: WindowId) -> Arrangement<'a> {
+pub(crate) fn arrangement<'a>(windows: &'a [WindowInfo], focused: WindowId) -> Arrangement<'a> {
     Arrangement {
         area: Rect::new(0, 0, AREA.0, AREA.1),
         gap: 10,
@@ -20,7 +23,7 @@ fn arrangement<'a>(windows: &'a [WindowInfo], focused: WindowId) -> Arrangement<
     }
 }
 
-fn plan_of(layout: &impl Layout, input: &Arrangement<'_>) -> Plan {
+pub(crate) fn plan_of(layout: &impl Layout, input: &Arrangement<'_>) -> Plan {
     let mut plan = Plan::default();
     layout.arrange(input, &mut plan);
     plan
@@ -34,182 +37,13 @@ fn place(window: WindowId, rect: Rect, area: Rect) -> Placement {
     }
 }
 
-fn direction_at(rect: Rect, at: Point) -> Direction {
-    let x = (at.x - rect.left()) * 2 - rect.width();
-    let y = (at.y - rect.top()) * 2 - rect.height();
-    match (
-        x.abs() * rect.height() > y.abs() * rect.width(),
-        x < 0,
-        y < 0,
-    ) {
-        (true, true, _) => Direction::Left,
-        (true, false, _) => Direction::Right,
-        (false, _, true) => Direction::Up,
-        (false, _, false) => Direction::Down,
-    }
-}
-
-fn hovered(plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Placement> {
-    let is_hit = |placement: &&Placement| {
-        placement.is_visible && placement.rect.contains(at) && !dragged.contains(&placement.window)
+fn next_to(plan: &Plan, from: WindowId, step: Step) -> Option<WindowId> {
+    let Step::Toward(direction) = step else {
+        return None;
     };
-    plan.placements.iter().rev().find(is_hit).copied()
-}
-
-fn nearest(plan: &Plan, from: WindowId, direction: Direction) -> Option<WindowId> {
-    let from = plan.placement(from)?.rect;
-    let distance = |to: Rect| match direction {
-        Direction::Left => from.left() - to.right(),
-        Direction::Right => to.left() - from.right(),
-        Direction::Up => from.top() - to.bottom(),
-        Direction::Down => to.top() - from.bottom(),
-    };
-    let candidates = plan.placements.iter();
-    candidates
-        .filter(|other| distance(other.rect) >= 0)
-        .min_by_key(|other| distance(other.rect))
-        .map(|other| other.window)
-}
-
-/// Columns on a strip that is wider than the area.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Scroller {
-    columns: Vec<Group>,
-    view: (usize, i32),
-}
-
-impl Scroller {
-    fn column_of(&self, window: WindowId) -> Option<usize> {
-        let mut columns = self.columns.iter();
-        columns.position(|column| column.windows.contains(&window))
-    }
-
-    fn lefts(&self, input: &Arrangement<'_>) -> Vec<Option<i32>> {
-        let mut left = 0;
-        let columns = self.columns.iter().map(|column| {
-            let takes_part = column.windows.iter().any(|window| input.has(*window));
-            let start = takes_part.then_some(left);
-            if takes_part {
-                left += column.width.unwrap_or(400) + input.gap;
-            }
-            start
-        });
-        columns.collect()
-    }
-}
-
-impl Layout for Scroller {
-    fn contains(&self, window: WindowId) -> bool {
-        self.column_of(window).is_some()
-    }
-
-    fn insert(&mut self, group: Group, target: Target, _: &Arrangement<'_>) {
-        let (window, after) = match target {
-            Target::Default(window) => (window, 1),
-            Target::Beside(window, Direction::Left) => (Some(window), 0),
-            Target::Beside(window, Direction::Right) => (Some(window), 1),
-            Target::Beside(window, _) | Target::With(window) => {
-                let column = self.column_of(window).unwrap();
-                self.columns[column].windows.extend(group.windows);
-                return;
-            }
-        };
-        let near = window.and_then(|window| self.column_of(window));
-        let index = near.map_or(self.columns.len(), |column| column + after);
-        self.columns.insert(index, group);
-        if index <= self.view.0 && self.columns.len() > 1 {
-            self.view.0 += 1;
-        }
-    }
-
-    fn take(&mut self, window: WindowId, whole_group: bool) -> Option<Group> {
-        let index = self.column_of(window)?;
-        if whole_group || self.columns[index].windows.len() == 1 {
-            if index < self.view.0 {
-                self.view.0 -= 1;
-            }
-            return Some(self.columns.remove(index));
-        }
-        let column = &mut self.columns[index];
-        column.windows.retain(|other| *other != window);
-        if column.selected == window {
-            column.selected = column.windows[0];
-        }
-        Some(window.into())
-    }
-
-    fn command(&mut self, command: &LayoutCommand, input: &Arrangement<'_>) -> bool {
-        let before = self.clone();
-        match *command {
-            LayoutCommand::Reveal(window) => {
-                let index = self.column_of(window).unwrap();
-                self.columns[index].selected = window;
-                let rect = plan_of(self, input).placement(window).unwrap().rect;
-                if rect.left() < input.area.left() || rect.right() > input.area.right() {
-                    self.view = (index, 0);
-                }
-            }
-            LayoutCommand::Pan(by) => self.view.1 += by,
-            LayoutCommand::MoveBoundary { index, by } => {
-                let width = &mut self.columns[index].width;
-                *width = Some((width.unwrap_or(400) + by).max(1));
-            }
-        }
-        *self != before
-    }
-
-    fn arrange(&self, input: &Arrangement<'_>, plan: &mut Plan) {
-        plan.clear();
-        let lefts = self.lefts(input);
-        let anchor = lefts.iter().skip(self.view.0).flatten().next();
-        let shift = anchor.copied().unwrap_or(0) + self.view.1;
-        for (column, left) in self.columns.iter().zip(lefts) {
-            let Some(left) = left else { continue };
-            let width = column.width.unwrap_or(400);
-            let rect = Rect::new(left - shift, 0, width, input.area.height());
-            let windows = column.windows.iter().filter(|window| input.has(**window));
-            let windows: Vec<_> = windows.copied().collect();
-            plan.boundaries.push(Boundary {
-                rect: Rect::new(rect.right(), 0, input.gap, rect.height()),
-                moves_sideways: true,
-            });
-            if column.tabbed {
-                for window in &windows {
-                    let mut placement = place(*window, rect, input.area);
-                    placement.is_visible &= *window == column.selected;
-                    plan.placements.push(placement);
-                }
-                plan.groups.push(GroupPlacement {
-                    windows,
-                    selected: column.selected,
-                    rect,
-                });
-                continue;
-            }
-            let split = rect.split(Axis::Vertical, input.gap, &vec![1; windows.len()]);
-            plan.overflow |= !split.fits;
-            for (window, rect) in windows.iter().zip(split.parts) {
-                plan.placements.push(place(*window, rect, input.area));
-            }
-        }
-    }
-
-    fn neighbor(&self, _: &Plan, from: WindowId, direction: Direction) -> Option<WindowId> {
-        let column = self.column_of(from)?;
-        let windows = &self.columns[column].windows;
-        let row = windows.iter().position(|window| *window == from)?;
-        match direction {
-            Direction::Left => Some(self.columns.get(column.checked_sub(1)?)?.selected),
-            Direction::Right => Some(self.columns.get(column + 1)?.selected),
-            Direction::Up => windows.get(row.checked_sub(1)?).copied(),
-            Direction::Down => windows.get(row + 1).copied(),
-        }
-    }
-
-    fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target> {
-        let hit = hovered(plan, dragged, at)?;
-        Some(Target::Beside(hit.window, direction_at(hit.rect, at)))
-    }
+    let others = plan.placements.iter();
+    let others = others.map(|other| (other.window, other.rect));
+    nearest(plan.placement(from)?.rect, direction, others)
 }
 
 /// Nested splits and tabs. With `automatic`, a new window splits the one it
@@ -419,7 +253,7 @@ impl Layout for Tree {
                     group.selected = window;
                 }
             }
-            LayoutCommand::Pan(_) => {}
+            LayoutCommand::View(_) | LayoutCommand::Window(..) => {}
             LayoutCommand::MoveBoundary { mut index, by } => {
                 root.resize(input.area, input, &mut index, by);
             }
@@ -436,8 +270,8 @@ impl Layout for Tree {
         }
     }
 
-    fn neighbor(&self, plan: &Plan, from: WindowId, direction: Direction) -> Option<WindowId> {
-        nearest(plan, from, direction)
+    fn neighbor(&self, plan: &Plan, from: WindowId, step: Step) -> Option<WindowId> {
+        next_to(plan, from, step)
     }
 
     fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target> {
@@ -533,8 +367,8 @@ impl Layout for Master {
         }
     }
 
-    fn neighbor(&self, plan: &Plan, from: WindowId, direction: Direction) -> Option<WindowId> {
-        nearest(plan, from, direction)
+    fn neighbor(&self, plan: &Plan, from: WindowId, step: Step) -> Option<WindowId> {
+        next_to(plan, from, step)
     }
 
     fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target> {
@@ -598,8 +432,8 @@ impl Layout for Remote {
         }
     }
 
-    fn neighbor(&self, plan: &Plan, from: WindowId, direction: Direction) -> Option<WindowId> {
-        nearest(plan, from, direction)
+    fn neighbor(&self, plan: &Plan, from: WindowId, step: Step) -> Option<WindowId> {
+        next_to(plan, from, step)
     }
 
     fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target> {
@@ -610,7 +444,7 @@ impl Layout for Remote {
 
 /// Fills a layout with four windows and tries everything that every layout
 /// has to stand. Returns it with its windows.
-fn exercise<L: Layout + std::fmt::Debug>(mut layout: L) -> (L, Vec<WindowId>) {
+pub(crate) fn exercise<L: Layout + std::fmt::Debug>(mut layout: L) -> (L, Vec<WindowId>) {
     let mut ids = Ids::default();
     let windows: Vec<_> = (0..4).map(|_| ids.window()).collect();
     let all = infos(&windows);
@@ -651,48 +485,6 @@ fn exercise<L: Layout + std::fmt::Debug>(mut layout: L) -> (L, Vec<WindowId>) {
     placed.sort_by_key(|other| other.window);
     assert_eq!(placed.len(), 4);
     (before, windows)
-}
-
-#[test]
-fn a_scrolling_strip_fits_the_interface() {
-    let (mut strip, windows) = exercise(Scroller::default());
-    let all = infos(&windows);
-    let input = arrangement(&all, windows[3]);
-    assert!(
-        !plan_of(&strip, &input)
-            .placement(windows[3])
-            .unwrap()
-            .is_visible
-    );
-    assert!(strip.command(&LayoutCommand::Reveal(windows[3]), &input));
-    assert!(
-        plan_of(&strip, &input)
-            .placement(windows[3])
-            .unwrap()
-            .is_visible
-    );
-
-    let left = |strip: &Scroller| {
-        plan_of(strip, &input)
-            .placement(windows[3])
-            .unwrap()
-            .rect
-            .left()
-    };
-    let before = left(&strip);
-    strip.take(windows[0], true);
-    assert_eq!(left(&strip), before);
-    assert!(strip.command(&LayoutCommand::Pan(-50), &input));
-    assert_eq!(left(&strip), before + 50);
-
-    let index = strip.column_of(windows[2]).unwrap();
-    strip.command(&LayoutCommand::MoveBoundary { index, by: 30 }, &input);
-    let width = plan_of(&strip, &input)
-        .placement(windows[2])
-        .unwrap()
-        .rect
-        .width();
-    assert_eq!(width, 430);
 }
 
 #[test]

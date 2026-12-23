@@ -3,9 +3,11 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    geometry::Rect,
+    geometry::{Direction, Rect, Size},
     id::{OutputId, WindowId, WorkspaceId},
+    layout::{Gaps, Step, ViewChange, WindowCommand},
     permission::{ActionKind, Permissions},
+    scroller::ScrollerSettings,
 };
 
 /// Everything that can change the model.
@@ -19,11 +21,13 @@ pub enum Input {
         output: OutputId,
         /// Its place among the other outputs.
         area: Rect,
+        /// The part of it that panels leave free.
+        usable: Rect,
     },
     /// An output went away. One that is only turned off is still there. Its
     /// workspaces move to another output and return with it.
     OutputRemoved(OutputId),
-    /// The settings of the workspaces were loaded.
+    /// The settings were loaded.
     Configured(Settings),
     /// A window opened.
     WindowOpened {
@@ -34,6 +38,13 @@ pub enum Input {
         select: bool,
         /// Who chose the workspace.
         origin: Origin,
+    },
+    /// The program of a window said how small it can be.
+    WindowLimited {
+        /// The window.
+        window: WindowId,
+        /// Its smallest size.
+        min: Size,
     },
     /// A window closed.
     WindowClosed(WindowId),
@@ -57,6 +68,8 @@ pub enum Action {
     SendToWorkspace {
         /// The window, or the focused one.
         window: Option<WindowId>,
+        /// Whether the group it is in goes with it, such as its column.
+        whole_group: bool,
         /// Where it goes.
         workspace: WorkspaceRef,
         /// Whether the workspace is shown afterward.
@@ -76,7 +89,7 @@ pub enum Action {
         /// The workspace.
         workspace: WorkspaceRef,
         /// The output.
-        output: OutputId,
+        output: OutputRef,
     },
     /// Gives a workspace a name or takes it away.
     RenameWorkspace {
@@ -89,6 +102,32 @@ pub enum Action {
     ToggleKeepWorkspace(WorkspaceRef),
     /// Asks a window to close, or the focused one.
     CloseWindow(Option<WindowId>),
+    /// Gives the focus to the window that is one step away on the current
+    /// workspace. Without one, it stays where it is.
+    Focus(Step),
+    /// Changes a window in the layout of its workspace.
+    ChangeWindow {
+        /// The window, or the focused one.
+        window: Option<WindowId>,
+        /// What happens to it.
+        command: WindowCommand,
+    },
+    /// Moves the view of a workspace that is larger than its output.
+    MoveView {
+        /// The workspace.
+        workspace: WorkspaceRef,
+        /// How it moves.
+        change: ViewChange,
+    },
+    /// Moves a line between windows, which gives one side more space.
+    MoveBoundary {
+        /// The workspace.
+        workspace: WorkspaceRef,
+        /// The place of the line in [`Plan::boundaries`](crate::Plan::boundaries).
+        index: usize,
+        /// How far it moves to the right or down.
+        by: i32,
+    },
 }
 
 /// Who caused something.
@@ -135,6 +174,18 @@ pub enum WorkspaceRef {
     Number(u32),
     /// The one with this name.
     Name(String),
+    /// The one that this output shows.
+    On(OutputRef),
+}
+
+/// A way to say which output is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputRef {
+    /// The one with this id.
+    Id(OutputId),
+    /// The closest one in a direction from the active one, among those that
+    /// a person can see. Without one, it is the active one itself.
+    Toward(Direction),
 }
 
 /// What makes an output the same one when it returns, such as its connector
@@ -154,13 +205,17 @@ pub struct NewOutput {
     pub is_virtual: bool,
 }
 
-/// The settings of the workspaces.
+/// The settings of the workspaces and layouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// The workspaces that always exist, in their order.
     pub fixed: Vec<FixedWorkspace>,
     /// Whether further workspaces come and go as they are used.
     pub dynamic: bool,
+    /// The space around windows.
+    pub gaps: Gaps,
+    /// The settings of the scroller.
+    pub scroller: ScrollerSettings,
 }
 
 impl Default for Settings {
@@ -168,6 +223,8 @@ impl Default for Settings {
         Self {
             fixed: Vec::new(),
             dynamic: true,
+            gaps: Gaps::default(),
+            scroller: ScrollerSettings::default(),
         }
     }
 }
@@ -197,7 +254,8 @@ pub struct Changes {
     pub arrange: BTreeSet<OutputId>,
     /// Whether another window has the focus, or another output is active.
     pub focus: bool,
-    /// Whether a window opened, closed or got another home.
+    /// Whether a window opened, closed or got another home, or something
+    /// about the place of windows changed on any workspace.
     pub windows: bool,
     /// Whether the list of workspaces, a number, a name or a shown workspace
     /// changed.

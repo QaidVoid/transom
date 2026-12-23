@@ -6,13 +6,15 @@ use std::{
 };
 
 use crate::{
-    geometry::Rect,
+    geometry::{Rect, Size, nearest},
     id::{Ids, OutputId, WindowId, WorkspaceId},
     input::{
-        Action, Changes, FixedWorkspace, Input, NewOutput, Origin, OutputIdentity, Refusal,
-        Settings, WorkspaceRef,
+        Action, Changes, FixedWorkspace, Input, NewOutput, Origin, OutputIdentity, OutputRef,
+        Refusal, Settings, WorkspaceRef,
     },
+    layout::{Arrangement, Group, Layout, LayoutCommand, Plan, Step, Target as Place, WindowInfo},
     permission::{Allowed, Permissions},
+    scroller::Scroller,
     workspace::{MAX_WORKSPACE_NUMBER, Strip, Workspace},
 };
 
@@ -39,6 +41,8 @@ pub struct Output {
     pub identity: OutputIdentity,
     /// Its place among the other outputs.
     pub area: Rect,
+    /// The part of it that panels leave free.
+    pub usable: Rect,
     /// Whether nobody can see it, because it has no monitor.
     pub is_virtual: bool,
     strip: Strip,
@@ -63,6 +67,27 @@ pub struct Window {
     pub home: WorkspaceId,
     /// Who chose the workspace.
     pub placed_by: Origin,
+    /// The smallest size that it can take.
+    pub min: Size,
+}
+
+/// What a layout is told about its workspace.
+struct Scene {
+    area: Rect,
+    gap: i32,
+    windows: Vec<WindowInfo>,
+    focused: Option<WindowId>,
+}
+
+impl Scene {
+    fn arrangement(&self) -> Arrangement<'_> {
+        Arrangement {
+            area: self.area,
+            gap: self.gap,
+            windows: &self.windows,
+            focused: self.focused,
+        }
+    }
 }
 
 enum Target {
@@ -104,9 +129,11 @@ impl State {
         let mut changes = Changes::default();
         match input {
             Input::OutputAdded(output) => self.add_output(output, &mut changes)?,
-            Input::OutputChanged { output, area } => {
-                self.change_output(output, area, &mut changes)?;
-            }
+            Input::OutputChanged {
+                output,
+                area,
+                usable,
+            } => self.change_output(output, area, usable, &mut changes)?,
             Input::OutputRemoved(output) => self.remove_output(output, &mut changes)?,
             Input::Configured(settings) => self.configure(settings, &mut changes)?,
             Input::WindowOpened {
@@ -114,6 +141,7 @@ impl State {
                 select,
                 origin,
             } => self.open_window(&workspace, select, origin, &mut changes),
+            Input::WindowLimited { window, min } => self.limit(window, min, &mut changes)?,
             Input::WindowClosed(window) => self.close_window(window, &mut changes)?,
             Input::Action {
                 action,
@@ -122,6 +150,7 @@ impl State {
             } => self.act(action, origin, &permissions, &mut changes)?,
         }
         self.settle(&mut changes);
+        self.reveal_selected(&mut changes);
         changes.focus = before != (self.active, self.focused_window());
         Ok(changes)
     }
@@ -174,6 +203,17 @@ impl State {
         self.workspaces[&self.current_workspace()].selected()
     }
 
+    /// Writes where the windows of a workspace go. This works for every
+    /// workspace, also for one that is not shown. One without an output has
+    /// no space for them.
+    pub fn arrange(&self, id: WorkspaceId, plan: &mut Plan) {
+        plan.clear();
+        if let Some(workspace) = self.workspaces.get(&id) {
+            let scene = self.scene(id);
+            workspace.layout.arrange(&scene.arrangement(), plan);
+        }
+    }
+
     fn act(
         &mut self,
         action: Action,
@@ -194,13 +234,14 @@ impl State {
             }
             Action::SendToWorkspace {
                 window,
+                whole_group,
                 workspace,
                 follow,
             } => {
                 let window = self.find_window(window, allowed)?;
                 let target = self.find(&workspace, allowed)?;
                 let id = self.obtain(target, changes);
-                self.send_window(window, id, origin, changes);
+                self.send_window(window, whole_group, id, origin, changes);
                 if follow {
                     self.show(id, changes);
                 }
@@ -211,8 +252,8 @@ impl State {
             }
             Action::SendWorkspaceToOutput { workspace, output } => {
                 let id = self.find_existing(&workspace, allowed)?;
-                let target = self.outputs.get(&output).ok_or(Refusal::NoSuchOutput)?;
-                let identity = Some(target.identity.clone());
+                let output = self.find_output(output)?;
+                let identity = Some(self.outputs[&output].identity.clone());
                 let workspace = self.workspace_mut(id);
                 changes.workspaces |= workspace.preferred != identity;
                 workspace.preferred = identity;
@@ -234,6 +275,27 @@ impl State {
             Action::CloseWindow(window) => {
                 changes.close.insert(self.find_window(window, allowed)?);
             }
+            Action::Focus(step) => {
+                let id = self.find_existing(&WorkspaceRef::Current, allowed)?;
+                self.step(id, step);
+            }
+            Action::ChangeWindow { window, command } => {
+                let window = self.find_window(window, allowed)?;
+                let home = self.windows[&window].home;
+                self.command(home, LayoutCommand::Window(window, command), changes);
+            }
+            Action::MoveView { workspace, change } => {
+                let id = self.find_existing(&workspace, allowed)?;
+                self.command(id, LayoutCommand::View(change), changes);
+            }
+            Action::MoveBoundary {
+                workspace,
+                index,
+                by,
+            } => {
+                let id = self.find_existing(&workspace, allowed)?;
+                self.command(id, LayoutCommand::MoveBoundary { index, by }, changes);
+            }
         }
         Ok(())
     }
@@ -251,6 +313,7 @@ impl State {
             Output {
                 identity: new.identity,
                 area: new.area,
+                usable: new.area,
                 is_virtual: new.is_virtual,
                 strip: Strip::default(),
             },
@@ -291,11 +354,12 @@ impl State {
         &mut self,
         id: OutputId,
         area: Rect,
+        usable: Rect,
         changes: &mut Changes,
     ) -> Result<(), Refusal> {
         let output = self.outputs.get_mut(&id).ok_or(Refusal::NoSuchOutput)?;
-        if output.area != area {
-            output.area = area;
+        if (output.area, output.usable) != (area, usable) {
+            (output.area, output.usable) = (area, usable);
             changes.arrange.insert(id);
         }
         Ok(())
@@ -346,7 +410,15 @@ impl State {
             return Ok(());
         }
         let old = std::mem::replace(&mut self.settings, settings);
-        changes.workspaces = true;
+        if (old.gaps, &old.scroller) != (self.settings.gaps, &self.settings.scroller) {
+            for workspace in self.workspaces.values_mut() {
+                workspace.layout.configure(&self.settings.scroller);
+            }
+            changes.arrange.extend(self.outputs.keys());
+            changes.windows = true;
+        }
+        changes.workspaces |=
+            (&old.fixed, old.dynamic) != (&self.settings.fixed, self.settings.dynamic);
         if old.fixed == self.settings.fixed {
             return Ok(());
         }
@@ -410,7 +482,13 @@ impl State {
             .unwrap_or_else(|_| Target::Existing(self.current_workspace()));
         let home = self.obtain(target, changes);
         let id = self.ids.window();
-        self.windows.insert(id, Window { home, placed_by });
+        self.place(id.into(), home);
+        let window = Window {
+            home,
+            placed_by,
+            min: Size::default(),
+        };
+        self.windows.insert(id, window);
         let windows = &mut self.workspace_mut(home).windows;
         let place = if select { windows.len() } else { 0 };
         windows.insert(place, id);
@@ -421,34 +499,120 @@ impl State {
 
     fn close_window(&mut self, id: WindowId, changes: &mut Changes) -> Result<(), Refusal> {
         let window = self.windows.remove(&id).ok_or(Refusal::NoSuchWindow)?;
-        self.workspace_mut(window.home)
-            .windows
-            .retain(|other| *other != id);
+        let home = self.workspace_mut(window.home);
+        home.windows.retain(|other| *other != id);
+        home.layout.take(id, false);
         changes.windows = true;
         self.touch(window.home, changes);
+        Ok(())
+    }
+
+    fn limit(&mut self, id: WindowId, min: Size, changes: &mut Changes) -> Result<(), Refusal> {
+        let window = self.windows.get_mut(&id).ok_or(Refusal::NoSuchWindow)?;
+        if window.min != min {
+            window.min = min;
+            let home = window.home;
+            changes.windows = true;
+            self.touch(home, changes);
+        }
         Ok(())
     }
 
     fn send_window(
         &mut self,
         id: WindowId,
+        whole_group: bool,
         target: WorkspaceId,
         origin: Origin,
         changes: &mut Changes,
     ) {
-        let window = self.windows.get_mut(&id).expect("the window is open");
-        let source = std::mem::replace(&mut window.home, target);
+        let source = self.windows[&id].home;
         if source == target {
             return;
         }
-        window.placed_by = origin;
-        self.workspace_mut(source)
-            .windows
-            .retain(|other| *other != id);
-        self.workspace_mut(target).windows.push(id);
+        let home = self.workspace_mut(source);
+        let group = home
+            .layout
+            .take(id, whole_group)
+            .expect("the layout has every window of its workspace");
+        let (mut moved, left): (Vec<_>, Vec<_>) = std::mem::take(&mut home.windows)
+            .into_iter()
+            .partition(|window| group.windows.contains(window));
+        home.windows = left;
+        self.place(group, target);
+        for window in &moved {
+            let window = self.windows.get_mut(window).expect("the window is open");
+            (window.home, window.placed_by) = (target, origin);
+        }
+        self.workspace_mut(target).windows.append(&mut moved);
         changes.windows = true;
         self.touch(source, changes);
         self.touch(target, changes);
+    }
+
+    /// Gives windows a place in the layout, next to the selected one.
+    fn place(&mut self, group: Group, target: WorkspaceId) {
+        let scene = self.scene(target);
+        let near = Place::Default(scene.focused);
+        let layout = &mut self.workspace_mut(target).layout;
+        layout.insert(group, near, &scene.arrangement());
+    }
+
+    fn scene(&self, id: WorkspaceId) -> Scene {
+        let workspace = &self.workspaces[&id];
+        let info = |id: &WindowId| WindowInfo {
+            id: *id,
+            min: self.windows[id].min,
+        };
+        let mut windows: Vec<_> = workspace.windows.iter().map(info).collect();
+        windows.sort_unstable_by_key(|window| window.id);
+        let usable = workspace.output.map(|output| self.outputs[&output].usable);
+        let (area, gap) = self
+            .settings
+            .gaps
+            .apply(usable.unwrap_or_default(), windows.len());
+        Scene {
+            area,
+            gap,
+            windows,
+            focused: workspace.selected(),
+        }
+    }
+
+    fn command(&mut self, id: WorkspaceId, command: LayoutCommand, changes: &mut Changes) {
+        let scene = self.scene(id);
+        let layout = &mut self.workspace_mut(id).layout;
+        if layout.command(&command, &scene.arrangement()) {
+            self.touch(id, changes);
+            changes.windows = true;
+        }
+    }
+
+    fn step(&mut self, id: WorkspaceId, step: Step) {
+        let scene = self.scene(id);
+        let Some(from) = scene.focused else {
+            return;
+        };
+        let mut plan = Plan::default();
+        let workspace = self.workspace_mut(id);
+        workspace.layout.arrange(&scene.arrangement(), &mut plan);
+        if let Some(next) = workspace.layout.neighbor(&plan, from, step) {
+            workspace.windows.retain(|window| *window != next);
+            workspace.windows.push(next);
+        }
+    }
+
+    /// Brings the selected window of every workspace into view.
+    fn reveal_selected(&mut self, changes: &mut Changes) {
+        let selected: Vec<_> = self
+            .workspaces
+            .iter()
+            .filter(|(_, workspace)| workspace.output.is_some())
+            .filter_map(|(id, workspace)| Some((*id, workspace.selected()?)))
+            .collect();
+        for (id, window) in selected {
+            self.command(id, LayoutCommand::Reveal(window), changes);
+        }
     }
 
     fn show(&mut self, id: WorkspaceId, changes: &mut Changes) {
@@ -527,6 +691,7 @@ impl State {
             .position(current)
             .expect("the active output lists the workspace it shows");
         let found = match reference {
+            WorkspaceRef::On(output) => self.outputs[&self.find_output(*output)?].shown(),
             WorkspaceRef::Current => Some(current),
             WorkspaceRef::Next => strip.order.get(position + 1).copied().or(Some(current)),
             WorkspaceRef::Previous => Some(strip.order[position.saturating_sub(1)]),
@@ -549,6 +714,22 @@ impl State {
             return Err(Refusal::WorkspaceNotAllowed);
         }
         Ok(Target::Existing(found))
+    }
+
+    fn find_output(&self, reference: OutputRef) -> Result<OutputId, Refusal> {
+        match reference {
+            OutputRef::Id(id) if self.outputs.contains_key(&id) => Ok(id),
+            OutputRef::Id(_) => Err(Refusal::NoSuchOutput),
+            OutputRef::Toward(direction) => {
+                let active = self.active.ok_or(Refusal::NoSuchOutput)?;
+                let others = self.outputs();
+                let others = others
+                    .filter(|(id, output)| *id != active && !output.is_virtual)
+                    .map(|(id, output)| (id, output.area));
+                let from = self.outputs[&active].area;
+                Ok(nearest(from, direction, others).unwrap_or(active))
+            }
+        }
     }
 
     fn find_existing(
@@ -592,6 +773,7 @@ impl State {
                 output: host,
                 preferred,
                 windows: Vec::new(),
+                layout: Scroller::new(self.settings.scroller.clone()),
             },
         );
         id

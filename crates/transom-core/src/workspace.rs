@@ -3,6 +3,7 @@
 use crate::{
     id::{OutputId, WindowId, WorkspaceId},
     input::OutputIdentity,
+    scroller::Scroller,
 };
 
 /// The largest number that a user can give to a workspace.
@@ -26,6 +27,7 @@ pub struct Workspace {
     /// The windows that have their home here. The one that was used last
     /// comes last.
     pub windows: Vec<WindowId>,
+    pub(crate) layout: Scroller,
 }
 
 impl Workspace {

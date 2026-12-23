@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 
 use super::State;
 use crate::{
-    Action, ActionKind, Allowed, Changes, FixedWorkspace, Input, NewOutput, Origin, OutputId,
-    OutputIdentity, Permissions, Rect, Refusal, Settings, WindowId, WorkspaceId, WorkspaceRef,
+    Action, ActionKind, Allowed, Changes, Direction, FixedWorkspace, Gaps, Input, NewOutput,
+    Origin, OutputId, OutputIdentity, OutputRef, Permissions, Plan, Rect, Refusal, Settings, Size,
+    Step, ViewChange, WindowCommand, WindowId, WorkspaceId, WorkspaceRef,
 };
 
 /// A state that is checked after every input.
@@ -70,6 +71,48 @@ impl Desk {
         for (id, window) in state.windows() {
             assert!(state.workspace(window.home).unwrap().windows.contains(&id));
         }
+        for (id, workspace) in &state.workspaces {
+            let mut placed: Vec<_> = self.plan(*id).placements;
+            placed.sort_by_key(|placement| placement.window);
+            let mut windows = workspace.windows.clone();
+            windows.sort();
+            assert!(
+                placed
+                    .iter()
+                    .map(|placement| &placement.window)
+                    .eq(&windows)
+            );
+        }
+    }
+
+    fn plan(&self, id: WorkspaceId) -> Plan {
+        let mut plan = Plan::default();
+        self.state.arrange(id, &mut plan);
+        plan
+    }
+
+    fn rect(&self, window: WindowId) -> Rect {
+        let home = self.state.window(window).unwrap().home;
+        self.plan(home).placement(window).unwrap().rect
+    }
+
+    fn is_visible(&self, window: WindowId) -> bool {
+        let home = self.state.window(window).unwrap().home;
+        self.plan(home).placement(window).unwrap().is_visible
+    }
+
+    fn change(&mut self, command: WindowCommand) -> Changes {
+        self.act(Action::ChangeWindow {
+            window: None,
+            command,
+        })
+    }
+
+    fn pan(&mut self, change: ViewChange) -> Changes {
+        self.act(Action::MoveView {
+            workspace: WorkspaceRef::Current,
+            change,
+        })
     }
 
     fn act(&mut self, action: Action) -> Changes {
@@ -110,6 +153,16 @@ impl Desk {
         changes.new_window.unwrap()
     }
 
+    /// Opens a window that does not become the selected one.
+    fn open_quietly(&mut self) -> WindowId {
+        let changes = self.apply(Input::WindowOpened {
+            workspace: WorkspaceRef::Current,
+            select: false,
+            origin: Origin::Default,
+        });
+        changes.new_window.unwrap()
+    }
+
     fn show(&mut self, number: u32) -> Changes {
         self.act(Action::ShowWorkspace(WorkspaceRef::Number(number)))
     }
@@ -117,6 +170,7 @@ impl Desk {
     fn send(&mut self, number: u32, follow: bool) -> Changes {
         self.act(Action::SendToWorkspace {
             window: None,
+            whole_group: false,
             workspace: WorkspaceRef::Number(number),
             follow,
         })
@@ -151,7 +205,7 @@ fn by_user(action: Action) -> Input {
 fn settings(numbers: &[u32]) -> Settings {
     Settings {
         fixed: numbers.iter().map(|number| fixed(*number)).collect(),
-        dynamic: true,
+        ..Settings::default()
     }
 }
 
@@ -177,6 +231,7 @@ fn what_happened_without_an_output_is_there_when_the_first_one_appears() {
     desk.show(2);
     desk.act(Action::SendToWorkspace {
         window: Some(first),
+        whole_group: false,
         workspace: number(2),
         follow: false,
     });
@@ -346,7 +401,7 @@ fn a_workspace_that_the_user_moves_to_an_output_is_shown_there() {
 
     desk.act(Action::SendWorkspaceToOutput {
         workspace: WorkspaceRef::Current,
-        output: b,
+        output: OutputRef::Id(b),
     });
 
     assert_eq!(desk.numbers(a), [2, 3]);
@@ -430,7 +485,7 @@ fn settings_that_contradict_themselves_are_refused() {
     let mut configure = |fixed| {
         desk.try_apply(Input::Configured(Settings {
             fixed,
-            dynamic: true,
+            ..Settings::default()
         }))
     };
     assert_eq!(
@@ -500,7 +555,7 @@ fn a_workspace_belongs_to_the_first_output_it_is_shown_on() {
     let screen = desk.plug_as("stream", true);
     desk.act(Action::SendWorkspaceToOutput {
         workspace: number(1),
-        output: screen,
+        output: OutputRef::Id(screen),
     });
 
     desk.show(2);
@@ -586,7 +641,7 @@ fn a_workspace_that_the_user_moved_does_not_return() {
     desk.unplug(b);
     desk.act(Action::SendWorkspaceToOutput {
         workspace: number(1),
-        output: c,
+        output: OutputRef::Id(c),
     });
 
     let b = desk.plug("B");
@@ -636,7 +691,7 @@ fn a_virtual_output_that_goes_away_gives_its_windows_back() {
     let window = desk.open();
     desk.act(Action::SendWorkspaceToOutput {
         workspace: number(1),
-        output: screen,
+        output: OutputRef::Id(screen),
     });
 
     desk.unplug(screen);
@@ -655,7 +710,11 @@ fn an_output_that_changes_its_size_is_arranged_again() {
     let output = desk.plug("A");
     let mut resize = |width| {
         let area = Rect::new(0, 0, width, 1080);
-        desk.apply(Input::OutputChanged { output, area })
+        desk.apply(Input::OutputChanged {
+            output,
+            area,
+            usable: area,
+        })
     };
     assert!(resize(1280).arrange.contains(&output));
     assert_eq!(resize(1280), Changes::default());
@@ -685,6 +744,7 @@ fn every_action(output: OutputId) -> Vec<Action> {
         Action::ShowWorkspace(workspace.clone()),
         Action::SendToWorkspace {
             window: None,
+            whole_group: false,
             workspace: workspace.clone(),
             follow: true,
         },
@@ -694,14 +754,28 @@ fn every_action(output: OutputId) -> Vec<Action> {
         },
         Action::SendWorkspaceToOutput {
             workspace: workspace.clone(),
-            output,
+            output: OutputRef::Id(output),
         },
         Action::RenameWorkspace {
             workspace: workspace.clone(),
             name: None,
         },
-        Action::ToggleKeepWorkspace(workspace),
+        Action::ToggleKeepWorkspace(workspace.clone()),
         Action::CloseWindow(None),
+        Action::Focus(Step::First),
+        Action::ChangeWindow {
+            window: None,
+            command: WindowCommand::Center,
+        },
+        Action::MoveView {
+            workspace: workspace.clone(),
+            change: ViewChange::Hold,
+        },
+        Action::MoveBoundary {
+            workspace,
+            index: 0,
+            by: 1,
+        },
     ]
 }
 
@@ -757,6 +831,7 @@ fn a_limited_program_cannot_reach_other_workspaces_by_number() {
         let result = desk.try_apply(Input::Action {
             action: Action::SendToWorkspace {
                 window: None,
+                whole_group: false,
                 workspace: number(target),
                 follow: false,
             },
@@ -795,4 +870,192 @@ fn a_window_knows_who_chose_its_workspace() {
     assert_eq!(placed_by(&desk), Origin::Default);
     desk.send(2, false);
     assert_eq!(placed_by(&desk), Origin::User);
+}
+
+/// Two columns, of which the second has three windows as tabs.
+fn desk_with_tabs() -> (Desk, WindowId, Vec<WindowId>) {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    desk.plug("A");
+    let alone = desk.open();
+    let tabs: Vec<_> = (0..3).map(|_| desk.open()).collect();
+    for _ in 1..tabs.len() {
+        desk.act(Action::Focus(Step::Toward(Direction::Left)));
+    }
+    for _ in 1..tabs.len() {
+        desk.change(WindowCommand::Join);
+    }
+    desk.change(WindowCommand::ToggleTabbed);
+    (desk, alone, tabs)
+}
+
+#[test]
+fn a_column_of_tabs_goes_to_another_workspace_and_back_unchanged() {
+    let (mut desk, alone, tabs) = desk_with_tabs();
+    desk.change(WindowCommand::CycleWidth { forward: true });
+    let focused = desk.state.focused_window();
+    let before = desk.plan(desk.state.current_workspace()).groups;
+    let mut members = before[0].windows.clone();
+    members.sort();
+    assert_eq!(members, tabs);
+
+    let mut send = |target, whole_group| {
+        desk.act(Action::SendToWorkspace {
+            window: None,
+            whole_group,
+            workspace: number(target),
+            follow: true,
+        });
+        let homes: Vec<_> = tabs.iter().map(|window| desk.home(*window)).collect();
+        let groups = desk.plan(desk.state.current_workspace()).groups;
+        (homes, desk.state.focused_window(), groups)
+    };
+    let (homes, focus, groups) = send(2, true);
+    assert_eq!((homes, focus), (vec![2; 3], focused));
+    assert_eq!(groups[0].windows, before[0].windows);
+    let (homes, focus, groups) = send(1, true);
+    assert_eq!((homes, focus, groups), (vec![1; 3], focused, before));
+    let (homes, _, _) = send(2, false);
+    assert_eq!(homes.iter().filter(|home| **home == 2).count(), 1);
+    assert_eq!(desk.home(alone), 1);
+}
+
+#[test]
+fn a_file_is_dragged_to_a_column_three_screens_away() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let target = desk.open();
+    let source = (0..7).map(|_| desk.open()).last().unwrap();
+    assert!(!desk.is_visible(target));
+
+    desk.pan(ViewChange::Hold);
+    let changes = desk.pan(ViewChange::By(-3 * 1920));
+    assert_eq!(changes.arrange, [output].into());
+    assert!(desk.is_visible(target) && !desk.is_visible(source));
+    assert_eq!(desk.state.focused_window(), Some(source));
+
+    desk.open_quietly();
+    assert!(desk.is_visible(target));
+    desk.pan(ViewChange::Release { cancel: false });
+    assert!(desk.is_visible(target));
+    desk.act(Action::Focus(Step::Toward(Direction::Left)));
+    assert!(desk.is_visible(desk.state.focused_window().unwrap()));
+}
+
+#[test]
+fn a_new_window_opens_beside_the_focused_one_and_is_in_view() {
+    let mut desk = Desk::default();
+    desk.plug("A");
+    let windows: Vec<_> = (0..3).map(|_| desk.open()).collect();
+    desk.act(Action::Focus(Step::First));
+    assert_eq!(desk.state.focused_window(), Some(windows[0]));
+    let new = desk.open();
+    assert!(desk.is_visible(new));
+    let left = |window| desk.rect(window).left();
+    assert!(left(windows[0]) < left(new) && left(new) < left(windows[1]));
+}
+
+#[test]
+fn a_column_goes_to_the_monitor_on_the_left() {
+    let mut desk = Desk::default();
+    let place = |desk: &mut Desk, output, x| {
+        let area = Rect::new(x, 0, 1920, 1080);
+        desk.apply(Input::OutputChanged {
+            output,
+            area,
+            usable: area,
+        });
+    };
+    let right = desk.plug("A");
+    let left = desk.plug("B");
+    let far = desk.plug("C");
+    let nowhere = desk.plug_as("V", true);
+    place(&mut desk, right, 4000);
+    place(&mut desk, far, 0);
+    place(&mut desk, left, 2000);
+    place(&mut desk, nowhere, 1000);
+    let window = desk.open();
+
+    let toward = |direction| Action::SendToWorkspace {
+        window: None,
+        whole_group: true,
+        workspace: WorkspaceRef::On(OutputRef::Toward(direction)),
+        follow: true,
+    };
+    let host = |desk: &Desk| {
+        let home = desk.state.window(window).unwrap().home;
+        desk.state.workspace(home).unwrap().output
+    };
+    for expected in [left, far] {
+        desk.act(toward(Direction::Left));
+        assert_eq!(host(&desk), Some(expected));
+        assert_eq!(desk.state.active_output(), Some(expected));
+    }
+    assert_eq!(desk.act(toward(Direction::Left)), Changes::default());
+    assert_eq!(desk.act(toward(Direction::Up)), Changes::default());
+}
+
+#[test]
+fn windows_stay_clear_of_panels_and_gaps() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let window = desk.open();
+    let usable = Rect::new(0, 40, 1920, 1040);
+    desk.apply(Input::OutputChanged {
+        output,
+        area: Rect::new(0, 0, 1920, 1080),
+        usable,
+    });
+    desk.change(WindowCommand::ToggleFullWidth);
+    assert_eq!(desk.rect(window), usable);
+
+    let gaps = Gaps {
+        inner: 6,
+        outer: 10,
+        none_when_alone: false,
+    };
+    let changes = desk.apply(Input::Configured(Settings {
+        gaps,
+        ..Settings::default()
+    }));
+    assert_eq!(changes.arrange, [output].into());
+    assert!(!changes.workspaces);
+    assert_eq!(desk.rect(window), usable.shrink(10));
+}
+
+#[test]
+fn an_absurd_smallest_size_does_not_hide_other_windows() {
+    let mut desk = Desk::default();
+    desk.plug("A");
+    let windows: Vec<_> = (0..3).map(|_| desk.open()).collect();
+    let min = Size {
+        width: i32::MAX,
+        height: i32::MAX,
+    };
+    desk.apply(Input::WindowLimited {
+        window: windows[1],
+        min,
+    });
+    for (step, window) in [(Step::First, windows[0]), (Step::Last, windows[2])] {
+        desk.act(Action::Focus(step));
+        assert_eq!(desk.state.focused_window(), Some(window));
+        assert_eq!(desk.rect(window).width(), 960);
+        assert!(desk.is_visible(window));
+        assert!(!desk.rect(window).overlaps(desk.rect(windows[1])));
+    }
+}
+
+#[test]
+fn a_view_that_was_moved_still_shows_something_on_a_smaller_output() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let window = desk.open();
+    desk.change(WindowCommand::Center);
+    assert_eq!(desk.rect(window).left(), 480);
+    let area = Rect::new(0, 0, 400, 300);
+    desk.apply(Input::OutputChanged {
+        output,
+        area,
+        usable: area,
+    });
+    assert!(desk.is_visible(window));
 }
