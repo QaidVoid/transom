@@ -114,7 +114,9 @@ impl State {
             workspace.is_floating = floats;
             changes.windows = true;
             for window in workspace.windows.clone() {
-                self.follow_workspace(window);
+                if self.windows[&window].at == id {
+                    self.follow_workspace(window);
+                }
             }
             self.touch(id, changes);
         }
@@ -310,13 +312,14 @@ impl State {
                 .filter(|(place, id)| {
                     let workspace = &self.workspaces[id];
                     let is_the_empty_one = wants_empty && *place == end && workspace.name.is_none();
-                    workspace.is_disposable() && strip.shown() != Some(**id) && !is_the_empty_one
+                    self.is_disposable(**id) && strip.shown() != Some(**id) && !is_the_empty_one
                 })
                 .map(|(_, id)| *id)
                 .collect();
             for id in removed {
                 self.strip_mut(host).remove(id);
                 self.workspaces.remove(&id);
+                self.forget_in_pins(id);
                 changes.workspaces = true;
             }
 
@@ -357,7 +360,8 @@ impl State {
         let next = self.next_number();
         let workspace = self.workspace_mut(old);
         workspace.number = next;
-        let (host, is_disposable) = (workspace.output, workspace.is_disposable());
+        let host = workspace.output;
+        let is_disposable = self.is_disposable(old);
         let id = self.create(number, host);
         let strip = self.strip_mut(host);
         if is_disposable && strip.shown() == Some(old) {
@@ -392,12 +396,20 @@ impl State {
             + 1
     }
 
+    /// Whether nobody would miss a workspace. One that only shows a pinned
+    /// window from elsewhere is empty.
+    pub(super) fn is_disposable(&self, id: WorkspaceId) -> bool {
+        let workspace = &self.workspaces[&id];
+        let is_empty = self.windows.values().all(|window| window.home != id);
+        !workspace.fixed && !workspace.kept && is_empty
+    }
+
     /// The place behind the last workspace that is not just an empty one at
     /// the end.
     pub(super) fn end(&self, host: Option<OutputId>) -> usize {
         let order = &self.strip(host).order;
         match order.last() {
-            Some(last) if self.workspaces[last].is_disposable() => order.len() - 1,
+            Some(last) if self.is_disposable(*last) => order.len() - 1,
             _ => order.len(),
         }
     }

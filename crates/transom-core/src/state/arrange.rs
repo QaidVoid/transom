@@ -172,7 +172,7 @@ impl State {
     /// after it. A maximized or fullscreen one covers the others that long.
     pub(super) fn is_covering(&self, id: WindowId) -> bool {
         let mut used_after = self
-            .by_use(self.windows[&id].home)
+            .by_use(self.windows[&id].at)
             .take_while(|other| *other != id);
         used_after.all(|other| {
             let mut line = self.ancestors(id);
@@ -189,7 +189,8 @@ impl State {
     /// The floating windows of a workspace from the lowest to the highest.
     pub(super) fn stacked(&self, id: WorkspaceId) -> Vec<WindowId> {
         let stack = self.workspaces[&id].stack.iter().copied();
-        let stack: Vec<_> = stack.filter(|window| self.is_present(*window)).collect();
+        let is_here = |window: &WindowId| self.windows[window].at == id && self.is_present(*window);
+        let stack: Vec<_> = stack.filter(is_here).collect();
         in_order(&stack, |window| {
             let parents = self.ancestors(window);
             parents
@@ -212,7 +213,7 @@ impl State {
         let lost = self.windows().filter(|(_, window)| is_lost(window));
         let lost: Vec<_> = lost.map(|(id, _)| id).collect();
         for id in lost {
-            let home = self.windows[&id].home;
+            let home = self.windows[&id].at;
             let area = self.usable(home);
             if area.is_empty() {
                 continue;

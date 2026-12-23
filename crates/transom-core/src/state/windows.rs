@@ -37,18 +37,21 @@ impl State {
         let parent = new.parent.filter(|parent| {
             self.windows.contains_key(parent) && self.ancestors(*parent).count() < MAX_NESTING
         });
-        let home = match parent {
-            Some(parent) => self.windows[&parent].home,
+        let (home, at) = match parent {
+            Some(parent) => (self.windows[&parent].home, self.windows[&parent].at),
             None => {
                 let target = self
                     .find(&new.workspace, &Allowed::All)
                     .unwrap_or_else(|_| Target::Existing(self.current_workspace()));
-                self.obtain(target, changes)
+                let home = self.obtain(target, changes);
+                (home, home)
             }
         };
         let id = self.ids.window();
         let window = Window {
             home,
+            at,
+            pin: None,
             placed_by: new.origin,
             limits: new.limits,
             parent,
@@ -68,13 +71,13 @@ impl State {
         };
         self.windows.insert(id, window);
         self.set_floating(id, new.floating.unwrap_or(self.floats_by_default(id)));
-        self.workspace_mut(home).windows.insert(0, id);
+        self.workspace_mut(at).windows.insert(0, id);
         if new.select && new.accepts_focus {
             self.select(id);
         }
         changes.new_window = Some(id);
         changes.windows = true;
-        self.touch(home, changes);
+        self.touch(at, changes);
     }
 
     pub(super) fn close_window(
@@ -87,21 +90,24 @@ impl State {
         }
         let heir = self.heir(&[id].into());
         let window = self.windows.remove(&id).ok_or(Refusal::NoSuchWindow)?;
-        let home = self.workspace_mut(window.home);
-        home.windows.retain(|other| *other != id);
-        home.stack.retain(|other| *other != id);
-        home.layout.take(id, false);
-        for child in self.windows.values_mut() {
+        self.forget_places(id, None);
+        self.held = self.held.filter(|held| *held != id);
+        let mut orphans = Vec::new();
+        for (other, child) in &mut self.windows {
             if child.parent == Some(id) {
                 child.parent = window.parent;
                 child.has_own_placement |= window.parent.is_none();
+                orphans.extend(window.parent.is_none().then_some(*other));
             }
+        }
+        for orphan in orphans {
+            self.settle_down(orphan);
         }
         if let Some(heir) = heir {
             self.select(heir);
         }
         changes.windows = true;
-        self.touch(window.home, changes);
+        self.touch(window.at, changes);
         Ok(())
     }
 
@@ -116,7 +122,7 @@ impl State {
         change(window);
         if *window != before {
             changes.windows = true;
-            self.touch(before.home, changes);
+            self.touch(before.at, changes);
         }
         Ok(())
     }
@@ -131,9 +137,12 @@ impl State {
         changes: &mut Changes,
     ) -> Result<(), Refusal> {
         let window = self.windows.get(&id).ok_or(Refusal::NoSuchWindow)?;
-        let (home, before) = (window.home, window.parent);
+        let (source, before) = (window.at, window.parent);
         if (before, window.is_modal) == (parent, is_modal) {
             return Ok(());
+        }
+        if before == parent {
+            return self.update(id, changes, |window| window.is_modal = is_modal);
         }
         if let Some(parent) = parent {
             if !self.windows.contains_key(&parent) {
@@ -151,6 +160,8 @@ impl State {
         }
 
         self.window_mut(id).parent = None;
+        self.window_mut(id).pin = None;
+        self.settle_down(id);
         let family = self.family(&[id]);
         let window = self.window_mut(id);
         window.parent = parent;
@@ -158,8 +169,11 @@ impl State {
         match parent {
             Some(parent) => {
                 let origin = window.placed_by;
-                let target = self.windows[&parent].home;
-                self.relocate(&family, home, target, origin, changes);
+                let (home, target) = (self.windows[&parent].home, self.windows[&parent].at);
+                self.relocate(&family, source, target, origin, changes);
+                for member in family {
+                    self.window_mut(member).home = home;
+                }
                 if !self.windows[&id].has_own_placement {
                     self.set_floating(id, true);
                 }
@@ -167,7 +181,7 @@ impl State {
             None => window.has_own_placement = true,
         }
         changes.windows = true;
-        self.touch(home, changes);
+        self.touch(source, changes);
         Ok(())
     }
 
@@ -179,14 +193,16 @@ impl State {
         origin: Origin,
         changes: &mut Changes,
     ) {
-        let source = self.windows[&id].home;
+        let source = self.windows[&id].at;
         if source == target {
+            self.change_home(&self.family(&[id]), target, changes);
             return;
         }
         let mut groups = self.workspaces[&source].layout.groups().into_iter();
         let is_tiled = !self.windows[&id].is_floating;
         let group = groups.find(|group| whole_group && is_tiled && group.windows.contains(&id));
-        let windows = group.map_or(vec![id], |group| group.windows);
+        let mut windows = group.map_or(vec![id], |group| group.windows);
+        windows.retain(|window| self.windows[window].at == source);
         let family = self.family(&windows);
         let heir = self.heir(&family);
         self.relocate(&family, source, target, origin, changes);
@@ -197,7 +213,8 @@ impl State {
     }
 
     /// Moves windows to another workspace. Groups that move as a whole stay
-    /// together.
+    /// together. A pinned window also keeps its place where it was, and a place
+    /// that it already has at the target is replaced.
     pub(super) fn relocate(
         &mut self,
         moved: &BTreeSet<WindowId>,
@@ -209,24 +226,38 @@ impl State {
         if source == target {
             return;
         }
-        let home = self.workspace_mut(source);
+        let is_moved = |window: &WindowId| moved.contains(window);
+        let is_leaving = |window: &WindowId| is_moved(window) && self.pin(*window).is_none();
+        let left: Vec<_> = moved.iter().copied().filter(is_leaving).collect();
+
+        let home = &self.workspaces[&source];
+        let mut layout = home.layout.clone();
         let mut groups = Vec::new();
         for group in home.layout.groups() {
-            let is_whole = group.windows.iter().all(|window| moved.contains(window));
-            let leaving = group.windows.iter().filter(|window| moved.contains(window));
+            let stays = |window: &WindowId| !is_moved(window);
+            let is_guest = |window: &WindowId| self.windows[window].at != source;
+            let staying: Vec<_> = group.windows.iter().copied().filter(stays).collect();
+            let is_whole = staying.iter().all(is_guest);
             let count = if is_whole { 1 } else { usize::MAX };
+            let leaving = group.windows.iter().filter(|window| is_moved(window));
             for window in leaving.take(count) {
-                groups.extend(home.layout.take(*window, is_whole));
+                let mut group = layout.take(*window, is_whole);
+                if let Some(group) = &mut group {
+                    group.leave_out(&staying);
+                }
+                groups.extend(group);
             }
         }
-        let split = |windows: &mut Vec<WindowId>| -> Vec<_> {
-            let is_moved = |window: &WindowId| moved.contains(window);
-            let (moved, left) = std::mem::take(windows).into_iter().partition(is_moved);
-            *windows = left;
-            moved
-        };
-        let (windows, stack) = (split(&mut home.windows), split(&mut home.stack));
+        let list =
+            |windows: &[WindowId]| -> Vec<_> { windows.iter().copied().filter(is_moved).collect() };
+        let (windows, stack) = (list(&home.windows), list(&home.stack));
 
+        for window in &left {
+            self.forget_place(*window, source);
+        }
+        for window in moved {
+            self.forget_place(*window, target);
+        }
         let mut near = None;
         for group in groups {
             let last = group.windows.last().copied();
@@ -236,9 +267,12 @@ impl State {
         let home = self.workspace_mut(target);
         home.windows.extend(&windows);
         home.stack.extend(stack);
+        for id in &windows {
+            let window = self.window_mut(*id);
+            (window.at, window.placed_by) = (target, origin);
+        }
+        self.change_home(moved, target, changes);
         for id in windows {
-            let window = self.window_mut(id);
-            (window.home, window.placed_by) = (target, origin);
             self.follow_workspace(id);
         }
         changes.windows = true;
@@ -268,7 +302,7 @@ impl State {
         let window = &self.windows[&id];
         window.parent.is_some()
             || window.limits.is_fixed()
-            || self.workspaces[&window.home].is_floating
+            || self.workspaces[&window.at].is_floating
     }
 
     pub(super) fn follow_workspace(&mut self, id: WindowId) {
@@ -281,7 +315,7 @@ impl State {
     /// when it is tiled for the first time.
     pub(super) fn set_floating(&mut self, id: WindowId, floating: bool) {
         self.window_mut(id).is_floating = floating;
-        let home = self.windows[&id].home;
+        let home = self.windows[&id].at;
         let workspace = self.workspace_mut(home);
         let is_stacked = workspace.stack.contains(&id);
         if floating && !is_stacked {
@@ -297,7 +331,7 @@ impl State {
 
     pub(super) fn float(&mut self, id: WindowId, command: FloatCommand, changes: &mut Changes) {
         let is_floating = self.windows[&id].is_floating;
-        let home = self.windows[&id].home;
+        let home = self.windows[&id].at;
         let area = self.usable(home);
         let window = self.windows[&id].clone();
         let is_free = !window.is_maximized && !window.is_fullscreen;
@@ -357,7 +391,7 @@ impl State {
         changes: &mut Changes,
     ) {
         let window = &self.windows[&id];
-        let home = window.home;
+        let home = window.at;
         let is_on = match state {
             WindowState::Maximized => window.is_maximized,
             WindowState::Fullscreen => window.is_fullscreen,
@@ -410,7 +444,7 @@ impl State {
         command: WindowCommand,
         changes: &mut Changes,
     ) {
-        let area = self.usable(self.windows[&id].home);
+        let area = self.usable(self.windows[&id].at);
         let rect = self.floating_rect(id, area);
         let mut spot = self.windows[&id].spot.unwrap_or_default();
         let now = (Length::Pixels(rect.width()), Length::Pixels(rect.height()));
@@ -448,7 +482,7 @@ impl State {
             .or(self.focused_window())
             .ok_or(Refusal::NothingFocused)?;
         let window = self.windows.get(&id).ok_or(Refusal::NoSuchWindow)?;
-        if !allowed.contains(&window.home) {
+        if !allowed.contains(&window.at) {
             return Err(Refusal::WorkspaceNotAllowed);
         }
         Ok(id)

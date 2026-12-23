@@ -24,8 +24,8 @@ pub struct Workspace {
     pub output: Option<OutputId>,
     /// The output it belongs to and returns to.
     pub preferred: Option<OutputIdentity>,
-    /// The windows that have their home here. The one that was used last
-    /// comes last.
+    /// The windows that have a place here. The one that was used last comes
+    /// last. A pinned window keeps its place while another workspace shows it.
     pub windows: Vec<WindowId>,
     /// The floating ones, in the order in which they were raised.
     pub(crate) stack: Vec<WindowId>,
@@ -47,10 +47,6 @@ impl Workspace {
         } else {
             self.layout.kind()
         }
-    }
-
-    pub(crate) fn is_disposable(&self) -> bool {
-        !self.fixed && !self.kept && self.windows.is_empty()
     }
 }
 

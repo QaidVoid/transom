@@ -21,12 +21,14 @@ impl State {
     /// dialog is used in place of its parent. A window that does not accept the
     /// focus is only used that way, and otherwise comes last, so it never
     /// covers the window that has the focus.
-    pub(super) fn by_use(&self, id: WorkspaceId) -> impl Iterator<Item = WindowId> {
-        let modals = self.modals(id);
+    pub(super) fn by_use(&self, workspace: WorkspaceId) -> impl Iterator<Item = WindowId> {
+        let modals = self.modals(workspace);
         let present = |accepts_focus| {
-            let windows = self.workspaces[&id].windows.iter().rev().copied();
+            let windows = self.workspaces[&workspace].windows.iter().rev().copied();
             windows.filter(move |id| {
-                self.windows[id].accepts_focus == accepts_focus && self.is_present(*id)
+                let window = &self.windows[id];
+                let is_here = window.at == workspace && self.is_present(*id);
+                window.accepts_focus == accepts_focus && is_here
             })
         };
         let used = present(true).flat_map(move |id| self.ancestors(top_modal(&modals, id)));
@@ -42,24 +44,25 @@ impl State {
 
     /// The modal dialog that a window waits for, or the window itself.
     pub(super) fn waits_for(&self, id: WindowId) -> WindowId {
-        top_modal(&self.modals(self.windows[&id].home), id)
+        top_modal(&self.modals(self.windows[&id].at), id)
     }
 
     /// The modal dialog that was used last for each window that has one.
-    fn modals(&self, id: WorkspaceId) -> BTreeMap<WindowId, WindowId> {
+    fn modals(&self, workspace: WorkspaceId) -> BTreeMap<WindowId, WindowId> {
         let modal = |id: &WindowId| {
             let window = &self.windows[id];
-            let is_modal = window.is_modal && window.accepts_focus && self.is_present(*id);
+            let is_here = window.at == workspace && self.is_present(*id);
+            let is_modal = window.is_modal && window.accepts_focus && is_here;
             Some((window.parent.filter(|_| is_modal)?, *id))
         };
-        let windows = self.workspaces[&id].windows.iter();
+        let windows = self.workspaces[&workspace].windows.iter();
         windows.filter_map(modal).collect()
     }
 
     /// Makes a window the selected one of its workspace, or the modal dialog
     /// that it waits for.
     pub(super) fn select(&mut self, id: WindowId) {
-        let home = self.windows[&id].home;
+        let home = self.windows[&id].at;
         let id = self.waits_for(id);
         if self.selected_window(home) == Some(id) {
             return;
@@ -105,7 +108,7 @@ impl State {
         if self.windows[&id].accepts_focus {
             self.select(id);
         }
-        self.show(self.windows[&id].home, changes);
+        self.show(self.windows[&id].at, changes);
     }
 
     pub(super) fn find_used(&self, reference: WindowRef) -> Result<WindowId, Refusal> {
@@ -161,7 +164,7 @@ impl State {
         }
         let is_here = |id: &WindowId| {
             self.windows.get(id).is_some_and(|window| {
-                Some(window.home) == shown && window.accepts_focus && self.is_present(*id)
+                Some(window.at) == shown && window.accepts_focus && self.is_present(*id)
             })
         };
         let window = window.filter(is_here);
@@ -169,24 +172,23 @@ impl State {
             return Ok(());
         };
         self.select(window);
-        let home = self.windows[&window].home;
+        let home = self.windows[&window].at;
         if let Some(tile) = self.last_tile(home).filter(|_| !is_pressed) {
             self.command(home, LayoutCommand::Use(tile), changes);
         }
         Ok(())
     }
 
-    /// Keeps when each window had the focus, and which output was picked.
-    pub(super) fn note_focus(
-        &mut self,
-        before: Option<WindowId>,
-        is_picked: bool,
-        changes: &mut Changes,
-    ) {
+    /// Keeps which output was picked last. Without it, this is the active one.
+    pub(super) fn choose_output(&mut self, is_picked: bool) {
         let is_there = |id: &OutputId| self.outputs.contains_key(id);
         if is_picked || !self.chosen.as_ref().is_some_and(is_there) {
             self.chosen = self.active;
         }
+    }
+
+    /// Keeps when each window had the focus.
+    pub(super) fn note_focus(&mut self, before: Option<WindowId>, changes: &mut Changes) {
         let focused = self.focused_window();
         let Some(id) = focused.filter(|_| focused != before) else {
             return;
@@ -205,7 +207,7 @@ impl State {
     /// one used last among those next to it: first in its own group, then
     /// beside it. Their dialogs count as part of them.
     pub(super) fn heir(&self, leaving: &BTreeSet<WindowId>) -> Option<WindowId> {
-        let home = self.windows[leaving.first()?].home;
+        let home = self.windows[leaving.first()?].at;
         let selected = self.selected_window(home)?;
         if !leaving.contains(&selected) {
             return None;

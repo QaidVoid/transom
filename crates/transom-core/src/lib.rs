@@ -23,7 +23,8 @@ pub use geometry::{Axis, Direction, Point, Rect, Share, Size, Split};
 pub use id::{OutputId, WindowId, WorkspaceId};
 pub use input::{
     Action, Changes, Definition, FixedWorkspace, Input, NewOutput, NewWindow, Origin,
-    OutputIdentity, OutputRef, Refusal, Settings, Switch, WindowRef, WindowState, WorkspaceRef,
+    OutputIdentity, OutputRef, PinTo, Refusal, Settings, Switch, WindowRef, WindowState,
+    WorkspaceRef,
 };
 pub use layout::{
     Arrangement, Boundary, Change, Gaps, Group, GroupPlacement, Height, Layout, LayoutCommand,
@@ -31,6 +32,6 @@ pub use layout::{
 };
 pub use permission::{ActionKind, Allowed, Permissions};
 pub use scroller::{Centering, ScrollerSettings};
-pub use state::{Output, State, Window};
+pub use state::{Output, Pin, State, Window};
 pub use tile::TileSettings;
 pub use workspace::{MAX_WORKSPACE_NUMBER, Workspace};

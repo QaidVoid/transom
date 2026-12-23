@@ -59,6 +59,9 @@ pub enum Input {
     },
     /// A window wants attention.
     WindowUrgent(WindowId),
+    /// Somebody drags or resizes this window, or none any more. A pinned one
+    /// stays on its output that long.
+    WindowHeld(Option<WindowId>),
     /// The pointer is over something else than before, or a button was
     /// pressed.
     Pointer {
@@ -188,6 +191,14 @@ pub enum Action {
     },
     /// Gives the focus to a window wherever it is, and shows it.
     FocusWindow(WindowRef),
+    /// Pins a window with its dialogs, or unpins it. An unpinned window stays
+    /// on the workspace that shows it.
+    Pin {
+        /// The window, or none for the focused one.
+        window: Option<WindowId>,
+        /// Where it is shown, or none to unpin it.
+        to: Option<PinTo>,
+    },
     /// Changes a window in the layout of its workspace. One that floats knows
     /// only the commands for its size, for the center and for one step.
     ChangeWindow {
@@ -324,6 +335,17 @@ pub enum WorkspaceRef {
     Name(String),
     /// The one that this output shows.
     On(OutputRef),
+}
+
+/// Where a pinned window should be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinTo {
+    /// On every workspace of its output.
+    Output,
+    /// On every workspace.
+    Everywhere,
+    /// On these workspaces.
+    Workspaces(Vec<WorkspaceRef>),
 }
 
 /// A way to say which window should have the focus.

@@ -5,7 +5,7 @@ use crate::layout::Layout;
 use crate::{
     Action, ActionKind, Allowed, Change, Changes, Direction, FixedWorkspace, FloatCommand, Gaps,
     Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId, OutputIdentity,
-    OutputRef, Permissions, Plan, Rect, Refusal, Settings, Size, Step, Switch, ViewChange,
+    OutputRef, Permissions, Pin, Plan, Rect, Refusal, Settings, Size, Step, Switch, ViewChange,
     WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId, WorkspaceRef,
 };
 
@@ -42,14 +42,17 @@ impl Desk {
         let state = &self.state;
         for (id, workspace) in &state.workspaces {
             let mut stack = workspace.stack.clone();
+            stack.retain(|window| state.windows[window].at == *id);
             stack.sort();
             let floating = state.windows().filter(|(_, window)| window.is_floating);
-            let floating = floating.filter(|(_, window)| window.home == *id);
+            let floating = floating.filter(|(_, window)| window.at == *id);
             assert!(floating.map(|(window, _)| window).eq(stack));
         }
         for (id, window) in state.windows() {
             if let Some(parent) = window.parent {
-                assert_eq!(state.window(parent).unwrap().home, window.home, "{id:?}");
+                let parent = state.window(parent).unwrap();
+                assert_eq!((parent.home, parent.at), (window.home, window.at), "{id:?}");
+                assert_eq!(window.pin, None);
             }
         }
 
@@ -61,8 +64,7 @@ impl Desk {
         for (output, info) in state.outputs() {
             assert!(info.workspaces().contains(&info.shown().unwrap()));
             if state.settings.dynamic && !info.is_virtual {
-                let last = state.workspace(*info.workspaces().last().unwrap());
-                assert!(last.unwrap().is_disposable());
+                assert!(state.is_disposable(*info.workspaces().last().unwrap()));
             }
             for id in info.workspaces() {
                 assert_eq!(state.workspace(*id).unwrap().output, Some(output));
@@ -81,17 +83,25 @@ impl Desk {
             .collect();
         assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
 
-        let homes: usize = workspaces().map(|workspace| workspace.windows.len()).sum();
-        assert_eq!(homes, state.windows().count());
         for (id, window) in state.windows() {
-            assert!(state.workspace(window.home).unwrap().windows.contains(&id));
+            let places = workspaces().filter(|workspace| workspace.windows.contains(&id));
+            assert!(state.workspace(window.at).unwrap().windows.contains(&id));
+            if state.pin(id).is_none() {
+                assert_eq!((window.home, places.count()), (window.at, 1), "{id:?}");
+            } else if let Some(Pin::Workspaces(listed)) = &window.pin {
+                assert!(listed.contains(&window.home));
+                assert!(listed.iter().all(|id| state.workspaces.contains_key(id)));
+            }
         }
         for (id, workspace) in &state.workspaces {
             let mut placed: Vec<_> = self.plan(*id).placements;
             let known = workspace.layout.groups().into_iter();
             let known: Vec<_> = known.flat_map(|group| group.windows).collect();
             let mut tiled = workspace.windows.iter();
-            assert!(tiled.all(|id| state.windows[id].is_floating || known.contains(id)));
+            assert!(tiled.all(|window| {
+                let info = &state.windows[window];
+                info.is_floating || info.at != *id || known.contains(window)
+            }));
             assert!(known.iter().all(|id| workspace.windows.contains(id)));
             let has_tiles = !state.scene(*id).area.is_empty();
             let has_floating = !state.usable(*id).is_empty();
@@ -100,7 +110,7 @@ impl Desk {
             let mut windows = workspace.windows.clone();
             let covers_all = self.plan(*id).fullscreen;
             let last_tile = state.last_tile(*id);
-            windows.retain(|id| state.is_present(*id));
+            windows.retain(|window| state.windows[window].at == *id && state.is_present(*window));
             windows.retain(|id| match state.windows[id].is_floating {
                 _ if covers_all == Some(*id) => true,
                 true => has_floating,
@@ -125,14 +135,15 @@ impl Desk {
         plan
     }
 
+    /// Where a window is on the workspace that shows it.
     pub(crate) fn rect(&self, window: WindowId) -> Rect {
-        let home = self.state.window(window).unwrap().home;
-        self.plan(home).placement(window).unwrap().rect
+        let at = self.state.window(window).unwrap().at;
+        self.plan(at).placement(window).unwrap().rect
     }
 
     pub(crate) fn is_visible(&self, window: WindowId) -> bool {
-        let home = self.state.window(window).unwrap().home;
-        self.plan(home).placement(window).unwrap().is_visible
+        let at = self.state.window(window).unwrap().at;
+        self.plan(at).placement(window).unwrap().is_visible
     }
 
     pub(crate) fn change(&mut self, command: WindowCommand) -> Changes {
@@ -834,6 +845,10 @@ fn every_action(output: OutputId, window: WindowId) -> Vec<Action> {
         },
         Action::FocusOtherLayer,
         Action::FocusWindow(WindowRef::Id(window)),
+        Action::Pin {
+            window: None,
+            to: None,
+        },
         Action::SetState {
             window: None,
             state: WindowState::Maximized,

@@ -3,10 +3,11 @@
 mod arrange;
 mod focus;
 mod outputs;
+mod pins;
 mod windows;
 mod workspaces;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     floating::{Grip, Limits, Spot},
@@ -35,6 +36,8 @@ pub struct State {
     windows: BTreeMap<WindowId, Window>,
     active: Option<OutputId>,
     chosen: Option<OutputId>,
+    /// The window that somebody drags or resizes.
+    held: Option<WindowId>,
     /// Counts the changes of the focus and the calls for attention.
     moments: u64,
 }
@@ -70,6 +73,11 @@ impl Output {
 pub struct Window {
     /// The workspace it belongs to.
     pub home: WorkspaceId,
+    /// The workspace that shows it when it is shown. This is its home unless
+    /// it is pinned.
+    pub at: WorkspaceId,
+    /// Where it is pinned to. Dialogs follow their parent instead.
+    pub pin: Option<Pin>,
     /// Who chose the workspace.
     pub placed_by: Origin,
     /// The sizes that its program accepts.
@@ -104,6 +112,17 @@ pub struct Window {
     grips: [Grip; 2],
 }
 
+/// The workspaces that a pinned window is shown on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+    /// Those on the output of its home.
+    Output,
+    /// All of them.
+    Everywhere,
+    /// These. Its home is one of them.
+    Workspaces(BTreeSet<WorkspaceId>),
+}
+
 impl Default for State {
     fn default() -> Self {
         Self::new()
@@ -123,6 +142,7 @@ impl State {
             windows: BTreeMap::new(),
             active: None,
             chosen: None,
+            held: None,
             moments: 0,
         };
         state.settle(&mut Changes::default());
@@ -172,6 +192,7 @@ impl State {
                 is_modal,
             } => self.set_parent(window, parent, is_modal, &mut changes)?,
             Input::WindowUrgent(window) => self.make_urgent(window, &mut changes)?,
+            Input::WindowHeld(window) => self.hold(window, &mut changes)?,
             Input::Pointer {
                 output,
                 window,
@@ -185,11 +206,12 @@ impl State {
             } => self.act(action, origin, &permissions, &mut changes)?,
         }
         self.settle(&mut changes);
+        let after = (self.active, self.focused_window());
+        self.choose_output(is_for_user && after != (before.0, before.2));
+        self.present_pins(before.2, &mut changes);
         self.bring_into_view(&mut changes);
         self.find_spots(&mut changes);
-        let after = (self.active, self.focused_window());
-        let is_picked = is_for_user && after != (before.0, before.2);
-        self.note_focus(before.2, is_picked, &mut changes);
+        self.note_focus(before.2, &mut changes);
         changes.focus = before != (self.active, self.chosen, self.focused_window());
         Ok(changes)
     }
@@ -332,6 +354,11 @@ impl State {
                     _ => {}
                 }
             }
+            Action::Pin { window, to } => {
+                let window = self.find_window(window, allowed)?;
+                let pin = to.map(|to| self.find_pin(to, allowed)).transpose()?;
+                self.set_pin(window, pin, changes);
+            }
             Action::FocusWindow(window) => {
                 let window = self.find_used(window)?;
                 let window = self.find_window(Some(window), allowed)?;
@@ -342,7 +369,7 @@ impl State {
                 if self.windows[&window].is_floating {
                     self.change_floating(window, command, changes);
                 } else {
-                    let home = self.windows[&window].home;
+                    let home = self.windows[&window].at;
                     self.command(home, LayoutCommand::Window(window, command), changes);
                 }
             }

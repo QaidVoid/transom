@@ -61,6 +61,9 @@ impl State {
         strip.recent.retain(|shown| strip.order.contains(shown));
         if brings_current {
             strip.show(current);
+            if self.chosen == self.active {
+                self.chosen = Some(id);
+            }
             self.active = Some(id);
         }
         changes.new_output = Some(id);
