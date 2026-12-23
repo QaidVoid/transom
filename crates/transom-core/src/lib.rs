@@ -4,16 +4,20 @@
 //! rendering or time. [`State`] holds all of it, and [`State::apply`] is the
 //! only way to change it.
 
+mod builtin;
 mod geometry;
 mod id;
 mod input;
 mod layout;
+mod monocle;
 mod permission;
 mod scroller;
 mod state;
+mod tile;
 mod workspace;
 
-pub use geometry::{Axis, Direction, Point, Rect, Size, Split};
+pub use builtin::LayoutKind;
+pub use geometry::{Axis, Direction, Point, Rect, Share, Size, Split};
 pub use id::{OutputId, WindowId, WorkspaceId};
 pub use input::{
     Action, Changes, Definition, FixedWorkspace, Input, NewOutput, Origin, OutputIdentity,
@@ -26,4 +30,5 @@ pub use layout::{
 pub use permission::{ActionKind, Allowed, Permissions};
 pub use scroller::{Centering, ScrollerSettings};
 pub use state::{Output, State, Window};
+pub use tile::TileSettings;
 pub use workspace::{MAX_WORKSPACE_NUMBER, Workspace};

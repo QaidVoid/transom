@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
 use super::State;
+use crate::layout::Layout;
 use crate::{
-    Action, ActionKind, Allowed, Changes, Direction, FixedWorkspace, Gaps, Input, NewOutput,
-    Origin, OutputId, OutputIdentity, OutputRef, Permissions, Plan, Rect, Refusal, Settings, Size,
-    Step, ViewChange, WindowCommand, WindowId, WorkspaceId, WorkspaceRef,
+    Action, ActionKind, Allowed, Changes, Direction, FixedWorkspace, Gaps, Input, LayoutKind,
+    NewOutput, Origin, OutputId, OutputIdentity, OutputRef, Permissions, Plan, Rect, Refusal,
+    Settings, Size, Step, ViewChange, WindowCommand, WindowId, WorkspaceId, WorkspaceRef,
 };
 
 /// A state that is checked after every input.
@@ -73,6 +74,14 @@ impl Desk {
         }
         for (id, workspace) in &state.workspaces {
             let mut placed: Vec<_> = self.plan(*id).placements;
+            if placed.is_empty() {
+                let groups = workspace.layout.groups().into_iter();
+                assert_eq!(
+                    groups.flat_map(|group| group.windows).count(),
+                    workspace.windows.len()
+                );
+                continue;
+            }
             placed.sort_by_key(|placement| placement.window);
             let mut windows = workspace.windows.clone();
             windows.sort();
@@ -214,6 +223,7 @@ fn fixed(number: u32) -> FixedWorkspace {
         number,
         name: None,
         output: None,
+        layout: None,
     }
 }
 
@@ -772,9 +782,13 @@ fn every_action(output: OutputId) -> Vec<Action> {
             change: ViewChange::Hold,
         },
         Action::MoveBoundary {
-            workspace,
+            workspace: workspace.clone(),
             index: 0,
             by: 1,
+        },
+        Action::SetLayout {
+            workspace,
+            layout: LayoutKind::Monocle,
         },
     ]
 }
@@ -1058,4 +1072,87 @@ fn a_view_that_was_moved_still_shows_something_on_a_smaller_output() {
         usable: area,
     });
     assert!(desk.is_visible(window));
+}
+
+fn set_layout(layout: LayoutKind) -> Action {
+    Action::SetLayout {
+        workspace: WorkspaceRef::Current,
+        layout,
+    }
+}
+
+#[test]
+fn a_layout_returns_as_it_was_with_the_windows_of_today() {
+    let (mut desk, alone, tabs) = desk_with_tabs();
+    desk.change(WindowCommand::CycleWidth { forward: true });
+    let workspace = desk.state.current_workspace();
+    let before = desk.plan(workspace);
+
+    desk.act(set_layout(LayoutKind::Monocle));
+    assert_eq!(
+        desk.state.workspace(workspace).unwrap().layout(),
+        LayoutKind::Monocle
+    );
+    assert_eq!(
+        desk.act(set_layout(LayoutKind::Monocle)),
+        Changes::default()
+    );
+    desk.act(set_layout(LayoutKind::Scroller));
+    assert_eq!(desk.plan(workspace), before);
+
+    desk.act(set_layout(LayoutKind::Tile));
+    desk.apply(Input::WindowClosed(tabs[0]));
+    let new = desk.open();
+    desk.act(set_layout(LayoutKind::Scroller));
+    let plan = desk.plan(workspace);
+    let mut members = plan.groups[0].windows.clone();
+    members.sort();
+    assert_eq!(members, tabs[1..]);
+    for window in [alone, new] {
+        assert!(plan.placement(window).is_some());
+    }
+}
+
+#[test]
+fn settings_change_the_layout_unless_somebody_chose_one() {
+    let mut desk = Desk::with_fixed(&[1, 2, 3]);
+    desk.plug("A");
+    desk.act(set_layout(LayoutKind::Monocle));
+    let own = FixedWorkspace {
+        layout: Some(LayoutKind::Scroller),
+        ..fixed(2)
+    };
+    desk.apply(Input::Configured(Settings {
+        layout: LayoutKind::Tile,
+        fixed: vec![fixed(1), own, fixed(3)],
+        ..Settings::default()
+    }));
+    let layouts: Vec<_> = (1..=4)
+        .map(|number| {
+            let id = desk.state.numbered(number).unwrap();
+            desk.state.workspace(id).unwrap().layout()
+        })
+        .collect();
+    let (scroller, tile) = (LayoutKind::Scroller, LayoutKind::Tile);
+    assert_eq!(layouts, [LayoutKind::Monocle, scroller, tile, tile]);
+}
+
+#[test]
+fn panels_that_cover_everything_leave_no_place_for_windows() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let window = desk.open();
+    let workspace = desk.state.current_workspace();
+    let area = Rect::new(0, 0, 1920, 1080);
+    let mut cover = |usable| {
+        desk.apply(Input::OutputChanged {
+            output,
+            area,
+            usable,
+        });
+        desk.plan(workspace).placements.len()
+    };
+    assert_eq!(cover(Rect::new(0, 1080, 1920, 0)), 0);
+    assert_eq!(cover(area), 1);
+    assert_eq!(desk.state.focused_window(), Some(window));
 }

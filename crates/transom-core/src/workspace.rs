@@ -1,9 +1,9 @@
 //! Workspaces, and the order in which an output has them.
 
 use crate::{
+    builtin::{BuiltIn, LayoutKind},
     id::{OutputId, WindowId, WorkspaceId},
     input::OutputIdentity,
-    scroller::Scroller,
 };
 
 /// The largest number that a user can give to a workspace.
@@ -27,13 +27,23 @@ pub struct Workspace {
     /// The windows that have their home here. The one that was used last
     /// comes last.
     pub windows: Vec<WindowId>,
-    pub(crate) layout: Scroller,
+    pub(crate) layout: BuiltIn,
+    /// The layouts that it had before, as they were.
+    pub(crate) earlier: Vec<BuiltIn>,
+    /// Whether somebody chose the layout, so that the settings do not
+    /// change it.
+    pub(crate) has_own_layout: bool,
 }
 
 impl Workspace {
     /// The window that gets the focus when the workspace does.
     pub fn selected(&self) -> Option<WindowId> {
         self.windows.last().copied()
+    }
+
+    /// The layout of its windows.
+    pub fn layout(&self) -> LayoutKind {
+        self.layout.kind()
     }
 
     pub(crate) fn is_disposable(&self) -> bool {

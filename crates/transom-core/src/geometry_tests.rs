@@ -1,4 +1,4 @@
-use super::{Axis, Rect};
+use super::{Axis, Rect, Share, divide};
 
 #[test]
 fn extreme_values_give_a_rectangle_that_can_be_calculated_with() {
@@ -18,7 +18,8 @@ fn parts_and_gaps_cover_the_rectangle_when_there_is_room() {
         for gap in [0, 1, 7] {
             for weights in [&[1][..], &[1, 1, 1], &[5, 1, 0, 9], &[u32::MAX, 1]] {
                 let rect = Rect::new(-9, 3, length, 5);
-                let split = rect.split(Axis::Horizontal, gap, weights);
+                let shares: Vec<_> = weights.iter().copied().map(Share::from).collect();
+                let split = rect.split(Axis::Horizontal, gap, &shares);
                 let count = weights.len() as i32;
                 assert_eq!(split.fits, length >= gap * (count - 1) + count);
                 assert!(split.parts.iter().all(|part| part.width() >= 1));
@@ -33,4 +34,17 @@ fn parts_and_gaps_cover_the_rectangle_when_there_is_room() {
             }
         }
     }
+}
+
+#[test]
+fn a_part_that_needs_more_takes_it_from_the_others() {
+    let share = |weight, min| Share {
+        weight,
+        min: Some(min),
+    };
+    let equal = [share(1, 500), share(1, 0), share(1, 0)];
+    assert_eq!(divide(900, &equal), [500, 200, 200]);
+    let chain = [share(6, 0), share(3, 350), share(1, 200)];
+    assert_eq!(divide(1000, &chain), [450, 350, 200]);
+    assert_eq!(divide(400, &equal), [133, 134, 133]);
 }

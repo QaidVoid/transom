@@ -1,7 +1,7 @@
 //! What every layout has in common.
 
 use crate::{
-    geometry::{Direction, Point, Rect, Size},
+    geometry::{Axis, Direction, Point, Rect, Size},
     id::WindowId,
 };
 
@@ -11,8 +11,9 @@ use crate::{
 /// The [`Arrangement`] says which of them take part at the moment. One that
 /// does not take part keeps its place and gets no space.
 pub trait Layout: Clone + Eq {
-    /// Whether the layout remembers the window.
-    fn contains(&self, window: WindowId) -> bool;
+    /// Every window that the layout remembers, in its order, with those
+    /// together that would move together.
+    fn groups(&self) -> Vec<Group>;
 
     /// Adds windows that the layout does not remember yet. What is special
     /// about the group is kept when the layout knows such a thing. Otherwise
@@ -26,7 +27,8 @@ pub trait Layout: Clone + Eq {
     /// Carries out a command and says whether anything changed.
     fn command(&mut self, command: &LayoutCommand, input: &Arrangement<'_>) -> bool;
 
-    /// Writes where the windows go. This changes nothing, so it can be asked
+    /// Writes where the windows go. There is always some space for them. This
+    /// changes nothing, so it can be asked
     /// at any time and also for a workspace that is not shown.
     fn arrange(&self, input: &Arrangement<'_>, plan: &mut Plan);
 
@@ -55,6 +57,15 @@ impl Arrangement<'_> {
     /// Whether the window takes part.
     pub fn has(&self, window: WindowId) -> bool {
         self.windows.iter().any(|info| info.id == window)
+    }
+
+    /// The smallest length of a window along an axis.
+    pub(crate) fn min(&self, window: WindowId, axis: Axis) -> i32 {
+        let info = self.windows.iter().find(|info| info.id == window);
+        info.map_or(1, |info| match axis {
+            Axis::Horizontal => info.min.width,
+            Axis::Vertical => info.min.height,
+        })
     }
 }
 
@@ -108,6 +119,21 @@ pub struct Group {
 }
 
 impl Group {
+    /// Removes some of the windows.
+    pub(crate) fn leave_out(&mut self, windows: &[WindowId]) {
+        while let Some(row) = self.windows.iter().position(|own| windows.contains(own)) {
+            self.windows.remove(row);
+            if row < self.heights.len() {
+                self.heights.remove(row);
+            }
+        }
+        if !self.windows.contains(&self.selected)
+            && let Some(first) = self.windows.first()
+        {
+            self.selected = *first;
+        }
+    }
+
     pub(crate) fn row(&self, window: WindowId) -> usize {
         let mut windows = self.windows.iter();
         windows
@@ -293,6 +319,11 @@ pub enum WindowCommand {
     ResetHeight,
     /// Shows one window of the group at a time, or all of them.
     ToggleTabbed,
+    /// Changes places with the first master, or with the first window of the
+    /// stack if it is that master.
+    Promote,
+    /// Changes how many windows the master area has.
+    MasterCount(i32),
     /// Moves the view so that the group is in the center.
     Center,
     /// Moves the view so that all groups that are wholly in view are in the
@@ -366,6 +397,38 @@ pub struct Boundary {
     pub moves_sideways: bool,
 }
 
+impl Boundary {
+    /// The line between two rectangles that are beside each other on an axis,
+    /// in any order.
+    pub(crate) fn between(one: Rect, other: Rect, axis: Axis) -> Self {
+        let rect = match axis {
+            Axis::Horizontal => {
+                let left = one.right().min(other.right());
+                let width = one.left().max(other.left()) - left;
+                Rect::new(left, one.top(), width, one.height())
+            }
+            Axis::Vertical => {
+                let top = one.bottom().min(other.bottom());
+                let height = one.top().max(other.top()) - top;
+                Rect::new(one.left(), top, one.width(), height)
+            }
+        };
+        Self {
+            rect,
+            moves_sideways: axis == Axis::Horizontal,
+        }
+    }
+}
+
+/// Moves the line after one of the lengths, which keeps their sum.
+pub(crate) fn move_line(lengths: &mut [i32], index: usize, by: i32) {
+    let both = lengths[index] + lengths[index + 1];
+    lengths[index] = lengths[index]
+        .saturating_add(by)
+        .clamp(1, (both - 1).max(1));
+    lengths[index + 1] = (both - lengths[index]).max(1);
+}
+
 /// The window on top at a point, apart from those that are dragged.
 pub(crate) fn hovered(plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Placement> {
     let is_hit = |placement: &&Placement| {
@@ -385,6 +448,24 @@ pub(crate) fn direction_at(rect: Rect, at: Point) -> Direction {
         (true, false, _) => Direction::Right,
         (false, _, true) => Direction::Up,
         (false, _, false) => Direction::Down,
+    }
+}
+
+impl Change {
+    /// The new length of something that is `now` pixels long.
+    pub(crate) fn apply(self, now: i32, space: i32, gap: i32) -> Length {
+        let length = match self {
+            Self::To(length) => length,
+            Self::By(Length::Pixels(by)) => Length::Pixels(now.saturating_add(by)),
+            Self::By(Length::Share(by)) => match Length::share_of(now, space, gap) {
+                Length::Share(share) => Length::Share(share.saturating_add(by)),
+                Length::Pixels(pixels) => Length::Pixels(pixels),
+            },
+        };
+        match length {
+            Length::Share(share) => Length::Share(share.clamp(10_000, 10_000_000)),
+            Length::Pixels(pixels) => Length::Pixels(pixels.max(1)),
+        }
     }
 }
 

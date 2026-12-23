@@ -1,11 +1,11 @@
 //! An endless strip of columns that scrolls sideways.
 
 use crate::{
-    geometry::{Axis, Direction, Point, Rect, shares},
+    geometry::{Axis, Direction, Point, Rect, Share, divide},
     id::WindowId,
     layout::{
-        Arrangement, Boundary, Change, Group, GroupPlacement, Height, Layout, LayoutCommand,
-        Length, Placement, Plan, Step, Target, ViewChange, WindowCommand, direction_at, hovered,
+        Arrangement, Boundary, Group, GroupPlacement, Height, Layout, LayoutCommand, Length,
+        Placement, Plan, Step, Target, ViewChange, WindowCommand, direction_at, hovered, move_line,
     },
 };
 
@@ -379,6 +379,7 @@ impl Scroller {
                 let column = &mut self.columns[index];
                 column.tabbed = !column.tabbed;
             }
+            WindowCommand::Promote | WindowCommand::MasterCount(_) => {}
             WindowCommand::Center => {
                 let width = self.width(&self.columns[index], input);
                 self.look_at(index, i64::from(input.area.width() - width) / 2);
@@ -446,49 +447,59 @@ impl Scroller {
         input: &Arrangement<'_>,
     ) -> (Vec<(WindowId, Rect)>, bool) {
         let rows = column.windows.iter().zip(&column.heights);
-        let rows = rows.filter(|(window, _)| input.has(**window));
-        let (windows, heights): (Vec<_>, Vec<_>) = rows.unzip();
-        let count = windows.len() as i32;
-        let space = rect.height() - input.gap * (count - 1).max(0);
-        let fixed = heights.iter().filter_map(|height| match height {
-            Height::Fixed(length) => Some(length.resolve(rect.height(), input.gap).max(1)),
-            Height::Auto(_) => None,
-        });
-        let weights = heights.iter().filter_map(|height| match height {
-            Height::Auto(weight) => Some(*weight),
-            Height::Fixed(_) => None,
-        });
-        let (fixed, weights): (Vec<_>, Vec<_>) = (fixed.collect(), weights.collect());
-        let left = i64::from(space) - fixed.iter().map(|height| i64::from(*height)).sum::<i64>();
+        let rows: Vec<_> = rows
+            .filter(|(window, _)| input.has(**window))
+            .map(|(window, height)| {
+                let min = input.min(*window, Axis::Vertical).max(1);
+                let need = match height {
+                    Height::Fixed(length) => length.resolve(rect.height(), input.gap).max(min),
+                    Height::Auto(_) => min,
+                };
+                (*window, *height, need)
+            })
+            .collect();
+        let place = |rects: Vec<Rect>| {
+            let windows = rows.iter().map(|(window, ..)| *window);
+            windows.zip(rects).collect()
+        };
 
-        if left < weights.len() as i64 {
-            let weights: Vec<_> = heights
-                .iter()
-                .map(|height| match height {
-                    Height::Fixed(length) => length.resolve(rect.height(), input.gap).max(1),
-                    Height::Auto(_) => (rect.height() / count.max(1)).max(1),
-                })
-                .map(i32::unsigned_abs)
-                .collect();
-            let split = rect.split(Axis::Vertical, input.gap, &weights);
-            return (
-                windows.into_iter().copied().zip(split.parts).collect(),
-                split.fits,
-            );
+        let count = rows.len() as i64;
+        let space = i64::from(rect.height()) - i64::from(input.gap) * (count - 1).max(0);
+        let needed: i64 = rows.iter().map(|(.., need)| i64::from(*need)).sum();
+        if needed > space {
+            let equal = rect.height().unsigned_abs() / count.max(1) as u32;
+            let shares = rows.iter().map(|(_, height, need)| match height {
+                Height::Fixed(_) => need.unsigned_abs().into(),
+                Height::Auto(_) => equal.into(),
+            });
+            let shares: Vec<_> = shares.collect();
+            let split = rect.split(Axis::Vertical, input.gap, &shares);
+            return (place(split.parts), split.fits);
         }
-        let mut fixed = fixed.into_iter();
-        let mut shared = shares(left as i32, &weights).into_iter();
+
+        let mut left = space;
+        let mut shares = Vec::with_capacity(rows.len());
+        for (_, height, need) in &rows {
+            match height {
+                Height::Fixed(_) => left -= i64::from(*need),
+                Height::Auto(weight) => shares.push(Share {
+                    weight: *weight,
+                    min: Some(*need),
+                }),
+            }
+        }
+        let mut shared = divide(left as i32, &shares).into_iter();
         let mut top = rect.top();
-        let placed = windows.into_iter().zip(heights).map(|(window, height)| {
+        let rects = rows.iter().map(|(_, height, need)| {
             let height = match height {
-                Height::Fixed(_) => fixed.next(),
-                Height::Auto(_) => shared.next(),
+                Height::Fixed(_) => *need,
+                Height::Auto(_) => shared.next().unwrap_or(*need),
             };
-            let row = Rect::new(rect.left(), top, rect.width(), height.unwrap_or(1));
+            let row = Rect::new(rect.left(), top, rect.width(), height);
             top = row.bottom().saturating_add(input.gap);
-            (*window, row)
+            row
         });
-        (placed.collect(), true)
+        (place(rects.collect()), true)
     }
 
     /// Moves the line below a row. All rows then share the column in the
@@ -496,9 +507,7 @@ impl Scroller {
     fn move_row(&mut self, index: usize, row: usize, by: i32, input: &Arrangement<'_>) {
         let rows = self.rows(&self.columns[index], input.area, input).0;
         let mut heights: Vec<_> = rows.iter().map(|(_, rect)| rect.height()).collect();
-        let both = heights[row] + heights[row + 1];
-        heights[row] = heights[row].saturating_add(by).clamp(1, (both - 1).max(1));
-        heights[row + 1] = (both - heights[row]).max(1);
+        move_line(&mut heights, row, by);
         let usual = heights.iter().sum::<i32>() / heights.len() as i32;
         let column = &mut self.columns[index];
         for (window, height) in column.windows.iter().zip(&mut column.heights) {
@@ -545,8 +554,8 @@ impl Scroller {
 }
 
 impl Layout for Scroller {
-    fn contains(&self, window: WindowId) -> bool {
-        self.column_of(window).is_some()
+    fn groups(&self) -> Vec<Group> {
+        self.columns.clone()
     }
 
     fn insert(&mut self, group: Group, target: Target, _: &Arrangement<'_>) {
@@ -732,24 +741,6 @@ fn next_preset(
             .find(|length| resolve(length) < now - 1)
             .or(last)
             .copied()
-    }
-}
-
-impl Change {
-    /// The new length of something that is `now` pixels long.
-    fn apply(self, now: i32, space: i32, gap: i32) -> Length {
-        let length = match self {
-            Self::To(length) => length,
-            Self::By(Length::Pixels(by)) => Length::Pixels(now.saturating_add(by)),
-            Self::By(Length::Share(by)) => match Length::share_of(now, space, gap) {
-                Length::Share(share) => Length::Share(share.saturating_add(by)),
-                Length::Pixels(pixels) => Length::Pixels(pixels),
-            },
-        };
-        match length {
-            Length::Share(share) => Length::Share(share.clamp(10_000, 10_000_000)),
-            Length::Pixels(pixels) => Length::Pixels(pixels.max(1)),
-        }
     }
 }
 

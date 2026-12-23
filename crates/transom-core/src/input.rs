@@ -3,11 +3,13 @@
 use std::collections::BTreeSet;
 
 use crate::{
+    builtin::LayoutKind,
     geometry::{Direction, Rect, Size},
     id::{OutputId, WindowId, WorkspaceId},
     layout::{Gaps, Step, ViewChange, WindowCommand},
     permission::{ActionKind, Permissions},
     scroller::ScrollerSettings,
+    tile::TileSettings,
 };
 
 /// Everything that can change the model.
@@ -128,6 +130,14 @@ pub enum Action {
         /// How far it moves to the right or down.
         by: i32,
     },
+    /// Gives a workspace another layout. One that it had before returns as it
+    /// was.
+    SetLayout {
+        /// The workspace.
+        workspace: WorkspaceRef,
+        /// The layout.
+        layout: LayoutKind,
+    },
 }
 
 /// Who caused something.
@@ -214,8 +224,12 @@ pub struct Settings {
     pub dynamic: bool,
     /// The space around windows.
     pub gaps: Gaps,
+    /// The layout of a workspace for which nobody chose another one.
+    pub layout: LayoutKind,
     /// The settings of the scroller.
     pub scroller: ScrollerSettings,
+    /// The settings of the tile layout.
+    pub tile: TileSettings,
 }
 
 impl Default for Settings {
@@ -224,7 +238,9 @@ impl Default for Settings {
             fixed: Vec::new(),
             dynamic: true,
             gaps: Gaps::default(),
+            layout: LayoutKind::default(),
             scroller: ScrollerSettings::default(),
+            tile: TileSettings::default(),
         }
     }
 }
@@ -238,6 +254,8 @@ pub struct FixedWorkspace {
     pub name: Option<String>,
     /// The output it belongs to.
     pub output: Option<OutputIdentity>,
+    /// Its layout, if it is not the usual one.
+    pub layout: Option<LayoutKind>,
 }
 
 /// What the rest of the compositor has to do after an input. It is empty when

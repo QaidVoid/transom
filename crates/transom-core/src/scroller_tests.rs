@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     geometry::Size,
     layout::{
-        WindowInfo,
+        Change, WindowInfo,
         tests::{exercise, infos, plan_of},
     },
 };

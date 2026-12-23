@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    geometry::{Axis, nearest},
+    geometry::{Axis, Share, nearest},
     id::Ids,
 };
 
@@ -61,6 +61,13 @@ enum Node {
 }
 
 impl Node {
+    fn groups(&self) -> Vec<Group> {
+        match self {
+            Self::Tabs(group) => vec![group.clone()],
+            Self::Split(_, _, children) => children.iter().flat_map(Self::groups).collect(),
+        }
+    }
+
     fn windows(&self) -> Vec<WindowId> {
         match self {
             Self::Tabs(group) => group.windows.clone(),
@@ -134,7 +141,7 @@ impl Node {
                 if let [only] = present[..] {
                     return only.arrange(rect, input, plan);
                 }
-                let split = rect.split(*axis, input.gap, weights);
+                let split = rect.split(*axis, input.gap, &weights.map(Share::from));
                 plan.overflow |= !split.fits;
                 let (first, second) = (split.parts[0], split.parts[1]);
                 let sideways = *axis == Axis::Horizontal;
@@ -165,7 +172,9 @@ impl Node {
             let place = usize::from(present[1]);
             return children[place].resize(rect, input, index, by);
         }
-        let parts = rect.split(*axis, input.gap, weights).parts;
+        let parts = rect
+            .split(*axis, input.gap, &weights.map(Share::from))
+            .parts;
         if *index == 0 {
             let length = |rect: Rect| match axis {
                 Axis::Horizontal => rect.width(),
@@ -187,9 +196,8 @@ impl Node {
 }
 
 impl Layout for Tree {
-    fn contains(&self, window: WindowId) -> bool {
-        let root = self.root.as_ref();
-        root.is_some_and(|root| root.windows().contains(&window))
+    fn groups(&self) -> Vec<Group> {
+        self.root.iter().flat_map(Node::groups).collect()
     }
 
     fn insert(&mut self, group: Group, target: Target, input: &Arrangement<'_>) {
@@ -284,99 +292,6 @@ impl Layout for Tree {
     }
 }
 
-/// One large window and a stack beside it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Master {
-    order: Vec<WindowId>,
-    share: [u32; 2],
-}
-
-fn insert_in_order(order: &mut Vec<WindowId>, group: Group, target: Target) {
-    let (window, after) = match target {
-        Target::Default(window) => (window, 1),
-        Target::Beside(window, Direction::Left | Direction::Up) => (Some(window), 0),
-        Target::Beside(window, _) | Target::With(window) => (Some(window), 1),
-    };
-    let near = window.and_then(|near| order.iter().position(|window| *window == near));
-    let index = near.map_or(order.len(), |place| place + after);
-    order.splice(index..index, group.windows);
-}
-
-fn take_from_order(order: &mut Vec<WindowId>, window: WindowId) -> Option<Group> {
-    let index = order.iter().position(|other| *other == window)?;
-    Some(order.remove(index).into())
-}
-
-impl Layout for Master {
-    fn contains(&self, window: WindowId) -> bool {
-        self.order.contains(&window)
-    }
-
-    fn insert(&mut self, group: Group, target: Target, _: &Arrangement<'_>) {
-        insert_in_order(&mut self.order, group, target);
-    }
-
-    fn take(&mut self, window: WindowId, _: bool) -> Option<Group> {
-        take_from_order(&mut self.order, window)
-    }
-
-    fn command(&mut self, command: &LayoutCommand, input: &Arrangement<'_>) -> bool {
-        let LayoutCommand::MoveBoundary { index: 0, by } = *command else {
-            return false;
-        };
-        let parts = input.area.split(Axis::Horizontal, input.gap, &self.share);
-        let [first, second] = parts.parts[..] else {
-            return false;
-        };
-        let both = first.width() + second.width();
-        let first = (first.width() + by).clamp(1, both - 1);
-        let before = std::mem::replace(
-            &mut self.share,
-            [first as u32 - 1, (both - first) as u32 - 1],
-        );
-        self.share != before
-    }
-
-    fn arrange(&self, input: &Arrangement<'_>, plan: &mut Plan) {
-        plan.clear();
-        let present = self.order.iter().filter(|window| input.has(**window));
-        let present: Vec<_> = present.copied().collect();
-        let Some((master, stack)) = present.split_first() else {
-            return;
-        };
-        if stack.is_empty() {
-            plan.placements.push(place(*master, input.area, input.area));
-            return;
-        }
-        let sides = input.area.split(Axis::Horizontal, input.gap, &self.share);
-        let (left, right) = (sides.parts[0], sides.parts[1]);
-        plan.boundaries.push(Boundary {
-            rect: Rect::new(
-                left.right(),
-                left.top(),
-                right.left() - left.right(),
-                left.height(),
-            ),
-            moves_sideways: true,
-        });
-        plan.placements.push(place(*master, left, input.area));
-        let split = right.split(Axis::Vertical, input.gap, &vec![1; stack.len()]);
-        plan.overflow = !sides.fits || !split.fits;
-        for (window, rect) in stack.iter().zip(split.parts) {
-            plan.placements.push(place(*window, rect, input.area));
-        }
-    }
-
-    fn neighbor(&self, plan: &Plan, from: WindowId, step: Step) -> Option<WindowId> {
-        next_to(plan, from, step)
-    }
-
-    fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target> {
-        let hit = hovered(plan, dragged, at)?;
-        Some(Target::Beside(hit.window, direction_at(hit.rect, at)))
-    }
-}
-
 /// The windows, the area, the gap and the focus that a result was made for.
 type Question = (Vec<WindowId>, Rect, i32, Option<WindowId>);
 
@@ -400,16 +315,24 @@ impl Remote {
 }
 
 impl Layout for Remote {
-    fn contains(&self, window: WindowId) -> bool {
-        self.order.contains(&window)
+    fn groups(&self) -> Vec<Group> {
+        self.order.iter().copied().map(Group::from).collect()
     }
 
     fn insert(&mut self, group: Group, target: Target, _: &Arrangement<'_>) {
-        insert_in_order(&mut self.order, group, target);
+        let (near, after) = match target {
+            Target::Default(near) => (near, 1),
+            Target::Beside(near, Direction::Left | Direction::Up) => (Some(near), 0),
+            Target::Beside(near, _) | Target::With(near) => (Some(near), 1),
+        };
+        let place = near.and_then(|near| self.order.iter().position(|other| *other == near));
+        let place = place.map_or(self.order.len(), |place| place + after);
+        self.order.splice(place..place, group.windows);
     }
 
     fn take(&mut self, window: WindowId, _: bool) -> Option<Group> {
-        take_from_order(&mut self.order, window)
+        let place = self.order.iter().position(|other| *other == window)?;
+        Some(self.order.remove(place).into())
     }
 
     fn command(&mut self, _: &LayoutCommand, _: &Arrangement<'_>) -> bool {
@@ -442,6 +365,11 @@ impl Layout for Remote {
     }
 }
 
+fn contains(layout: &impl Layout, window: WindowId) -> bool {
+    let mut groups = layout.groups().into_iter();
+    groups.any(|group| group.windows.contains(&window))
+}
+
 /// Fills a layout with four windows and tries everything that every layout
 /// has to stand. Returns it with its windows.
 pub(crate) fn exercise<L: Layout + std::fmt::Debug>(mut layout: L) -> (L, Vec<WindowId>) {
@@ -452,7 +380,7 @@ pub(crate) fn exercise<L: Layout + std::fmt::Debug>(mut layout: L) -> (L, Vec<Wi
         let near = count.checked_sub(1).map(|before| windows[before]);
         let input = arrangement(&all[..count], *window);
         layout.insert((*window).into(), Target::Default(near), &input);
-        assert!(layout.contains(*window));
+        assert!(contains(&layout, *window));
     }
     let input = arrangement(&all, windows[3]);
     let whole = plan_of(&layout, &input);
@@ -466,19 +394,9 @@ pub(crate) fn exercise<L: Layout + std::fmt::Debug>(mut layout: L) -> (L, Vec<Wi
     assert_eq!(without.placements.len(), 3);
     assert_eq!(plan_of(&layout, &input), whole);
 
-    let empty = Rect::new(0, 0, 0, 0);
-    let nowhere = plan_of(
-        &layout,
-        &Arrangement {
-            area: empty,
-            ..input
-        },
-    );
-    assert!(nowhere.placements.iter().all(|other| !other.is_visible));
-
     let before = layout.clone();
     let taken = layout.take(windows[3], true).unwrap();
-    assert!(!layout.contains(windows[3]));
+    assert!(!contains(&layout, windows[3]));
     layout.insert(taken, Target::Default(Some(windows[2])), &input);
     assert_eq!(layout.take(ids.window(), false), None);
     let mut placed = plan_of(&layout, &input).placements;
@@ -519,28 +437,6 @@ fn a_tree_with_tabs_fits_the_interface() {
     tree.command(&LayoutCommand::MoveBoundary { index: 0, by: 60 }, &input);
     let moved = plan_of(&tree, &input).boundaries[0].rect;
     assert!((moved.left() + moved.top() - line.left() - line.top() - 60).abs() <= 1);
-}
-
-#[test]
-fn a_master_with_a_visitor_fits_the_interface() {
-    let (mut master, windows) = exercise(Master {
-        order: Vec::new(),
-        share: [1, 1],
-    });
-    let all = infos(&windows);
-    let input = arrangement(&all, windows[0]);
-    let with_visitor = plan_of(&master, &input);
-    let without = plan_of(&master, &arrangement(&all[1..], windows[1]));
-    assert_eq!(without.placement(windows[1]).unwrap().rect.left(), 0);
-    assert_eq!(plan_of(&master, &input), with_visitor);
-
-    master.command(&LayoutCommand::MoveBoundary { index: 0, by: 100 }, &input);
-    let width = plan_of(&master, &input)
-        .placement(windows[0])
-        .unwrap()
-        .rect
-        .width();
-    assert_eq!(width, 595);
 }
 
 #[test]

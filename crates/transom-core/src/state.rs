@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    builtin::{BuiltIn, LayoutKind},
     geometry::{Rect, Size, nearest},
     id::{Ids, OutputId, WindowId, WorkspaceId},
     input::{
@@ -14,7 +15,6 @@ use crate::{
     },
     layout::{Arrangement, Group, Layout, LayoutCommand, Plan, Step, Target as Place, WindowInfo},
     permission::{Allowed, Permissions},
-    scroller::Scroller,
     workspace::{MAX_WORKSPACE_NUMBER, Strip, Workspace},
 };
 
@@ -296,6 +296,12 @@ impl State {
                 let id = self.find_existing(&workspace, allowed)?;
                 self.command(id, LayoutCommand::MoveBoundary { index, by }, changes);
             }
+            Action::SetLayout { workspace, layout } => {
+                let id = self.find_existing(&workspace, allowed)?;
+                changes.windows |= !self.workspaces[&id].has_own_layout;
+                self.workspace_mut(id).has_own_layout = true;
+                self.set_layout(id, layout, changes);
+            }
         }
         Ok(())
     }
@@ -410,19 +416,37 @@ impl State {
             return Ok(());
         }
         let old = std::mem::replace(&mut self.settings, settings);
-        if (old.gaps, &old.scroller) != (self.settings.gaps, &self.settings.scroller) {
-            for workspace in self.workspaces.values_mut() {
-                workspace.layout.configure(&self.settings.scroller);
-            }
-            changes.arrange.extend(self.outputs.keys());
-            changes.windows = true;
-        }
         changes.workspaces |=
             (&old.fixed, old.dynamic) != (&self.settings.fixed, self.settings.dynamic);
-        if old.fixed == self.settings.fixed {
-            return Ok(());
+        if old.fixed != self.settings.fixed {
+            self.configure_fixed(changes);
         }
+        for workspace in self.workspaces.values_mut() {
+            let earlier = workspace.earlier.iter_mut();
+            for layout in earlier.chain([&mut workspace.layout]) {
+                layout.configure(&self.settings);
+            }
+        }
+        let usual: Vec<_> = self
+            .workspaces
+            .iter()
+            .filter(|(_, workspace)| !workspace.has_own_layout)
+            .map(|(id, workspace)| {
+                let mut fixed = self.settings.fixed.iter();
+                let fixed = fixed.find(|fixed| workspace.fixed && fixed.number == workspace.number);
+                let layout = fixed.and_then(|fixed| fixed.layout);
+                (*id, layout.unwrap_or(self.settings.layout))
+            })
+            .collect();
+        for (id, layout) in usual {
+            self.set_layout(id, layout, changes);
+        }
+        changes.arrange.extend(self.outputs.keys());
+        changes.windows = true;
+        Ok(())
+    }
 
+    fn configure_fixed(&mut self, changes: &mut Changes) {
         let fixed = &self.settings.fixed;
         for workspace in self.workspaces.values_mut() {
             let is_replaced = |new: &FixedWorkspace| {
@@ -467,7 +491,25 @@ impl State {
         {
             strip.sort_like(&order);
         }
-        Ok(())
+    }
+
+    fn set_layout(&mut self, id: WorkspaceId, kind: LayoutKind, changes: &mut Changes) {
+        if self.workspaces[&id].layout.kind() == kind {
+            return;
+        }
+        let scene = self.scene(id);
+        let new = BuiltIn::new(kind, &self.settings);
+        let workspace = self.workspace_mut(id);
+        let mut earlier = workspace.earlier.iter();
+        let mut new = match earlier.position(|layout| layout.kind() == kind) {
+            Some(place) => workspace.earlier.remove(place),
+            None => new,
+        };
+        new.take_over(&workspace.layout, &scene.arrangement());
+        let old = std::mem::replace(&mut workspace.layout, new);
+        workspace.earlier.push(old);
+        changes.windows = true;
+        self.touch(id, changes);
     }
 
     fn open_window(
@@ -773,7 +815,9 @@ impl State {
                 output: host,
                 preferred,
                 windows: Vec::new(),
-                layout: Scroller::new(self.settings.scroller.clone()),
+                layout: BuiltIn::new(self.settings.layout, &self.settings),
+                earlier: Vec::new(),
+                has_own_layout: false,
             },
         );
         id

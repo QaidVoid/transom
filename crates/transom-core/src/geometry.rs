@@ -29,6 +29,16 @@ pub enum Axis {
     Vertical,
 }
 
+impl Axis {
+    /// The one across it.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
+}
+
 /// A direction on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -97,6 +107,22 @@ impl Rect {
         self.bottom - self.top
     }
 
+    /// The width or the height.
+    pub fn length(self, axis: Axis) -> i32 {
+        match axis {
+            Axis::Horizontal => self.width(),
+            Axis::Vertical => self.height(),
+        }
+    }
+
+    /// The point in the middle.
+    pub fn center(self) -> Point {
+        Point {
+            x: self.left + self.width() / 2,
+            y: self.top + self.height() / 2,
+        }
+    }
+
     /// Whether it has no pixel.
     pub fn is_empty(self) -> bool {
         self.width() == 0 || self.height() == 0
@@ -121,17 +147,17 @@ impl Rect {
         Self::new(self.left + by, self.top + by, width, height)
     }
 
-    /// Divides it by weight, with a gap between two parts. The parts and the
+    /// Divides it by weight and smallest length, with a gap between two parts. The parts and the
     /// gaps cover it exactly.
     ///
     /// When it is too short for that, the gaps are left out and every part
     /// still gets one pixel. The last ones may then lie outside.
-    pub fn split(self, axis: Axis, gap: i32, weights: &[u32]) -> Split {
+    pub fn split(self, axis: Axis, gap: i32, shares: &[Share]) -> Split {
         let (start, length) = match axis {
             Axis::Horizontal => (self.left, self.width()),
             Axis::Vertical => (self.top, self.height()),
         };
-        let count = weights.len() as i64;
+        let count = shares.len() as i64;
         let gaps = i64::from(gap.max(0)) * (count - 1).max(0);
         let fits = i64::from(length) >= gaps + count;
         let (gap, space) = if fits {
@@ -140,8 +166,8 @@ impl Rect {
             (0, length)
         };
         let mut from = start;
-        let mut parts = Vec::with_capacity(weights.len());
-        for length in shares(space, weights) {
+        let mut parts = Vec::with_capacity(shares.len());
+        for length in divide(space, shares) {
             let part = match axis {
                 Axis::Horizontal => Self::new(from, self.top, length, self.height()),
                 Axis::Vertical => Self::new(self.left, from, self.width(), length),
@@ -171,7 +197,11 @@ pub(crate) fn nearest<T>(
             Direction::Left | Direction::Right => (from.top - to.bottom).max(to.top - from.bottom),
             Direction::Up | Direction::Down => (from.left - to.right).max(to.left - from.right),
         };
-        (distance >= 0).then_some((aside >= 0, distance, aside))
+        let offset = match direction {
+            Direction::Left | Direction::Right => to.top - from.top,
+            Direction::Up | Direction::Down => to.left - from.left,
+        };
+        (distance >= 0).then_some((aside >= 0, distance, aside.max(0), offset.abs()))
     };
     others
         .filter_map(|(item, rect)| Some((rank(rect)?, item)))
@@ -179,20 +209,67 @@ pub(crate) fn nearest<T>(
         .map(|(_, item)| item)
 }
 
-/// Divides a length by weight. Every part gets at least one, also when there
-/// is not enough for that, and otherwise they add up to the whole.
-pub(crate) fn shares(length: i32, weights: &[u32]) -> Vec<i32> {
-    let spare = (i64::from(length) - weights.len() as i64).max(0);
-    let weights = weights.iter().map(|weight| i64::from(*weight).max(1));
-    let total: i64 = weights.clone().sum();
-    let mut before = 0;
-    let mut given = 0;
-    let parts = weights.map(|weight| {
-        before += weight;
-        let until = (i128::from(spare) * i128::from(before) / i128::from(total)) as i64;
+/// What a part gets of a length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Share {
+    /// Its weight among the others.
+    pub weight: u32,
+    /// The length that it needs. It is ignored when there is not enough for
+    /// all of them.
+    pub min: Option<i32>,
+}
+
+impl From<u32> for Share {
+    fn from(weight: u32) -> Self {
+        Self { weight, min: None }
+    }
+}
+
+/// Divides a length. Every part gets at least one, also when there is not
+/// enough for that, and otherwise they add up to the whole. A part that would
+/// be too short gets what it needs first, and the others share the rest again.
+pub(crate) fn divide(length: i32, shares: &[Share]) -> Vec<i32> {
+    let min = |share: &Share| i64::from(share.min.unwrap_or(1).max(1));
+    let length = i64::from(length);
+    let respects_min = shares.iter().map(min).sum::<i64>() <= length;
+    let mut is_short = vec![false; shares.len()];
+    loop {
+        let short = shares.iter().zip(&is_short).filter(|(_, short)| **short);
+        let left = length - short.map(|(share, _)| min(share)).sum::<i64>();
+        let mut parts = by_weight(left, shares, |index| !is_short[index]);
+        let mut is_done = true;
+        for ((part, share), is_short) in parts.iter_mut().zip(shares).zip(&mut is_short) {
+            if *is_short {
+                *part = min(share);
+            } else if respects_min && *part < min(share) {
+                (*is_short, is_done) = (true, false);
+            }
+        }
+        if is_done {
+            return parts.into_iter().map(|part| part as i32).collect();
+        }
+    }
+}
+
+/// Divides a length among some of the parts, and gives the others nothing.
+fn by_weight(length: i64, shares: &[Share], takes_part: impl Fn(usize) -> bool) -> Vec<i64> {
+    let weight = |index: usize| match takes_part(index) {
+        true => i128::from(shares[index].weight.max(1)),
+        false => 0,
+    };
+    let count = (0..shares.len()).filter(|index| takes_part(*index)).count();
+    let spare = i128::from((length - count as i64).max(0));
+    let total: i128 = (0..shares.len()).map(weight).sum();
+    let (mut before, mut given) = (0, 0);
+    let parts = (0..shares.len()).map(|index| {
+        if !takes_part(index) {
+            return 0;
+        }
+        before += weight(index);
+        let until = (spare * before * 2 + total) / (total * 2);
         let part = until - given + 1;
         given = until;
-        part as i32
+        part as i64
     });
     parts.collect()
 }

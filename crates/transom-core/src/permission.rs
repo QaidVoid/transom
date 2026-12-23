@@ -59,11 +59,13 @@ pub enum ActionKind {
     MoveView,
     /// [`Action::MoveBoundary`]
     MoveBoundary,
+    /// [`Action::SetLayout`]
+    SetLayout,
 }
 
 impl ActionKind {
     /// Every kind of action.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::ShowWorkspace,
         Self::SendToWorkspace,
         Self::ReorderWorkspace,
@@ -75,6 +77,7 @@ impl ActionKind {
         Self::ChangeWindow,
         Self::MoveView,
         Self::MoveBoundary,
+        Self::SetLayout,
     ];
 }
 
@@ -93,6 +96,7 @@ impl Action {
             Self::ChangeWindow { .. } => ActionKind::ChangeWindow,
             Self::MoveView { .. } => ActionKind::MoveView,
             Self::MoveBoundary { .. } => ActionKind::MoveBoundary,
+            Self::SetLayout { .. } => ActionKind::SetLayout,
         }
     }
 }
