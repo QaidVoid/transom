@@ -1,0 +1,184 @@
+//! What enters the model, and what comes out of it.
+
+use std::collections::BTreeSet;
+
+use crate::{
+    geometry::Rect,
+    id::{OutputId, WindowId, WorkspaceId},
+};
+
+/// Everything that can change the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// An output appeared.
+    OutputAdded(NewOutput),
+    /// The settings of the workspaces were loaded.
+    Configured(Settings),
+    /// A window opened.
+    WindowOpened {
+        /// Where it should be. When there is no such workspace and none can
+        /// be created, it opens on the present one.
+        workspace: WorkspaceRef,
+        /// Whether it becomes the selected window of its workspace.
+        select: bool,
+    },
+    /// A window closed.
+    WindowClosed(WindowId),
+    /// The user asked for something.
+    Action(Action),
+}
+
+/// Everything that a user can ask for by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Shows a workspace on its output and makes that output the active one.
+    ShowWorkspace(WorkspaceRef),
+    /// Sends a window to a workspace, where it becomes the selected one.
+    SendToWorkspace {
+        /// The window, or the focused one.
+        window: Option<WindowId>,
+        /// Where it goes.
+        workspace: WorkspaceRef,
+        /// Whether the workspace is shown afterward.
+        follow: bool,
+    },
+    /// Moves a workspace by one step in the order of its output. Its number
+    /// stays the same.
+    ReorderWorkspace {
+        /// The workspace.
+        workspace: WorkspaceRef,
+        /// Whether it moves toward the end.
+        forward: bool,
+    },
+    /// Moves a workspace to another output and shows it there. It belongs to
+    /// that output from then on.
+    SendWorkspaceToOutput {
+        /// The workspace.
+        workspace: WorkspaceRef,
+        /// The output.
+        output: OutputId,
+    },
+    /// Gives a workspace a name or takes it away.
+    RenameWorkspace {
+        /// The workspace.
+        workspace: WorkspaceRef,
+        /// The new name.
+        name: Option<String>,
+    },
+    /// Keeps a dynamic workspace also when it is empty, or stops keeping it.
+    ToggleKeepWorkspace(WorkspaceRef),
+}
+
+/// A way to say which workspace is meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceRef {
+    /// The one that the active output shows.
+    Current,
+    /// The one after the current one, or the current one at the end.
+    Next,
+    /// The one before the current one, or the current one at the start.
+    Previous,
+    /// The one that the active output showed before the current one.
+    Last,
+    /// The one with this id.
+    Id(WorkspaceId),
+    /// The one with this number. With dynamic workspaces, showing it or
+    /// sending a window there creates it.
+    Number(u32),
+    /// The one with this name.
+    Name(String),
+}
+
+/// What makes an output the same one when it returns, such as its connector
+/// or its serial number.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OutputIdentity(pub String);
+
+/// An output that appears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewOutput {
+    /// What it is recognized by.
+    pub identity: OutputIdentity,
+    /// Its place among the other outputs.
+    pub area: Rect,
+    /// Whether nobody can see it, because it has no monitor. Workspaces never
+    /// go to such an output by themselves.
+    pub is_virtual: bool,
+}
+
+/// The settings of the workspaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// The workspaces that always exist, in their order.
+    pub fixed: Vec<FixedWorkspace>,
+    /// Whether further workspaces come and go as they are used.
+    pub dynamic: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            fixed: Vec::new(),
+            dynamic: true,
+        }
+    }
+}
+
+/// A workspace that always exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedWorkspace {
+    /// Its number, from 1 to [`MAX_WORKSPACE_NUMBER`](crate::MAX_WORKSPACE_NUMBER).
+    pub number: u32,
+    /// Its name.
+    pub name: Option<String>,
+    /// The output it belongs to.
+    pub output: Option<OutputIdentity>,
+}
+
+/// What the rest of the compositor has to do after an input. It is empty when
+/// the input had no effect.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The id of the output that was added.
+    pub new_output: Option<OutputId>,
+    /// The id of the window that opened.
+    pub new_window: Option<WindowId>,
+    /// The outputs whose windows changed.
+    pub arrange: BTreeSet<OutputId>,
+    /// Whether another window has the focus, or another output is active.
+    pub focus: bool,
+    /// Whether a window opened, closed or got another home.
+    pub windows: bool,
+    /// Whether the list of workspaces, a number, a name or a shown workspace
+    /// changed.
+    pub workspaces: bool,
+}
+
+/// Why an input was refused. The model is the same as before.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// The output is not there.
+    #[error("there is no such output")]
+    NoSuchOutput,
+    /// An output with this identity is there already.
+    #[error("an output with this identity exists already")]
+    OutputExists,
+    /// The workspace does not exist and cannot be created.
+    #[error("there is no such workspace")]
+    NoSuchWorkspace,
+    /// The window does not exist.
+    #[error("there is no such window")]
+    NoSuchWindow,
+    /// No window has the focus.
+    #[error("no window has the focus")]
+    NothingFocused,
+    /// The number is not between 1 and the largest one.
+    #[error("{0} cannot be the number of a workspace")]
+    InvalidNumber(u32),
+    /// Two workspaces would have the same number.
+    #[error("two workspaces have the number {0}")]
+    NumberTwice(u32),
+    /// Two workspaces would have the same name.
+    #[error("two workspaces have the name {0:?}")]
+    NameTwice(String),
+}

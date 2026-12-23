@@ -1395,6 +1395,9 @@ version = "0.1.0"
 [[package]]
 name = "transom-core"
 version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "transom-ipc"

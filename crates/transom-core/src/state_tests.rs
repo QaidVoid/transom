@@ -1,0 +1,496 @@
+use std::collections::BTreeSet;
+
+use super::State;
+use crate::{
+    Action, Changes, FixedWorkspace, Input, NewOutput, OutputId, OutputIdentity, Rect, Refusal,
+    Settings, WindowId, WorkspaceId, WorkspaceRef,
+};
+
+/// A state that is checked after every input.
+#[derive(Default)]
+struct Desk {
+    state: State,
+}
+
+impl Desk {
+    fn with_fixed(numbers: &[u32]) -> Self {
+        let mut desk = Self::default();
+        desk.fix(numbers);
+        desk
+    }
+
+    fn apply(&mut self, input: Input) -> Changes {
+        self.try_apply(input).expect("the input is applied")
+    }
+
+    fn try_apply(&mut self, input: Input) -> Result<Changes, Refusal> {
+        let before = self.state.clone();
+        let result = self.state.apply(input);
+        self.check();
+        match &result {
+            Ok(changes) if *changes == Changes::default() => assert_eq!(self.state, before),
+            Ok(_) => {}
+            Err(_) => assert_eq!(self.state, before),
+        }
+        result
+    }
+
+    fn check(&self) {
+        let state = &self.state;
+        let mut listed = Vec::new();
+        for id in state.waiting_workspaces() {
+            assert_eq!(state.workspace(*id).unwrap().output, None);
+            listed.push(*id);
+        }
+        for (output, info) in state.outputs() {
+            assert!(info.workspaces().contains(&info.shown().unwrap()));
+            if state.settings.dynamic && !info.is_virtual {
+                let last = state.workspace(*info.workspaces().last().unwrap());
+                assert!(last.unwrap().is_disposable());
+            }
+            for id in info.workspaces() {
+                assert_eq!(state.workspace(*id).unwrap().output, Some(output));
+                listed.push(*id);
+            }
+        }
+        let unique: BTreeSet<_> = listed.iter().copied().collect();
+        assert_eq!(unique.len(), listed.len());
+        assert!(unique.iter().eq(state.workspaces.keys()));
+
+        let workspaces = || state.workspaces.values();
+        let numbers: BTreeSet<_> = workspaces().map(|workspace| workspace.number).collect();
+        assert_eq!(numbers.len(), listed.len());
+        let names: Vec<_> = workspaces()
+            .filter_map(|other| other.name.as_ref())
+            .collect();
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
+
+        let homes: usize = workspaces().map(|workspace| workspace.windows.len()).sum();
+        assert_eq!(homes, state.windows().count());
+        for (id, window) in state.windows() {
+            assert!(state.workspace(window.home).unwrap().windows.contains(&id));
+        }
+    }
+
+    fn act(&mut self, action: Action) -> Changes {
+        self.apply(Input::Action(action))
+    }
+
+    fn plug(&mut self, name: &str) -> OutputId {
+        self.plug_as(name, false)
+    }
+
+    fn plug_as(&mut self, name: &str, is_virtual: bool) -> OutputId {
+        let changes = self.apply(Input::OutputAdded(NewOutput {
+            identity: OutputIdentity(name.into()),
+            area: Rect::new(0, 0, 1920, 1080),
+            is_virtual,
+        }));
+        changes.new_output.unwrap()
+    }
+
+    fn fix(&mut self, numbers: &[u32]) -> Changes {
+        self.apply(Input::Configured(settings(numbers)))
+    }
+
+    fn open(&mut self) -> WindowId {
+        self.open_on(WorkspaceRef::Current)
+    }
+
+    fn open_on(&mut self, workspace: WorkspaceRef) -> WindowId {
+        let changes = self.apply(Input::WindowOpened {
+            workspace,
+            select: true,
+        });
+        changes.new_window.unwrap()
+    }
+
+    fn show(&mut self, number: u32) -> Changes {
+        self.act(Action::ShowWorkspace(WorkspaceRef::Number(number)))
+    }
+
+    fn send(&mut self, number: u32, follow: bool) -> Changes {
+        self.act(Action::SendToWorkspace {
+            window: None,
+            workspace: WorkspaceRef::Number(number),
+            follow,
+        })
+    }
+
+    fn numbers(&self, output: OutputId) -> Vec<u32> {
+        let order = self.state.output(output).unwrap().workspaces();
+        order.iter().map(|id| self.number(*id)).collect()
+    }
+
+    fn number(&self, id: WorkspaceId) -> u32 {
+        self.state.workspace(id).unwrap().number
+    }
+
+    fn current(&self) -> u32 {
+        self.number(self.state.current_workspace())
+    }
+
+    fn home(&self, window: WindowId) -> u32 {
+        self.number(self.state.window(window).unwrap().home)
+    }
+}
+
+fn settings(numbers: &[u32]) -> Settings {
+    Settings {
+        fixed: numbers.iter().map(|number| fixed(*number)).collect(),
+        dynamic: true,
+    }
+}
+
+fn fixed(number: u32) -> FixedWorkspace {
+    FixedWorkspace {
+        number,
+        name: None,
+        output: None,
+    }
+}
+
+fn number(number: u32) -> WorkspaceRef {
+    WorkspaceRef::Number(number)
+}
+
+#[test]
+fn what_happened_without_an_output_is_there_when_the_first_one_appears() {
+    let mut desk = Desk::with_fixed(&[1, 2, 3]);
+    let first = desk.open();
+    let second = desk.open_on(number(3));
+    let closed = desk.open_on(number(2));
+    desk.apply(Input::WindowClosed(closed));
+    desk.show(2);
+    desk.act(Action::SendToWorkspace {
+        window: Some(first),
+        workspace: number(2),
+        follow: false,
+    });
+
+    let output = desk.plug("A");
+
+    assert_eq!(desk.numbers(output), [1, 2, 3, 4]);
+    assert_eq!(desk.current(), 2);
+    assert_eq!((desk.home(first), desk.home(second)), (2, 3));
+    assert_eq!(desk.state.focused_window(), Some(first));
+    assert!(desk.state.waiting_workspaces().is_empty());
+}
+
+#[test]
+fn a_session_starts_on_the_first_fixed_workspace() {
+    let desk = Desk::with_fixed(&[1, 2]);
+    assert_eq!(desk.current(), 1);
+}
+
+#[test]
+fn every_output_has_one_empty_workspace_after_all_others() {
+    let mut desk = Desk::with_fixed(&[1, 3]);
+    let a = desk.plug("A");
+    let b = desk.plug("B");
+    assert_eq!(desk.numbers(a), [1, 3, 5]);
+    assert_eq!(desk.numbers(b), [4]);
+
+    desk.act(Action::ShowWorkspace(WorkspaceRef::Id(
+        desk.state.output(b).unwrap().shown().unwrap(),
+    )));
+    desk.open();
+    assert_eq!(desk.numbers(a), [1, 3, 5]);
+    assert_eq!(desk.numbers(b), [4, 6]);
+}
+
+#[test]
+fn a_number_that_nobody_has_is_there_while_it_is_used() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let output = desk.plug("A");
+
+    desk.show(9);
+    assert_eq!(desk.numbers(output), [1, 2, 9]);
+    desk.show(1);
+    assert_eq!(desk.numbers(output), [1, 2, 3]);
+
+    desk.show(9);
+    let window = desk.open();
+    desk.show(1);
+    assert_eq!(desk.numbers(output), [1, 2, 9, 10]);
+    desk.apply(Input::WindowClosed(window));
+    assert_eq!(desk.numbers(output), [1, 2, 3]);
+}
+
+#[test]
+fn a_window_can_be_sent_to_a_number_that_nobody_has() {
+    let mut desk = Desk::with_fixed(&[1]);
+    let output = desk.plug("A");
+    let stays = desk.open();
+    let goes = desk.open();
+
+    desk.send(9, false);
+    assert_eq!((desk.current(), desk.home(goes)), (1, 9));
+    assert_eq!(desk.state.focused_window(), Some(stays));
+
+    desk.send(7, true);
+    assert_eq!((desk.current(), desk.home(stays)), (7, 7));
+    assert_eq!(desk.numbers(output), [1, 7, 9, 10]);
+}
+
+#[test]
+fn without_dynamic_workspaces_only_the_fixed_ones_can_be_reached() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    desk.apply(Input::Configured(Settings {
+        dynamic: false,
+        ..settings(&[1, 2])
+    }));
+    assert_eq!(desk.numbers(output), [1, 2]);
+
+    let show = Input::Action(Action::ShowWorkspace(number(9)));
+    assert_eq!(desk.try_apply(show), Err(Refusal::NoSuchWorkspace));
+
+    let window = desk.open_on(number(9));
+    assert_eq!(desk.home(window), 1);
+
+    let second = desk.plug("B");
+    assert_eq!(desk.numbers(second), [3]);
+}
+
+#[test]
+fn a_fixed_workspace_takes_its_number_and_moves_no_window() {
+    let mut desk = Desk::with_fixed(&[1]);
+    let output = desk.plug("A");
+    desk.show(3);
+    let window = desk.open();
+    let home = desk.state.window(window).unwrap().home;
+
+    desk.fix(&[1, 2, 3]);
+
+    assert_eq!(desk.state.window(window).unwrap().home, home);
+    assert_eq!(desk.state.current_workspace(), home);
+    assert_eq!(desk.numbers(output), [1, 2, 3, 4, 5]);
+    assert_eq!(desk.home(window), 4);
+}
+
+#[test]
+fn a_workspace_that_leaves_the_settings_stays_as_long_as_it_is_used() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let mut named = settings(&[1, 2]);
+    named.fixed[1].name = Some("web".into());
+    desk.apply(Input::Configured(named));
+    let window = desk.open_on(WorkspaceRef::Name("web".into()));
+
+    desk.fix(&[1]);
+    assert_eq!(desk.home(window), 2);
+    let home = desk.state.window(window).unwrap().home;
+    assert_eq!(
+        desk.state.workspace(home).unwrap().name.as_deref(),
+        Some("web")
+    );
+
+    desk.apply(Input::WindowClosed(window));
+    assert_eq!(desk.numbers(output), [1, 2]);
+    let gone = Input::Action(Action::ShowWorkspace(WorkspaceRef::Name("web".into())));
+    assert_eq!(desk.try_apply(gone), Err(Refusal::NoSuchWorkspace));
+}
+
+#[test]
+fn a_fixed_workspace_goes_to_its_output_when_that_appears() {
+    let mut desk = Desk::default();
+    let mut settings = settings(&[1, 2, 3]);
+    settings.fixed[1].output = Some(OutputIdentity("B".into()));
+    desk.apply(Input::Configured(settings));
+    let a = desk.plug("A");
+    desk.show(2);
+
+    let b = desk.plug("B");
+
+    assert_eq!(desk.numbers(a), [1, 3, 4]);
+    assert_eq!(desk.numbers(b), [2, 5]);
+    assert_eq!(desk.state.active_output(), Some(a));
+    assert_eq!(desk.current(), 3);
+}
+
+#[test]
+fn a_virtual_output_gets_no_workspace_by_itself() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let window = desk.open();
+    let screen = desk.plug_as("stream", true);
+
+    assert_eq!(desk.numbers(screen), [3]);
+    assert_eq!(desk.state.active_output(), None);
+    assert_eq!(desk.home(window), 1);
+
+    let monitor = desk.plug("A");
+    assert_eq!(desk.numbers(monitor), [1, 2, 4]);
+    assert_eq!(desk.state.active_output(), Some(monitor));
+}
+
+#[test]
+fn a_workspace_that_the_user_moves_to_an_output_is_shown_there() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let a = desk.plug("A");
+    let b = desk.plug("B");
+    let window = desk.open();
+
+    desk.act(Action::SendWorkspaceToOutput {
+        workspace: WorkspaceRef::Current,
+        output: b,
+    });
+
+    assert_eq!(desk.numbers(a), [2, 3]);
+    assert_eq!(desk.numbers(b), [1, 4]);
+    assert_eq!(desk.state.active_output(), Some(b));
+    assert_eq!(desk.state.focused_window(), Some(window));
+}
+
+#[test]
+fn moving_a_workspace_in_the_order_keeps_its_number() {
+    let mut desk = Desk::with_fixed(&[1, 2, 3]);
+    let output = desk.plug("A");
+    let forward = |forward| Action::ReorderWorkspace {
+        workspace: WorkspaceRef::Current,
+        forward,
+    };
+
+    desk.act(forward(true));
+    assert_eq!(desk.numbers(output), [2, 1, 3, 4]);
+    desk.act(forward(true));
+    assert_eq!(desk.act(forward(true)), Changes::default());
+    assert_eq!(desk.numbers(output), [2, 3, 1, 4]);
+
+    desk.act(Action::ShowWorkspace(WorkspaceRef::Previous));
+    assert_eq!(desk.current(), 3);
+}
+
+#[test]
+fn going_back_returns_to_the_workspace_shown_before() {
+    let mut desk = Desk::with_fixed(&[1, 2, 3]);
+    desk.plug("A");
+    let back = Input::Action(Action::ShowWorkspace(WorkspaceRef::Last));
+    assert_eq!(desk.try_apply(back.clone()), Err(Refusal::NoSuchWorkspace));
+
+    desk.show(3);
+    desk.apply(back.clone());
+    assert_eq!(desk.current(), 1);
+    desk.apply(back);
+    assert_eq!(desk.current(), 3);
+}
+
+#[test]
+fn a_kept_workspace_stays_when_it_is_empty() {
+    let mut desk = Desk::with_fixed(&[1]);
+    let output = desk.plug("A");
+    desk.show(5);
+    desk.act(Action::ToggleKeepWorkspace(WorkspaceRef::Current));
+    desk.show(1);
+    assert_eq!(desk.numbers(output), [1, 5, 6]);
+
+    desk.act(Action::ToggleKeepWorkspace(number(5)));
+    assert_eq!(desk.numbers(output), [1, 2]);
+}
+
+#[test]
+fn a_name_belongs_to_one_workspace() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    desk.plug("A");
+    let rename = |target| {
+        Input::Action(Action::RenameWorkspace {
+            workspace: number(target),
+            name: Some("web".into()),
+        })
+    };
+    desk.apply(rename(1));
+    assert_eq!(
+        desk.try_apply(rename(2)),
+        Err(Refusal::NameTwice("web".into()))
+    );
+
+    let mut settings = settings(&[1, 2]);
+    settings.fixed[1].name = Some("web".into());
+    desk.apply(Input::Configured(settings));
+    desk.act(Action::ShowWorkspace(WorkspaceRef::Name("web".into())));
+    assert_eq!(desk.current(), 2);
+}
+
+#[test]
+fn settings_that_contradict_themselves_are_refused() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let mut configure = |fixed| {
+        desk.try_apply(Input::Configured(Settings {
+            fixed,
+            dynamic: true,
+        }))
+    };
+    assert_eq!(
+        configure(vec![fixed(4), fixed(4)]),
+        Err(Refusal::NumberTwice(4))
+    );
+    assert_eq!(configure(vec![fixed(0)]), Err(Refusal::InvalidNumber(0)));
+    let web = |number| FixedWorkspace {
+        name: Some("web".into()),
+        ..fixed(number)
+    };
+    assert_eq!(
+        configure(vec![web(1), web(2)]),
+        Err(Refusal::NameTwice("web".into()))
+    );
+}
+
+#[test]
+fn a_window_that_opens_in_the_background_leaves_the_focus_alone() {
+    let mut desk = Desk::default();
+    let output = desk.plug("A");
+    let focused = desk.open();
+
+    let changes = desk.apply(Input::WindowOpened {
+        workspace: WorkspaceRef::Current,
+        select: false,
+    });
+
+    assert!(!changes.focus);
+    assert!(changes.arrange.contains(&output));
+    assert_eq!(desk.state.focused_window(), Some(focused));
+}
+
+#[test]
+fn closing_the_focused_window_focuses_the_one_used_before() {
+    let mut desk = Desk::default();
+    desk.plug("A");
+    let first = desk.open();
+    let second = desk.open();
+
+    let changes = desk.apply(Input::WindowClosed(second));
+    assert!(changes.focus);
+    assert_eq!(desk.state.focused_window(), Some(first));
+    assert_eq!(
+        desk.try_apply(Input::WindowClosed(second)),
+        Err(Refusal::NoSuchWindow)
+    );
+}
+
+#[test]
+fn a_change_out_of_sight_draws_nothing() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    desk.plug("A");
+    let changes = desk.apply(Input::WindowOpened {
+        workspace: number(2),
+        select: true,
+    });
+    assert!(changes.arrange.is_empty() && !changes.focus);
+    assert_eq!(desk.show(1), Changes::default());
+}
+
+#[test]
+fn a_workspace_belongs_to_the_first_output_it_is_shown_on() {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let screen = desk.plug_as("stream", true);
+    desk.act(Action::SendWorkspaceToOutput {
+        workspace: number(1),
+        output: screen,
+    });
+
+    desk.show(2);
+
+    let workspace = desk.state.workspace(desk.state.current_workspace());
+    let identity = Some(OutputIdentity("stream".into()));
+    assert_eq!(workspace.unwrap().preferred, identity);
+}
