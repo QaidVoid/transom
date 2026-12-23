@@ -10,5 +10,9 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 
+[dev-dependencies]
+arbitrary.workspace = true
+arbtest.workspace = true
+
 [lints]
 workspace = true

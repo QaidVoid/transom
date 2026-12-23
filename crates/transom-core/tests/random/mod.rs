@@ -1,0 +1,916 @@
+//! Random inputs for the model, and what is true after every one of them.
+//!
+//! The tests and the fuzz target share this, so a case that one of them finds
+//! can be given to the other.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use arbitrary::{Result, Unstructured};
+use transom_core::{
+    Action, Anchor, Axis, Centering, Change, Direction, FixedWorkspace, FloatCommand, Gaps, Grip,
+    Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId, OutputIdentity,
+    OutputRef, Permissions, Pin, PinTo, Placement, Plan, Point, Rect, ScrollerSettings, Settings,
+    Size, Spot, State, Step, Switch, TileSettings, ViewChange, Window, WindowCommand, WindowId,
+    WindowRef, WindowState, WorkspaceId, WorkspaceRef,
+};
+
+/// The furthest that a window can be from the middle.
+const FAR: i32 = 1 << 24;
+
+type Bytes<'a, 'b> = &'a mut Unstructured<'b>;
+
+/// A state, and what somebody who gives it inputs knows about it.
+#[derive(Default)]
+pub(crate) struct Desk {
+    state: State,
+    settings: Settings,
+    windows: BTreeSet<WindowId>,
+    /// The window that somebody drags. It stays on its output meanwhile.
+    held: Option<WindowId>,
+    /// How often each pair of actions had its effect and was undone.
+    pub(crate) undone: BTreeMap<&'static str, usize>,
+}
+
+/// Applies inputs until the bytes are used up.
+pub(crate) fn run(bytes: Bytes) -> Result<Desk> {
+    let mut desk = Desk::default();
+    while !bytes.is_empty() {
+        let input = desk.input(bytes)?;
+        desk.apply(input);
+        if bytes.ratio(1, 4)? {
+            desk.undo(bytes)?;
+        }
+    }
+    Ok(desk)
+}
+
+fn by_user(action: Action) -> Input {
+    Input::Action {
+        action,
+        origin: Origin::User,
+        permissions: Permissions::default(),
+    }
+}
+
+impl Desk {
+    fn apply(&mut self, input: Input) {
+        let before = self.state.clone();
+        let mut twin = before.clone();
+        let result = self.state.apply(input.clone());
+        assert_eq!(twin.apply(input.clone()), result, "{input:?}");
+        assert_eq!(twin, self.state, "{input:?}");
+
+        match (&result, &input) {
+            (Err(_), _) => assert_eq!(self.state, before, "{input:?}"),
+            (Ok(changes), _) if *changes == Default::default() => {
+                assert_eq!(self.state, before, "{input:?}");
+            }
+            (Ok(changes), Input::WindowOpened(_)) => self.windows.extend(changes.new_window),
+            (Ok(_), Input::WindowClosed(window)) => {
+                self.windows.remove(window);
+                self.held = self.held.filter(|held| held != window);
+            }
+            (Ok(_), Input::WindowHeld(window)) => self.held = *window,
+            (Ok(_), Input::Configured(settings)) => self.settings = settings.clone(),
+            _ => {}
+        }
+        self.check(&input);
+    }
+
+    fn plan(&self, id: WorkspaceId) -> Plan {
+        plan(&self.state, id)
+    }
+
+    fn check(&self, input: &Input) {
+        let known: BTreeSet<_> = self.state.windows().map(|(id, _)| id).collect();
+        assert_eq!(known, self.windows, "{input:?}");
+        let shown: Vec<_> = self.state.outputs().collect();
+        let shown = shown.iter().map(|(_, output)| {
+            let id = output.shown().expect("an output shows a workspace");
+            (id, output.area, output.usable, self.plan(id))
+        });
+        let shown: Vec<_> = shown.collect();
+
+        for (id, window) in self.state.windows() {
+            assert!(self.state.workspace(window.home).is_some(), "{input:?}");
+            assert!(self.state.workspace(window.at).is_some(), "{input:?}");
+            assert!(ancestors(&self.state, id).count() <= 32, "{input:?}");
+            let plans = shown.iter().map(|(.., plan)| plan);
+            let presentations = plans.filter(|plan| plan.placement(id).is_some());
+            assert!(presentations.count() <= 1, "{input:?} {id:?}");
+            let root = ancestors(&self.state, id).last().map(|(_, root)| root);
+            let is_ordinary =
+                root.is_some_and(|root| root.pin.is_none() && root.scratchpad.is_none());
+            assert!(!is_ordinary || window.home == window.at, "{input:?} {id:?}");
+        }
+        for (id, area, usable, plan) in &shown {
+            self.check_plan(input, *id, [*area, *usable], plan);
+        }
+        self.check_focus(input);
+    }
+
+    fn check_focus(&self, input: &Input) {
+        let current = self.state.current_workspace();
+        let plan = self.plan(current);
+        let focused = self.state.focused_window();
+        let accepts = |id: WindowId| self.window(id).accepts_focus;
+        let mut placed = plan.placements.iter();
+        assert!(
+            focused.is_some() || !placed.any(|other| other.is_visible && accepts(other.window)),
+            "{input:?} {plan:?}"
+        );
+        let Some(id) = focused else {
+            return;
+        };
+        assert!(accepts(id) && self.window(id).at == current, "{input:?}");
+        assert!(ancestors(&self.state, id).all(|(_, window)| !window.is_minimized));
+        let has_moving_view = self.workspace_layout(current) == LayoutKind::Scroller
+            && ancestors(&self.state, id).any(|(_, window)| !window.is_floating)
+            && plan.fullscreen != Some(id);
+        if let Some(placement) = plan.placement(id) {
+            let is_seen = placement.is_visible || has_moving_view || plan.overflow;
+            assert!(is_seen, "{input:?} {id:?} {plan:?}");
+        }
+    }
+
+    /// The layout that arranges the tiles of a workspace, as far as anybody
+    /// outside can tell. Below a floating workspace it can be any.
+    fn workspace_layout(&self, id: WorkspaceId) -> LayoutKind {
+        let layout = self.state.workspace(id).map(|workspace| workspace.layout());
+        match layout {
+            Some(LayoutKind::Floating) | None => LayoutKind::Scroller,
+            Some(layout) => layout,
+        }
+    }
+
+    fn check_plan(&self, input: &Input, id: WorkspaceId, [area, usable]: [Rect; 2], plan: &Plan) {
+        for placement in &plan.placements {
+            let rect = placement.rect;
+            let edges = [rect.left(), rect.top(), rect.right(), rect.bottom()];
+            assert!(!rect.is_empty(), "{input:?} {plan:?}");
+            assert!(edges.iter().all(|edge| (-FAR..=FAR).contains(edge)));
+        }
+        if let Some(window) = plan.fullscreen {
+            assert_eq!(plan.placement(window).map(|it| it.rect), Some(area));
+        }
+
+        let (floating, tiles): (Vec<&Placement>, Vec<&Placement>) = plan
+            .placements
+            .iter()
+            .partition(|placement| self.window(placement.window).is_floating);
+        for placement in floating {
+            let (rect, id) = (placement.rect, placement.window);
+            let reach =
+                |length: i32, least: i32, space: i32| i64::from(length.min(least).min(space));
+            let least =
+                reach(rect.width(), 48, usable.width()) * reach(rect.height(), 24, usable.height());
+            assert!(
+                plan.fullscreen == Some(id) || rect.common(usable) >= least,
+                "{input:?} {placement:?} {usable:?}"
+            );
+        }
+
+        let is_large = |id| self.window(id).is_maximized || self.window(id).is_fullscreen;
+        let seen = tiles.iter();
+        let seen: Vec<_> = seen
+            .filter(|tile| tile.is_visible && !is_large(tile.window))
+            .collect();
+        for (index, tile) in seen.iter().enumerate() {
+            let mut others = seen[index + 1..].iter();
+            assert!(
+                others.all(|other| !tile.rect.overlaps(other.rect)),
+                "{input:?} {plan:?}"
+            );
+        }
+        if tiles.is_empty() || plan.overflow || tiles.iter().any(|tile| is_large(tile.window)) {
+            return;
+        }
+        let (space, _) = self.settings.gaps.apply(usable, tiles.len());
+        let rects = || tiles.iter().map(|tile| tile.rect);
+        let around = Rect::new(
+            rects().map(|rect| rect.left()).min().unwrap_or_default(),
+            rects().map(|rect| rect.top()).min().unwrap_or_default(),
+            0,
+            0,
+        );
+        let end = |axis: Axis| match axis {
+            Axis::Horizontal => rects().map(|rect| rect.right()).max(),
+            Axis::Vertical => rects().map(|rect| rect.bottom()).max(),
+        };
+        let found = (
+            (around.left(), end(Axis::Horizontal)),
+            (around.top(), end(Axis::Vertical)),
+        );
+        let wide = (space.left(), Some(space.right()));
+        let high = (space.top(), Some(space.bottom()));
+        let layout = self.state.workspace(id).map(|workspace| workspace.layout());
+        match layout {
+            Some(LayoutKind::Tile) => assert_eq!(found, (wide, high), "{input:?} {plan:?}"),
+            Some(LayoutKind::Monocle) => {
+                assert!(rects().all(|rect| rect == space), "{input:?} {plan:?}");
+            }
+            Some(LayoutKind::Scroller) => assert!(
+                found.1.0 >= high.0 && found.1.1 <= high.1,
+                "{input:?} {space:?} {plan:?}"
+            ),
+            Some(LayoutKind::Floating) | None => {}
+        }
+    }
+
+    fn window(&self, id: WindowId) -> &Window {
+        self.state.window(id).expect("a placed window is open")
+    }
+}
+
+fn plan(state: &State, id: WorkspaceId) -> Plan {
+    let mut plan = Plan::default();
+    state.arrange(id, &mut plan);
+    plan
+}
+
+fn ancestors(state: &State, id: WindowId) -> impl Iterator<Item = (WindowId, &Window)> {
+    let next = |id: WindowId| state.window(id).map(|window| (id, window));
+    std::iter::successors(next(id), move |(_, window)| next(window.parent?)).take(100)
+}
+
+/// Two actions of which the second undoes the first.
+struct Pair {
+    name: &'static str,
+    first: Action,
+    second: Vec<Action>,
+    /// Whether the first can have its full effect in this state.
+    is_possible: bool,
+    /// Whether it had it, by the geometry of the window before and after.
+    had_effect: fn(Option<Rect>, Option<Rect>) -> bool,
+}
+
+const NUDGE: i32 = 7;
+
+impl Desk {
+    /// Carries out one pair of actions on a copy, and compares where every
+    /// window is. The active output has to be the chosen one, because an
+    /// action chooses it and pinned windows follow.
+    fn undo(&mut self, bytes: Bytes) -> Result<()> {
+        let Some(id) = self.state.focused_window() else {
+            return Ok(());
+        };
+        let mut pairs = self.pairs(id);
+        pairs.retain(|pair| pair.is_possible);
+        let is_chosen = self.state.chosen_output() == self.state.active_output();
+        if pairs.is_empty() || !is_chosen {
+            return Ok(());
+        }
+        let pair = bytes.choose_iter(pairs)?;
+        let mut state = self.state.clone();
+        let current = state.current_workspace();
+        let rect = |state: &State| {
+            let at = state.window(id)?.at;
+            plan(state, at)
+                .placement(id)
+                .map(|placement| placement.rect)
+        };
+        let (before, places) = (rect(&state), self.geometry(&state));
+        if state.apply(by_user(pair.first)).is_err()
+            || !(pair.had_effect)(before, rect(&state))
+            || state.workspace(current).is_none()
+        {
+            return Ok(());
+        }
+        for action in pair.second {
+            let result = state.apply(by_user(action));
+            assert!(result.is_ok(), "{} {result:?}", pair.name);
+        }
+        assert_eq!(self.geometry(&state), places, "{} {id:?}", pair.name);
+        *self.undone.entry(pair.name).or_default() += 1;
+        Ok(())
+    }
+
+    /// Whether a pinned window need not return when the active output shows
+    /// another workspace and then the same one again. One that is dragged stays
+    /// where it is, and one that two other outputs can show goes to the first.
+    fn has_free_pins(&self) -> bool {
+        let active = self.state.active_output();
+        let has_choice = |window: &Window| {
+            let Some(Pin::Workspaces(listed)) = &window.pin else {
+                return false;
+            };
+            let others = self.state.outputs().filter(|(id, _)| Some(*id) != active);
+            let shown = others.filter_map(|(_, output)| output.shown());
+            let is_candidate =
+                |id: &WorkspaceId| listed.contains(id) || window.scratchpad.is_some();
+            shown.filter(is_candidate).count() > 1
+        };
+        self.held.is_some() || self.state.windows().any(|(_, window)| has_choice(window))
+    }
+
+    /// Where every window of the shown workspaces is. The view of a scroller
+    /// is left out, because it moves with the focus and does not go back.
+    fn geometry(&self, state: &State) -> BTreeMap<WindowId, Rect> {
+        let mut places = BTreeMap::new();
+        for (_, output) in state.outputs() {
+            let id = output.shown().expect("an output shows a workspace");
+            let plan = plan(state, id);
+            let is_strip = |placement: &Placement| {
+                let id = placement.window;
+                let window = state.window(id).expect("a placed window is open");
+                let is_filling = window.is_maximized && placement.rect == output.usable;
+                !(window.is_floating || is_filling || plan.fullscreen == Some(id))
+            };
+            let tiles = plan.placements.iter().filter(|tile| is_strip(tile));
+            let start = tiles.map(|tile| tile.rect.left()).min().unwrap_or_default();
+            let layout = state.workspace(id).map(|workspace| workspace.layout());
+            let is_scrolling = matches!(layout, Some(LayoutKind::Scroller | LayoutKind::Floating));
+            for placement in &plan.placements {
+                let rect = placement.rect;
+                let moves = is_scrolling && is_strip(placement);
+                let left = rect.left() - if moves { start } else { 0 };
+                let rect = Rect::new(left, rect.top(), rect.width(), rect.height());
+                places.insert(placement.window, rect);
+            }
+        }
+        places
+    }
+
+    fn pairs(&self, id: WindowId) -> Vec<Pair> {
+        let state = &self.state;
+        let window = self.window(id);
+        let current = state.current_workspace();
+        let layout = state.workspace(current).map(|workspace| workspace.layout());
+        let shown = plan(state, current);
+        let here = || state.windows().filter(|(_, other)| other.at == current);
+        let is_plain = here().all(|(_, other)| !other.is_maximized && !other.is_fullscreen);
+        let is_near = shown.placements.iter().all(|placement| {
+            let rect = placement.rect;
+            let sides = [rect.left(), rect.top(), rect.right(), rect.bottom()];
+            sides.iter().all(|side| (-FAR / 2..FAR / 2).contains(side))
+        });
+        let is_placed = shown.placement(id).is_some() && is_near;
+        let is_tile = is_placed && is_plain && !window.is_floating;
+        let floats = is_placed && is_plain && window.is_floating;
+        let is_own = window.parent.is_none() && window.pin.is_none() && window.scratchpad.is_none();
+        let in_scroller = is_tile && layout == Some(LayoutKind::Scroller);
+        let left = shown.placement(id).map(|placement| placement.rect.left());
+        let has_column_before = shown
+            .placements
+            .iter()
+            .any(|other| !self.window(other.window).is_floating && Some(other.rect.left()) < left);
+        let focus = || Action::FocusWindow(WindowRef::Id(id));
+
+        let always = |_, _| true;
+        let changed = |before: Option<Rect>, after: Option<Rect>| before != after;
+        let set = |state, switch| Action::SetState {
+            window: Some(id),
+            state,
+            switch,
+        };
+        let state_pair = |name, value, is_possible| Pair {
+            name,
+            first: set(value, Switch::On),
+            second: vec![set(value, Switch::Off)],
+            is_possible,
+            had_effect: always,
+        };
+        let change = |command| Action::ChangeWindow {
+            window: Some(id),
+            command,
+        };
+        let float = |command| Action::Float {
+            window: Some(id),
+            command,
+        };
+        let twice = |name, action: Action, is_possible| Pair {
+            name,
+            second: vec![action.clone()],
+            first: action,
+            is_possible,
+            had_effect: always,
+        };
+        let by = |x, y| Point { x, y };
+        let resize = |by| {
+            float(FloatCommand::ResizeBy {
+                x: Grip::End,
+                y: Grip::End,
+                by,
+            })
+        };
+        let sideways = |direction| {
+            change(WindowCommand::Move {
+                direction,
+                whole_group: true,
+            })
+        };
+        let width = |by| change(WindowCommand::Width(Change::By(Length::Pixels(by))));
+        let lay_out = |layout| Action::SetLayout {
+            workspace: WorkspaceRef::Current,
+            layout,
+        };
+        let arranged = layout.filter(|layout| *layout != LayoutKind::Floating);
+        let others = LayoutKind::ALL.into_iter();
+        let mut others = others.filter(|other| *other != LayoutKind::Floating);
+        let other = others.find(|other| Some(*other) != layout);
+        let hosted = state.workspace(current).and_then(|other| other.output);
+        let hosted = hosted.and_then(|output| state.output(output));
+        let elsewhere = hosted.and_then(|output| {
+            let mut others = output.workspaces().iter();
+            others.find(|other| **other != current).copied()
+        });
+
+        vec![
+            state_pair("maximize", WindowState::Maximized, !window.is_maximized),
+            state_pair("fullscreen", WindowState::Fullscreen, !window.is_fullscreen),
+            state_pair("minimize", WindowState::Minimized, is_placed && is_plain),
+            Pair {
+                name: "pin",
+                first: Action::Pin {
+                    window: Some(id),
+                    to: Some(PinTo::Everywhere),
+                },
+                second: vec![Action::Pin {
+                    window: Some(id),
+                    to: None,
+                }],
+                is_possible: is_placed && is_own,
+                had_effect: |before, after| before == after,
+            },
+            Pair {
+                name: "scratchpad",
+                first: Action::PutInScratchpad {
+                    window: Some(id),
+                    name: Some("undo".into()),
+                },
+                second: vec![
+                    Action::PutInScratchpad {
+                        window: Some(id),
+                        name: None,
+                    },
+                    focus(),
+                ],
+                is_possible: is_placed && is_plain && is_own,
+                had_effect: |_, after| after.is_none(),
+            },
+            twice(
+                "float",
+                float(FloatCommand::Set(Switch::Toggle)),
+                is_placed && is_plain,
+            ),
+            twice(
+                "full width",
+                change(WindowCommand::ToggleFullWidth),
+                in_scroller,
+            ),
+            twice("tabs", change(WindowCommand::ToggleTabbed), in_scroller),
+            Pair {
+                name: "move a column",
+                first: sideways(Direction::Left),
+                second: vec![sideways(Direction::Right)],
+                is_possible: in_scroller && has_column_before,
+                had_effect: always,
+            },
+            Pair {
+                name: "count of masters",
+                first: change(WindowCommand::MasterCount(1)),
+                second: vec![change(WindowCommand::MasterCount(-1))],
+                is_possible: is_tile && layout == Some(LayoutKind::Tile),
+                had_effect: changed,
+            },
+            Pair {
+                name: "move",
+                first: float(FloatCommand::MoveBy(by(NUDGE, NUDGE))),
+                second: vec![float(FloatCommand::MoveBy(by(-NUDGE, -NUDGE)))],
+                is_possible: floats,
+                had_effect: |before, after| {
+                    let moved = |rect: Rect| (rect.left() + NUDGE, rect.top() + NUDGE, rect.size());
+                    let is = |rect: Rect| (rect.left(), rect.top(), rect.size());
+                    before.map(moved) == after.map(is)
+                },
+            },
+            Pair {
+                name: "resize",
+                first: resize(by(NUDGE, NUDGE)),
+                second: vec![resize(by(-NUDGE, -NUDGE))],
+                is_possible: floats,
+                had_effect: |before, after| {
+                    let grown = |rect: Rect| {
+                        let corner = (rect.left(), rect.top());
+                        (corner, rect.width() + NUDGE, rect.height() + NUDGE)
+                    };
+                    let is = |rect: Rect| ((rect.left(), rect.top()), rect.width(), rect.height());
+                    before.map(grown) == after.map(is)
+                },
+            },
+            Pair {
+                name: "width",
+                first: width(NUDGE),
+                second: vec![width(-NUDGE)],
+                is_possible: floats,
+                had_effect: |before, after| {
+                    let grown = before.map(|rect| rect.width() + NUDGE);
+                    grown == after.map(|rect| rect.width())
+                },
+            },
+            Pair {
+                name: "layout",
+                first: lay_out(other.unwrap_or_default()),
+                second: vec![lay_out(arranged.unwrap_or_default())],
+                is_possible: arranged.is_some() && is_near && is_plain,
+                had_effect: always,
+            },
+            Pair {
+                name: "show another workspace",
+                first: Action::ShowWorkspace(WorkspaceRef::Id(elsewhere.unwrap_or(current))),
+                second: vec![Action::ShowWorkspace(WorkspaceRef::Id(current)), focus()],
+                is_possible: elsewhere.is_some() && is_plain && is_near && !self.has_free_pins(),
+                had_effect: always,
+            },
+        ]
+    }
+}
+
+const NUMBERS: [i32; 9] = [0, 1, -50, 40, 300, 700, 3000, i32::MAX, i32::MIN];
+
+fn number(bytes: Bytes) -> Result<i32> {
+    bytes.choose(&NUMBERS).copied()
+}
+
+fn size(bytes: Bytes) -> Result<Size> {
+    Ok(Size {
+        width: number(bytes)?,
+        height: number(bytes)?,
+    })
+}
+
+fn limits(bytes: Bytes) -> Result<Limits> {
+    Ok(match bytes.int_in_range(0..=4)? {
+        0 => Limits {
+            min: size(bytes)?,
+            max: size(bytes)?,
+        },
+        1 => {
+            let size = size(bytes)?;
+            Limits {
+                min: size,
+                max: size,
+            }
+        }
+        _ => Limits::default(),
+    })
+}
+
+fn length(bytes: Bytes) -> Result<Length> {
+    Ok(if bytes.ratio(1, 2)? {
+        Length::Pixels(number(bytes)?)
+    } else {
+        Length::Share(*bytes.choose(&[0, 300_000, 500_000, -200_000, i32::MAX, i32::MIN])?)
+    })
+}
+
+fn change(bytes: Bytes) -> Result<Change> {
+    let length = length(bytes)?;
+    Ok(if bytes.ratio(1, 2)? {
+        Change::To(length)
+    } else {
+        Change::By(length)
+    })
+}
+
+fn anchor(bytes: Bytes) -> Result<Anchor> {
+    let by = number(bytes)?;
+    bytes
+        .choose(&[Anchor::Start(by), Anchor::Center(by), Anchor::End(by)])
+        .copied()
+}
+
+fn spot(bytes: Bytes) -> Result<Spot> {
+    Ok(Spot {
+        x: anchor(bytes)?,
+        y: anchor(bytes)?,
+        size: if bytes.ratio(1, 2)? {
+            Some((length(bytes)?, length(bytes)?))
+        } else {
+            None
+        },
+    })
+}
+
+fn direction(bytes: Bytes) -> Result<Direction> {
+    use Direction::{Down, Left, Right, Up};
+    bytes.choose(&[Left, Right, Up, Down]).copied()
+}
+
+fn switch(bytes: Bytes) -> Result<Switch> {
+    let all = [Switch::Toggle, Switch::On, Switch::Off];
+    bytes.choose(&all).copied()
+}
+
+fn name(bytes: Bytes) -> Result<String> {
+    Ok((*bytes.choose(&["a", "b", "c"])?).into())
+}
+
+fn identity(bytes: Bytes) -> Result<OutputIdentity> {
+    Ok(OutputIdentity(
+        (*bytes.choose(&["A", "B", "C", "V"])?).into(),
+    ))
+}
+
+fn area(bytes: Bytes) -> Result<Rect> {
+    let start = bytes.int_in_range(0..=4)? * 960;
+    let width = *bytes.choose(&[1920, 1000, 300, 3, 0])?;
+    let height = *bytes.choose(&[1080, 700, 200, 2, 0])?;
+    Ok(Rect::new(start, 0, width, height))
+}
+
+fn maybe<T>(bytes: Bytes, make: impl FnOnce(Bytes) -> Result<T>) -> Result<Option<T>> {
+    Ok(if bytes.ratio(1, 3)? {
+        Some(make(bytes)?)
+    } else {
+        None
+    })
+}
+
+fn settings(bytes: Bytes) -> Result<Settings> {
+    let mut fixed = Vec::new();
+    for _ in 0..bytes.int_in_range(0..=4)? {
+        fixed.push(FixedWorkspace {
+            number: bytes.int_in_range(1..=8)?,
+            name: maybe(bytes, name)?,
+            output: maybe(bytes, identity)?,
+            layout: maybe(bytes, |bytes| bytes.choose(&LayoutKind::ALL).copied())?,
+        });
+    }
+    Ok(Settings {
+        fixed,
+        dynamic: bytes.ratio(3, 4)?,
+        focus_follows_pointer: bytes.arbitrary()?,
+        gaps: Gaps {
+            inner: bytes.int_in_range(0..=30)?,
+            outer: bytes.int_in_range(0..=30)?,
+            none_when_alone: bytes.arbitrary()?,
+        },
+        layout: *bytes.choose(&LayoutKind::ALL)?,
+        scroller: ScrollerSettings {
+            centering: *bytes.choose(&[
+                Centering::Never,
+                Centering::Always,
+                Centering::OnOverflow,
+            ])?,
+            center_single: bytes.arbitrary()?,
+            ..ScrollerSettings::default()
+        },
+        tile: TileSettings {
+            side: direction(bytes)?,
+            share: *bytes.choose(&[600_000, 300_000, 0, u32::MAX])?,
+            masters: bytes.int_in_range(0..=3)?,
+            new_is_master: bytes.arbitrary()?,
+        },
+    })
+}
+
+fn window_command(bytes: Bytes) -> Result<WindowCommand> {
+    use WindowCommand as Do;
+    Ok(match bytes.int_in_range(0..=17)? {
+        0..=2 => Do::Move {
+            direction: direction(bytes)?,
+            whole_group: bytes.arbitrary()?,
+        },
+        3 => Do::MoveToEdge {
+            last: bytes.arbitrary()?,
+        },
+        4 | 5 => Do::Join,
+        6 => Do::Expel,
+        7 => Do::Width(change(bytes)?),
+        8 => Do::CycleWidth {
+            forward: bytes.arbitrary()?,
+        },
+        9 => Do::ToggleFullWidth,
+        10 => Do::FillWidth,
+        11 => Do::Height(change(bytes)?),
+        12 => Do::CycleHeight {
+            forward: bytes.arbitrary()?,
+        },
+        13 => Do::ResetHeight,
+        14 => *bytes.choose(&[Do::Center, Do::CenterVisible])?,
+        15 => Do::ToggleTabbed,
+        16 => Do::Promote,
+        _ => Do::MasterCount(*bytes.choose(&[1, -1, i32::MAX, i32::MIN])?),
+    })
+}
+
+fn float_command(bytes: Bytes) -> Result<FloatCommand> {
+    let by = Point {
+        x: number(bytes)?,
+        y: number(bytes)?,
+    };
+    let grips = [Grip::None, Grip::Start, Grip::End];
+    Ok(match bytes.int_in_range(0..=6)? {
+        0 | 1 => FloatCommand::Set(switch(bytes)?),
+        2 => FloatCommand::Place(spot(bytes)?),
+        3 => FloatCommand::MoveBy(by),
+        4 => FloatCommand::ResizeBy {
+            x: *bytes.choose(&grips)?,
+            y: *bytes.choose(&grips)?,
+            by,
+        },
+        5 => FloatCommand::Raise,
+        _ => FloatCommand::Lower,
+    })
+}
+
+impl Desk {
+    fn some_window(&self, bytes: Bytes) -> Result<Option<WindowId>> {
+        if self.windows.is_empty() || bytes.ratio(1, 2)? {
+            return Ok(None);
+        }
+        bytes.choose_iter(self.windows.iter().copied()).map(Some)
+    }
+
+    fn some_output(&self, bytes: Bytes) -> Result<Option<OutputId>> {
+        let outputs: Vec<_> = self.state.outputs().map(|(id, _)| id).collect();
+        if outputs.is_empty() {
+            return Ok(None);
+        }
+        bytes.choose(&outputs).copied().map(Some)
+    }
+
+    fn output_reference(&self, bytes: Bytes) -> Result<OutputRef> {
+        Ok(
+            match (bytes.int_in_range(0..=3)?, self.some_output(bytes)?) {
+                (0, _) => OutputRef::Next,
+                (1, _) => OutputRef::Identity(identity(bytes)?),
+                (2, Some(output)) => OutputRef::Id(output),
+                _ => OutputRef::Toward(direction(bytes)?),
+            },
+        )
+    }
+
+    fn workspace_reference(&self, bytes: Bytes) -> Result<WorkspaceRef> {
+        Ok(match bytes.int_in_range(0..=10)? {
+            0 => WorkspaceRef::Current,
+            1 => WorkspaceRef::Next,
+            2 => WorkspaceRef::Previous,
+            3 => WorkspaceRef::Last,
+            4 => WorkspaceRef::Name(name(bytes)?),
+            5 | 6 => WorkspaceRef::On(self.output_reference(bytes)?),
+            _ => WorkspaceRef::Number(bytes.int_in_range(0..=9)?),
+        })
+    }
+
+    fn input(&self, bytes: Bytes) -> Result<Input> {
+        let window = self.some_window(bytes)?;
+        let output = self.some_output(bytes)?;
+        Ok(match (bytes.int_in_range(0..=59)?, output, window) {
+            (0 | 1, ..) => {
+                let identity = identity(bytes)?;
+                Input::OutputAdded(NewOutput {
+                    is_virtual: identity.0 == "V",
+                    identity,
+                    area: area(bytes)?,
+                })
+            }
+            (2, Some(output), _) => Input::OutputRemoved(output),
+            (3, Some(output), _) => {
+                let area = area(bytes)?;
+                Input::OutputChanged {
+                    output,
+                    area,
+                    usable: area.shrink(bytes.int_in_range(0..=40)?),
+                }
+            }
+            (4, ..) => Input::Configured(settings(bytes)?),
+            (5..=9, ..) => Input::WindowOpened(NewWindow {
+                workspace: maybe(bytes, |bytes| self.workspace_reference(bytes))?
+                    .unwrap_or(WorkspaceRef::Current),
+                select: bytes.ratio(2, 3)?,
+                parent: maybe(bytes, |bytes| self.some_window(bytes))?.flatten(),
+                is_modal: bytes.ratio(1, 3)?,
+                accepts_focus: bytes.ratio(5, 6)?,
+                limits: limits(bytes)?,
+                size: maybe(bytes, size)?,
+                floating: maybe(bytes, |bytes| bytes.arbitrary())?,
+                spot: maybe(bytes, spot)?,
+                is_maximized: bytes.ratio(1, 20)?,
+                is_fullscreen: bytes.ratio(1, 20)?,
+                ..NewWindow::default()
+            }),
+            (10..=14, _, Some(window)) => Input::WindowClosed(window),
+            (15, _, Some(window)) => Input::WindowLimited {
+                window,
+                limits: limits(bytes)?,
+            },
+            (16 | 17, _, Some(window)) => Input::WindowSized {
+                window,
+                size: size(bytes)?,
+            },
+            (18, _, Some(window)) => Input::WindowOwned {
+                window,
+                parent: self.some_window(bytes)?,
+                is_modal: bytes.arbitrary()?,
+            },
+            (19, _, Some(window)) => Input::WindowUrgent(window),
+            (20, ..) => Input::WindowHeld(window),
+            (21 | 22, Some(output), _) => Input::Pointer {
+                output,
+                window,
+                is_pressed: bytes.arbitrary()?,
+            },
+            (23, ..) => Input::ScratchpadStarted {
+                name: name(bytes)?,
+                number: bytes.int_in_range(0..=9)?,
+                window,
+            },
+            _ => by_user(self.action(bytes, window)?),
+        })
+    }
+
+    fn action(&self, bytes: Bytes, window: Option<WindowId>) -> Result<Action> {
+        let workspace = self.workspace_reference(bytes)?;
+        Ok(match bytes.int_in_range(0..=32)? {
+            0..=3 => Action::ShowWorkspace(workspace),
+            4 | 5 => Action::SendToWorkspace {
+                window,
+                whole_group: bytes.arbitrary()?,
+                workspace,
+                follow: bytes.arbitrary()?,
+            },
+            6 => Action::ReorderWorkspace {
+                workspace,
+                forward: bytes.arbitrary()?,
+            },
+            7 => Action::SendWorkspaceToOutput {
+                workspace,
+                output: self.output_reference(bytes)?,
+            },
+            8 => Action::RenameWorkspace {
+                workspace,
+                name: maybe(bytes, name)?,
+            },
+            9 => Action::ToggleKeepWorkspace(workspace),
+            10 | 11 => Action::Focus {
+                step: match bytes.int_in_range(0..=5)? {
+                    0 => Step::First,
+                    1 => Step::Last,
+                    _ => Step::Toward(direction(bytes)?),
+                },
+                across_outputs: bytes.arbitrary()?,
+            },
+            12 => Action::FocusOtherLayer,
+            13 | 14 => Action::FocusWindow(match (window, bytes.arbitrary()?) {
+                (Some(window), _) => WindowRef::Id(window),
+                (None, true) => WindowRef::Last,
+                (None, false) => WindowRef::Urgent,
+            }),
+            15..=18 => Action::ChangeWindow {
+                window,
+                command: window_command(bytes)?,
+            },
+            19 => Action::MoveView {
+                workspace,
+                change: match bytes.int_in_range(0..=2)? {
+                    0 => ViewChange::Hold,
+                    1 => ViewChange::By(number(bytes)?),
+                    _ => ViewChange::Release {
+                        cancel: bytes.arbitrary()?,
+                    },
+                },
+            },
+            20 => Action::MoveBoundary {
+                workspace,
+                index: bytes.int_in_range(0..=5)?,
+                by: number(bytes)?,
+            },
+            21 => Action::SetLayout {
+                workspace,
+                layout: *bytes.choose(&LayoutKind::ALL)?,
+            },
+            22..=24 => Action::Float {
+                window,
+                command: float_command(bytes)?,
+            },
+            25..=27 => Action::SetState {
+                window,
+                state: *bytes.choose(&[
+                    WindowState::Maximized,
+                    WindowState::Fullscreen,
+                    WindowState::Minimized,
+                ])?,
+                switch: switch(bytes)?,
+            },
+            28 | 29 => Action::Pin {
+                window,
+                to: match bytes.int_in_range(0..=4)? {
+                    0 => None,
+                    1 => Some(PinTo::Output),
+                    2 | 3 => Some(PinTo::Everywhere),
+                    _ => Some(PinTo::Workspaces(vec![workspace, WorkspaceRef::Current])),
+                },
+            },
+            30 => Action::PutInScratchpad {
+                window,
+                name: maybe(bytes, name)?,
+            },
+            _ => Action::ShowScratchpad {
+                name: name(bytes)?,
+                switch: switch(bytes)?,
+            },
+        })
+    }
+}

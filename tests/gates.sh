@@ -39,6 +39,12 @@ tests_and_binary() {
         tests/linked-libraries.sh "$target/debug/transom"
 }
 
+fuzz_targets() {
+    cargo fmt --manifest-path fuzz/Cargo.toml -- --check &&
+        CARGO_TARGET_DIR="$target/fuzz-check" \
+            cargo check --manifest-path fuzz/Cargo.toml --locked
+}
+
 git_sources() {
     ! grep 'source = "git+' Cargo.lock |
         grep -v 'git+https://github.com/Smithay/smithay'
@@ -61,6 +67,7 @@ step unsafe-code unsafe_code & jobs+=($!)
 step tests tests_and_binary & jobs+=($!)
 step lint lint & jobs+=($!)
 step api-docs api_docs & jobs+=($!)
+step fuzz-targets fuzz_targets & jobs+=($!)
 step site site & jobs+=($!)
 
 failed=0

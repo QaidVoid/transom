@@ -10,13 +10,13 @@ report() {
     fi
 }
 
-sources=(crates docs tests README.md AGENTS.md Cargo.toml)
+sources=(crates docs fuzz/Cargo.toml fuzz/fuzz_targets tests README.md AGENTS.md Cargo.toml)
 skip=(--exclude-dir=node_modules --exclude-dir=cache --exclude-dir=dist --exclude=bun.lock)
 
 report "inline comments in Rust" \
-    "$(grep -rnE '(^|[[:space:];{},)])//([^/!]|$)|/\*' crates --include='*.rs')"
+    "$(grep -rnE '(^|[[:space:];{},)])//([^/!]|$)|/\*' crates fuzz/fuzz_targets --include='*.rs')"
 report "comments in scripts and manifests" \
-    "$(grep -rnE '^[[:space:]]*#([^!]|$)' tests crates Cargo.toml --include='*.sh' --include='*.toml' | grep -vE '\.rs:')"
+    "$(grep -rnE '^[[:space:]]*#([^!]|$)' tests crates fuzz/Cargo.toml Cargo.toml --include='*.sh' --include='*.toml' | grep -vE '\.rs:')"
 report "comments in the site's source" \
     "$(grep -rnE '/\*|<!--|(^|[[:space:];{},)])//([^/]|$)' docs "${skip[@]}" --include='*.ts' --include='*.mts' --include='*.vue' --include='*.css' --include='*.svg')"
 report "em-dashes" "$(grep -rn $'\u2014' "${sources[@]}" "${skip[@]}")"

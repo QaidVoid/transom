@@ -25,6 +25,11 @@ pub enum LayoutKind {
     Floating,
 }
 
+impl LayoutKind {
+    /// Every layout.
+    pub const ALL: [Self; 4] = [Self::Scroller, Self::Tile, Self::Monocle, Self::Floating];
+}
+
 /// Any of the layouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BuiltIn {

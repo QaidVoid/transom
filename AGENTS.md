@@ -53,7 +53,8 @@ Transom is a Wayland compositor and window manager written in Rust. These rules 
 - Name each test after the behavior it checks, for example `closing_a_window_focuses_the_previous_one`.
 - Unit tests live in a sibling `<module>_tests.rs` file, wired at the bottom of the module with `#[cfg(test)]` and `#[path]`. Tests of a whole feature go in `crates/<name>/tests/` and use the harness.
 - Use property tests for invariants over many inputs, and keep the regression file when one fails.
-- Everything parsed from another process has a fuzz target.
+- Everything parsed from another process has a fuzz target in `fuzz/`. Run one with `cargo +nightly fuzz run --target-dir target/fuzz <name>`.
+- A random test that fails prints its seed. Keep the case as a named test of the behavior that was broken.
 - Tests never use the display, session bus or runtime directory of the machine they run on.
 
 ## Safety on a developer's machine
