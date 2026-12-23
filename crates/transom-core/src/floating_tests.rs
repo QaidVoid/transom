@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Action, Change, Changes, Direction, Input, LayoutKind, NewWindow, OutputId, Refusal, Step,
-    WindowCommand,
+    Action, Change, Changes, Direction, Gaps, Input, LayoutKind, NewWindow, OutputId, Refusal,
+    Settings, Step, Switch, WindowCommand,
     state::tests::{Desk, number},
 };
 
@@ -20,10 +20,6 @@ impl Desk {
             size: Some(SMALL),
             ..NewWindow::default()
         })
-    }
-
-    fn open_as(&mut self, window: NewWindow) -> WindowId {
-        self.apply(Input::WindowOpened(window)).new_window.unwrap()
     }
 
     fn float(&mut self, window: WindowId, command: FloatCommand) -> Changes {
@@ -131,7 +127,7 @@ fn a_window_that_floats_for_a_while_gets_both_places_back() {
     desk.change(WindowCommand::CycleWidth { forward: true });
     let tiled = desk.rect(windows[1]);
 
-    desk.float(windows[1], FloatCommand::Toggle);
+    desk.float(windows[1], FloatCommand::Set(Switch::Toggle));
     assert_eq!(desk.rect(windows[2]).left(), desk.rect(windows[0]).right());
     desk.apply(Input::WindowSized {
         window: windows[1],
@@ -141,7 +137,7 @@ fn a_window_that_floats_for_a_while_gets_both_places_back() {
     let floating = desk.rect(windows[1]);
     assert_eq!((floating.width(), floating.height()), (300, 200));
 
-    desk.float(windows[1], FloatCommand::Toggle);
+    desk.float(windows[1], FloatCommand::Set(Switch::Toggle));
     assert_eq!(desk.rect(windows[1]), tiled);
     desk.apply(Input::WindowSized {
         window: windows[1],
@@ -150,7 +146,7 @@ fn a_window_that_floats_for_a_while_gets_both_places_back() {
             height: tiled.height(),
         },
     });
-    desk.float(windows[1], FloatCommand::Set(true));
+    desk.float(windows[1], FloatCommand::Set(Switch::On));
     assert_eq!(desk.rect(windows[1]), floating);
 }
 
@@ -435,7 +431,30 @@ fn a_dialog_that_somebody_tiles_goes_beside_the_window_used_last() {
     let last = desk.open();
     desk.act(Action::Focus(Step::First));
     let dialog = desk.open_dialog(first);
-    desk.float(dialog, FloatCommand::Set(false));
+    desk.float(dialog, FloatCommand::Set(Switch::Off));
     let left = |window| desk.rect(window).left();
     assert!(left(first) < left(dialog) && left(dialog) < left(last));
+}
+
+#[test]
+fn a_dialog_is_seen_when_there_is_no_space_for_its_parent() {
+    let (mut desk, output) = desk();
+    let parent = desk.open();
+    let dialog = desk.open_dialog(parent);
+    let area = Rect::new(0, 0, 300, 20);
+    desk.apply(Input::OutputChanged {
+        output,
+        area,
+        usable: area,
+    });
+    desk.apply(Input::Configured(Settings {
+        gaps: Gaps {
+            outer: 10,
+            ..Gaps::default()
+        },
+        ..Settings::default()
+    }));
+    let plan = desk.plan(desk.state.current_workspace());
+    assert_eq!(plan.placement(parent), None);
+    assert!(desk.is_visible(dialog));
 }

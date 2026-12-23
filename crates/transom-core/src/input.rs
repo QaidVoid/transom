@@ -91,6 +91,10 @@ pub struct NewWindow {
     /// Where it floats. Without a choice, a dialog is centered above its
     /// parent, and others cover as little as possible.
     pub spot: Option<Spot>,
+    /// Whether it is maximized.
+    pub is_maximized: bool,
+    /// Whether it is fullscreen.
+    pub is_fullscreen: bool,
 }
 
 impl Default for NewWindow {
@@ -104,6 +108,8 @@ impl Default for NewWindow {
             size: None,
             floating: None,
             spot: None,
+            is_maximized: false,
+            is_fullscreen: false,
         }
     }
 }
@@ -194,9 +200,55 @@ pub enum Action {
         /// What happens to it.
         command: FloatCommand,
     },
+    /// Turns a state of a window on or off. The states do not change each
+    /// other, and none of them changes the place of the window.
+    SetState {
+        /// The window, or the focused one.
+        window: Option<WindowId>,
+        /// The state.
+        state: WindowState,
+        /// What happens to it.
+        switch: Switch,
+    },
     /// Gives the focus to the floating window that had it last, or to the
     /// tiled one if a floating one has it now.
     FocusOtherLayer,
+}
+
+/// Something that a window can be, apart from where its place is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    /// It fills the space that panels leave free. A tiled one does so while
+    /// no other tile was used after it.
+    Maximized,
+    /// It fills its output and covers the panels, while no other tile was
+    /// used after it. Floating windows that are used after it lie above it.
+    Fullscreen,
+    /// It is not shown and has no space, and neither do its dialogs. One that
+    /// comes back is the selected window.
+    Minimized,
+}
+
+/// A way to change something that is on or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// Turns it on.
+    On,
+    /// Turns it off.
+    Off,
+    /// Turns it on when it is off, and off when it is on.
+    Toggle,
+}
+
+impl Switch {
+    /// What it is afterward.
+    pub(crate) fn apply(self, now: bool) -> bool {
+        match self {
+            Self::On => true,
+            Self::Off => false,
+            Self::Toggle => !now,
+        }
+    }
 }
 
 /// Who caused something.

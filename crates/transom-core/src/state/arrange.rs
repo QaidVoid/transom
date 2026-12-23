@@ -1,8 +1,10 @@
 //! Where the windows of a workspace go.
 
+use std::collections::BTreeSet;
+
 use super::{State, Window};
 use crate::{
-    floating::{Spot, free_place, in_order, sized, within_reach},
+    floating::{FloatCommand, Spot, free_place, in_order, sized, within_reach},
     geometry::{Point, Rect},
     id::{WindowId, WorkspaceId},
     input::Changes,
@@ -36,7 +38,11 @@ impl State {
         plan.clear();
         if self.workspaces.contains_key(&id) {
             self.arrange_tiles(id, plan);
+            let hidden = plan.placements.iter().filter(|tile| !tile.is_visible);
+            let hidden: BTreeSet<_> = hidden.map(|tile| tile.window).collect();
+            self.maximize_tile(id, plan);
             self.arrange_floating(id, plan);
+            self.make_fullscreen(id, &hidden, plan);
         }
     }
 
@@ -61,8 +67,23 @@ impl State {
         layout.arrange(&scene.arrangement(), plan);
     }
 
+    /// Puts the tile that was used last above the others when it is maximized.
+    fn maximize_tile(&self, id: WorkspaceId, plan: &mut Plan) {
+        let last = self.last_tile(id);
+        let maximized = last.filter(|window| self.windows[window].is_maximized);
+        let area = self.usable(id);
+        if let Some(window) = maximized.filter(|_| !area.is_empty()) {
+            plan.hide_and_remove(window);
+            plan.placements.push(Placement {
+                window,
+                rect: area,
+                is_visible: true,
+            });
+        }
+    }
+
     /// Adds the floating windows above the tiles. A dialog can be seen only
-    /// when its parent can.
+    /// when its parent can, or when there is no space for the parent.
     pub(super) fn arrange_floating(&self, id: WorkspaceId, plan: &mut Plan) {
         let area = self.usable(id);
         if area.is_empty() {
@@ -71,20 +92,105 @@ impl State {
         for window in self.stacked(id) {
             let parent = self.windows[&window].parent;
             let is_visible = parent.is_none_or(|parent| {
-                let mut others = plan.placements.iter();
-                others.any(|other| other.window == parent && other.is_visible)
+                let placement = plan.placement(parent);
+                placement.is_none_or(|placement| placement.is_visible)
             });
+            let is_maximized = self.windows[&window].is_maximized && self.is_covering(window);
+            let rect = if is_maximized {
+                area
+            } else {
+                self.floating_rect(window, area)
+            };
             plan.placements.push(Placement {
                 window,
-                rect: self.floating_rect(window, area),
+                rect,
                 is_visible,
             });
         }
+        self.hide_covered(&mut plan.placements);
+    }
+
+    /// Hides what lies below a maximized floating window.
+    fn hide_covered(&self, placements: &mut [Placement]) {
+        let covers = |placement: &Placement| {
+            let window = &self.windows[&placement.window];
+            let covers = window.is_floating && window.is_maximized;
+            covers && placement.is_visible && self.is_covering(placement.window)
+        };
+        let below = placements.iter().rposition(covers).unwrap_or(0);
+        for placement in &mut placements[..below] {
+            placement.is_visible = false;
+        }
+    }
+
+    /// Puts the fullscreen window above everything except its dialogs and the
+    /// floating windows that were used after it. The tiles that the layout
+    /// hides stay hidden.
+    fn make_fullscreen(&self, id: WorkspaceId, hidden: &BTreeSet<WindowId>, plan: &mut Plan) {
+        let output = self.workspaces[&id].output;
+        let Some(area) = output.map(|output| self.outputs[&output].area) else {
+            return;
+        };
+        let mut above = BTreeSet::new();
+        let fullscreen = self.by_use(id).find(|window| {
+            let is_it = self.windows[window].is_fullscreen;
+            above.insert(*window);
+            is_it
+        });
+        let fullscreen = fullscreen.filter(|window| self.is_covering(*window) && !area.is_empty());
+        let Some(window) = fullscreen else {
+            return;
+        };
+
+        above.insert(window);
+        let is_above = |placement: &Placement| {
+            let mut line = self.ancestors(placement.window);
+            placement.window != window && line.any(|other| above.contains(&other))
+        };
+        let mut above: Vec<_> = plan.placements.iter().copied().filter(is_above).collect();
+        plan.placements.retain(|placement| !is_above(placement));
+        plan.hide_and_remove(window);
+        plan.fullscreen = Some(window);
+        plan.placements.push(Placement {
+            window,
+            rect: area,
+            is_visible: true,
+        });
+        for index in 0..above.len() {
+            let parent = self.windows[&above[index].window].parent;
+            let mut below = above[..index].iter();
+            let is_below_seen = parent.is_none_or(|parent| {
+                parent == window || below.any(|other| other.window == parent && other.is_visible)
+            });
+            above[index].is_visible = is_below_seen && !hidden.contains(&above[index].window);
+        }
+        self.hide_covered(&mut above);
+        plan.placements.append(&mut above);
+    }
+
+    /// Whether neither a tile nor a window that this one belongs to was used
+    /// after it. A maximized or fullscreen one covers the others that long.
+    pub(super) fn is_covering(&self, id: WindowId) -> bool {
+        let mut used_after = self
+            .by_use(self.windows[&id].home)
+            .take_while(|other| *other != id);
+        used_after.all(|other| {
+            let mut line = self.ancestors(id);
+            self.windows[&other].is_floating && !line.any(|window| window == other)
+        })
+    }
+
+    /// The tile that was used last.
+    pub(super) fn last_tile(&self, id: WorkspaceId) -> Option<WindowId> {
+        self.by_use(id)
+            .find(|window| !self.windows[window].is_floating)
     }
 
     /// The floating windows of a workspace from the lowest to the highest.
     pub(super) fn stacked(&self, id: WorkspaceId) -> Vec<WindowId> {
-        in_order(&self.workspaces[&id].stack, |window| {
+        let stack = self.workspaces[&id].stack.iter().copied();
+        let stack: Vec<_> = stack.filter(|window| self.is_present(*window)).collect();
+        in_order(&stack, |window| {
             let parents = self.ancestors(window);
             parents
                 .skip(1)
@@ -142,14 +248,12 @@ impl State {
     }
 
     pub(super) fn scene(&self, id: WorkspaceId) -> Scene {
-        let workspace = &self.workspaces[&id];
-        let is_tiled = |id: &&WindowId| !self.windows[id].is_floating;
-        let mut tiled = workspace.windows.iter().filter(is_tiled);
-        let info = |id: &WindowId| WindowInfo {
-            id: *id,
-            min: self.windows[id].limits.min,
+        let info = |id: WindowId| WindowInfo {
+            id,
+            min: self.windows[&id].limits.min,
         };
-        let mut windows: Vec<_> = tiled.clone().map(info).collect();
+        let tiled = self.by_use(id).filter(|id| !self.windows[id].is_floating);
+        let mut windows: Vec<_> = tiled.map(info).collect();
         windows.sort_unstable_by_key(|window| window.id);
         let gaps = self.settings.gaps;
         let (area, gap) = gaps.apply(self.usable(id), windows.len());
@@ -157,7 +261,7 @@ impl State {
             area,
             gap,
             windows,
-            focused: tiled.next_back().copied(),
+            focused: self.last_tile(id),
         }
     }
 
@@ -175,21 +279,27 @@ impl State {
         }
     }
 
-    /// Brings the tiled window that was used last into view on every
-    /// workspace. When a dialog is selected, this is its parent.
-    pub(super) fn reveal_selected(&mut self, changes: &mut Changes) {
-        let is_tiled = |id: &&WindowId| !self.windows[id].is_floating;
-        let selected: Vec<_> = self
-            .workspaces
-            .iter()
-            .filter(|(_, workspace)| workspace.output.is_some())
-            .filter_map(|(id, workspace)| {
-                let window = workspace.windows.iter().rev().find(is_tiled)?;
-                Some((*id, *window))
-            })
-            .collect();
-        for (id, window) in selected {
-            self.command(id, LayoutCommand::Reveal(window), changes);
+    /// Brings the tile that was used last into view on every workspace. When a
+    /// dialog is selected, this is its parent. A selected floating window that
+    /// a maximized one covers is raised.
+    pub(super) fn bring_into_view(&mut self, changes: &mut Changes) {
+        let hosted = self.workspaces.iter();
+        let hosted = hosted.filter(|(_, workspace)| workspace.output.is_some());
+        let hosted: Vec<_> = hosted.map(|(id, _)| *id).collect();
+        for id in hosted {
+            if let Some(window) = self.last_tile(id) {
+                self.command(id, LayoutCommand::Reveal(window), changes);
+            }
+            let selected = self.selected_window(id);
+            let floating = selected.filter(|window| self.windows[window].is_floating);
+            if let Some(window) = floating {
+                let mut above = self.stacked(id).into_iter().rev();
+                let mut above = above.by_ref().take_while(|other| *other != window);
+                let is_covered = above.any(|other| self.windows[&other].is_maximized);
+                if is_covered {
+                    self.float(window, FloatCommand::Raise, changes);
+                }
+            }
         }
     }
 }

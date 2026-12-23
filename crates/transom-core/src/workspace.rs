@@ -40,11 +40,6 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// The window that gets the focus when the workspace does.
-    pub fn selected(&self) -> Option<WindowId> {
-        self.windows.last().copied()
-    }
-
     /// The layout of its windows.
     pub fn layout(&self) -> LayoutKind {
         if self.is_floating {

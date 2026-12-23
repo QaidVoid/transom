@@ -345,6 +345,9 @@ pub struct Plan {
     /// Whether a result for exactly this arrangement is still missing. The
     /// placements are the last good ones.
     pub waiting: bool,
+    /// The window that is fullscreen now. It and those after it lie above the
+    /// panels.
+    pub fullscreen: Option<WindowId>,
 }
 
 impl Plan {
@@ -355,6 +358,16 @@ impl Plan {
         self.boundaries.clear();
         self.overflow = false;
         self.waiting = false;
+        self.fullscreen = None;
+    }
+
+    /// Takes one window out and hides all others.
+    pub(crate) fn hide_and_remove(&mut self, window: WindowId) {
+        self.placements
+            .retain(|placement| placement.window != window);
+        for placement in &mut self.placements {
+            placement.is_visible = false;
+        }
     }
 
     /// The placement of a window.
@@ -372,8 +385,8 @@ pub struct Placement {
     pub window: WindowId,
     /// The space that it should fill.
     pub rect: Rect,
-    /// Whether any of it can be seen. One that is behind a tab or out of view
-    /// cannot.
+    /// Whether any of it can be seen. One that is behind a tab, out of view
+    /// or below a window that covers everything cannot.
     pub is_visible: bool,
 }
 

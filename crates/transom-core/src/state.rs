@@ -75,6 +75,12 @@ pub struct Window {
     pub spot: Option<Spot>,
     /// The size that its program gave it.
     pub size: Option<Size>,
+    /// Whether it fills the space that panels leave free.
+    pub is_maximized: bool,
+    /// Whether it fills its output.
+    pub is_fullscreen: bool,
+    /// Whether it is out of the way until somebody brings it back.
+    pub is_minimized: bool,
     /// The size that its program likes when it floats.
     natural: Option<Size>,
     /// Whether it floats or not because somebody said so.
@@ -131,7 +137,7 @@ impl State {
             Input::WindowSized { window, size } => {
                 self.update(window, &mut changes, |window| {
                     window.size = Some(size);
-                    if window.is_floating {
+                    if window.is_floating && !window.is_maximized && !window.is_fullscreen {
                         window.natural = Some(size);
                     }
                 })?;
@@ -147,7 +153,7 @@ impl State {
             } => self.act(action, origin, &permissions, &mut changes)?,
         }
         self.settle(&mut changes);
-        self.reveal_selected(&mut changes);
+        self.bring_into_view(&mut changes);
         self.find_spots(&mut changes);
         changes.focus = before != (self.active, self.focused_window());
         Ok(changes)
@@ -196,9 +202,15 @@ impl State {
         self.windows.get(&id)
     }
 
+    /// The window that has the focus when its workspace does. Minimized ones
+    /// never have it.
+    pub fn selected_window(&self, id: WorkspaceId) -> Option<WindowId> {
+        self.by_use(id).next()
+    }
+
     /// The window that has the focus.
     pub fn focused_window(&self) -> Option<WindowId> {
-        self.workspaces[&self.current_workspace()].selected()
+        self.selected_window(self.current_workspace())
     }
 
     fn act(
@@ -279,13 +291,20 @@ impl State {
                 let window = self.find_window(window, allowed)?;
                 self.float(window, command, changes);
             }
+            Action::SetState {
+                window,
+                state,
+                switch,
+            } => {
+                let window = self.find_window(window, allowed)?;
+                self.set_state(window, state, switch, changes);
+            }
             Action::FocusOtherLayer => {
                 let id = self.find_existing(&WorkspaceRef::Current, allowed)?;
-                let windows = &self.workspaces[&id].windows;
                 let floats = |id: &WindowId| self.windows[id].is_floating;
-                let now = windows.last().is_some_and(floats);
-                let other = windows.iter().rev().find(|window| floats(window) != now);
-                if let Some(other) = other.copied() {
+                let now = self.selected_window(id).is_some_and(|id| floats(&id));
+                let other = self.by_use(id).find(|window| floats(window) != now);
+                if let Some(other) = other {
                     self.select(other);
                 }
             }

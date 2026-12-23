@@ -7,7 +7,7 @@ use crate::{
     floating::{FloatCommand, dragged, within_reach},
     geometry::{Direction, Point, Rect, nearest_center},
     id::{WindowId, WorkspaceId},
-    input::{Changes, NewWindow, Origin, Refusal},
+    input::{Changes, NewWindow, Origin, Refusal, Switch, WindowState},
     layout::{Group, Layout, Length, Plan, Step, Target as Place, WindowCommand},
     permission::Allowed,
 };
@@ -54,6 +54,9 @@ impl State {
             parent,
             is_floating: false,
             spot: new.spot,
+            is_maximized: new.is_maximized,
+            is_fullscreen: new.is_fullscreen,
+            is_minimized: false,
             size: None,
             natural: new.size,
             has_own_placement: new.floating.is_some(),
@@ -134,7 +137,7 @@ impl State {
                 return Err(Refusal::NestedTooDeep);
             }
         }
-        let was_selected = self.workspaces[&home].selected() == Some(id);
+
         self.window_mut(id).parent = None;
         let family = self.family(&[id]);
         let window = self.window_mut(id);
@@ -147,9 +150,7 @@ impl State {
                 if !self.windows[&id].has_own_placement {
                     self.set_floating(id, true);
                 }
-                if was_selected {
-                    self.select(id);
-                }
+                self.use_parents(&family, target);
             }
             None => window.has_own_placement = true,
         }
@@ -167,6 +168,21 @@ impl State {
         let workspace = self.workspace_mut(home);
         workspace.windows.retain(|window| !line.contains(window));
         workspace.windows.extend(line);
+    }
+
+    /// Restores that whoever used a window also used the ones it belongs to.
+    fn use_parents(&mut self, windows: &BTreeSet<WindowId>, home: WorkspaceId) {
+        let order = self.workspaces[&home].windows.clone();
+        for id in order.iter().filter(|id| windows.contains(id)) {
+            let mut line: Vec<_> = self.ancestors(*id).skip(1).collect();
+            line.reverse();
+            let used = &mut self.workspace_mut(home).windows;
+            let place = |used: &[WindowId], id| used.iter().position(|other| *other == id);
+            line.retain(|parent| place(used, *parent) < place(used, *id));
+            used.retain(|window| !line.contains(window));
+            let at = place(used, *id).unwrap_or(used.len());
+            used.splice(at..at, line);
+        }
     }
 
     pub(super) fn send_window(
@@ -248,11 +264,24 @@ impl State {
         near: Option<WindowId>,
     ) {
         let scene = self.scene(target);
-        let mut tiled = self.workspaces[&target].windows.iter().rev();
-        let last = tiled.find(|id| !self.windows[id].is_floating && !group.windows.contains(id));
-        let near = Place::Default(near.or(last.copied()));
+        let last = self
+            .by_use(target)
+            .find(|id| !self.windows[id].is_floating && !group.windows.contains(id));
+        let near = Place::Default(near.or(last));
         let layout = &mut self.workspace_mut(target).layout;
         layout.insert(group, near, &scene.arrangement());
+    }
+
+    /// The windows of a workspace that are not minimized, the one that was
+    /// used last first.
+    pub(super) fn by_use(&self, id: WorkspaceId) -> impl Iterator<Item = WindowId> {
+        let windows = self.workspaces[&id].windows.iter().rev();
+        windows.copied().filter(|id| self.is_present(*id))
+    }
+
+    /// Whether neither the window nor one that it belongs to is minimized.
+    pub(super) fn is_present(&self, id: WindowId) -> bool {
+        self.ancestors(id).all(|id| !self.windows[&id].is_minimized)
     }
 
     /// Whether a window floats when nobody chose anything for it.
@@ -292,12 +321,16 @@ impl State {
         let home = self.windows[&id].home;
         let area = self.usable(home);
         let window = self.windows[&id].clone();
-        let (stack, order) = (self.workspaces[&home].stack.clone(), self.stacked(home));
+        let is_free = !window.is_maximized && !window.is_fullscreen;
+        let can_move = is_floating && is_free && !area.is_empty();
+        let stack_before = self.workspaces[&home].stack.clone();
         match command {
-            FloatCommand::Set(floating) => self.choose_floating(id, floating),
-            FloatCommand::Toggle => self.choose_floating(id, !is_floating),
+            FloatCommand::Set(switch) => {
+                self.window_mut(id).has_own_placement = true;
+                self.set_floating(id, switch.apply(is_floating));
+            }
             FloatCommand::Place(spot) => self.window_mut(id).spot = Some(spot),
-            FloatCommand::MoveBy(by) if is_floating && !area.is_empty() => {
+            FloatCommand::MoveBy(by) if can_move => {
                 let old = self.floating_rect(id, area);
                 let at = Point {
                     x: old.left().saturating_add(by.x),
@@ -305,13 +338,14 @@ impl State {
                 };
                 self.move_floating(id, old, within_reach(at, old.size(), area), area);
             }
-            FloatCommand::ResizeBy { x, y, by } if is_floating && !area.is_empty() => {
+            FloatCommand::ResizeBy { x, y, by } if can_move => {
                 let old = self.floating_rect(id, area);
                 let new = dragged(old, [x, y], by, self.windows[&id].limits);
                 self.window_mut(id).grips = [x, y];
                 self.move_floating(id, old, new, area);
             }
             FloatCommand::Raise | FloatCommand::Lower if is_floating => {
+                let order = self.stacked(home);
                 let mut line: Vec<_> = self.ancestors(id).collect();
                 line.reverse();
                 line.retain(|window| self.windows[window].is_floating);
@@ -323,22 +357,51 @@ impl State {
                     0
                 };
                 stack.splice(place..place, line);
+                if self.stacked(home) == order {
+                    self.workspace_mut(home).stack.clone_from(&stack_before);
+                }
             }
             _ => {}
         }
-        if order == self.stacked(home) {
-            self.workspace_mut(home).stack = stack;
-            if window == self.windows[&id] {
-                return;
-            }
+        if self.windows[&id] == window && self.workspaces[&home].stack == stack_before {
+            return;
         }
         changes.windows = true;
         self.touch(home, changes);
     }
 
-    pub(super) fn choose_floating(&mut self, id: WindowId, floating: bool) {
-        self.window_mut(id).has_own_placement = true;
-        self.set_floating(id, floating);
+    pub(super) fn set_state(
+        &mut self,
+        id: WindowId,
+        state: WindowState,
+        switch: Switch,
+        changes: &mut Changes,
+    ) {
+        let window = &self.windows[&id];
+        let home = window.home;
+        let is_on = match state {
+            WindowState::Maximized => window.is_maximized,
+            WindowState::Fullscreen => window.is_fullscreen,
+            WindowState::Minimized => !self.is_present(id),
+        };
+        let turn_on = switch.apply(is_on);
+        if turn_on == is_on {
+            return;
+        }
+        match state {
+            WindowState::Maximized => self.window_mut(id).is_maximized = turn_on,
+            WindowState::Fullscreen => self.window_mut(id).is_fullscreen = turn_on,
+            WindowState::Minimized if turn_on => self.window_mut(id).is_minimized = true,
+            WindowState::Minimized => {
+                let line: Vec<_> = self.ancestors(id).collect();
+                for window in line {
+                    self.window_mut(window).is_minimized = false;
+                }
+                self.select(id);
+            }
+        }
+        changes.windows = true;
+        self.touch(home, changes);
     }
 
     pub(super) fn move_floating(&mut self, id: WindowId, old: Rect, new: Rect, area: Rect) {
@@ -390,7 +453,7 @@ impl State {
     }
 
     pub(super) fn step(&mut self, id: WorkspaceId, step: Step) {
-        let Some(from) = self.workspaces[&id].selected() else {
+        let Some(from) = self.selected_window(id) else {
             return;
         };
         let mut plan = Plan::default();

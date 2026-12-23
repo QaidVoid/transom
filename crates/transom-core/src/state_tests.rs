@@ -5,8 +5,8 @@ use crate::layout::Layout;
 use crate::{
     Action, ActionKind, Allowed, Change, Changes, Direction, FixedWorkspace, FloatCommand, Gaps,
     Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId, OutputIdentity,
-    OutputRef, Permissions, Plan, Rect, Refusal, Settings, Size, Step, ViewChange, WindowCommand,
-    WindowId, WorkspaceId, WorkspaceRef,
+    OutputRef, Permissions, Plan, Rect, Refusal, Settings, Size, Step, Switch, ViewChange,
+    WindowCommand, WindowId, WindowState, WorkspaceId, WorkspaceRef,
 };
 
 /// A state that is checked after every input.
@@ -98,16 +98,23 @@ impl Desk {
 
             placed.sort_by_key(|placement| placement.window);
             let mut windows = workspace.windows.clone();
+            let covers_all = self.plan(*id).fullscreen;
+            let last_tile = state.last_tile(*id);
+            windows.retain(|id| state.is_present(*id));
             windows.retain(|id| match state.windows[id].is_floating {
+                _ if covers_all == Some(*id) => true,
                 true => has_floating,
+                false if state.windows[id].is_maximized && Some(*id) == last_tile => has_floating,
                 false => has_tiles,
             });
             windows.sort();
-            assert!(
-                placed
-                    .iter()
-                    .map(|placement| &placement.window)
-                    .eq(&windows)
+            let placed: Vec<_> = placed.iter().map(|placement| placement.window).collect();
+            assert_eq!(
+                placed,
+                windows,
+                "{:?} {:?}",
+                state.usable(*id),
+                state.windows
             );
         }
     }
@@ -157,6 +164,18 @@ impl Desk {
             is_virtual,
         }));
         changes.new_output.unwrap()
+    }
+
+    pub(crate) fn open_as(&mut self, window: NewWindow) -> WindowId {
+        self.apply(Input::WindowOpened(window)).new_window.unwrap()
+    }
+
+    pub(crate) fn set(&mut self, window: WindowId, state: WindowState, switch: Switch) -> Changes {
+        self.act(Action::SetState {
+            window: Some(window),
+            state,
+            switch,
+        })
     }
 
     pub(crate) fn unplug(&mut self, output: OutputId) -> Changes {
@@ -807,9 +826,14 @@ fn every_action(output: OutputId) -> Vec<Action> {
             layout: LayoutKind::Monocle,
         },
         Action::FocusOtherLayer,
+        Action::SetState {
+            window: None,
+            state: WindowState::Maximized,
+            switch: Switch::On,
+        },
         Action::Float {
             window: None,
-            command: FloatCommand::Toggle,
+            command: FloatCommand::Set(Switch::Toggle),
         },
     ]
 }
@@ -1181,6 +1205,279 @@ fn panels_that_cover_everything_leave_no_place_for_windows() {
     assert_eq!(desk.state.focused_window(), Some(window));
 }
 
+fn screen() -> Rect {
+    Rect::new(0, 0, 1920, 1080)
+}
+
+/// A desk with a panel at the top, and the space below it.
+fn desk_with_panel() -> (Desk, Rect) {
+    let mut desk = Desk::with_fixed(&[1, 2]);
+    let output = desk.plug("A");
+    let usable = Rect::new(0, 40, 1920, 1040);
+    desk.apply(Input::OutputChanged {
+        output,
+        area: screen(),
+        usable,
+    });
+    (desk, usable)
+}
+
+#[test]
+fn a_window_that_leaves_its_states_in_any_order_is_where_it_was() {
+    use WindowState::{Fullscreen, Maximized, Minimized};
+    let orders = [
+        [Maximized, Fullscreen, Minimized],
+        [Maximized, Minimized, Fullscreen],
+        [Fullscreen, Maximized, Minimized],
+        [Fullscreen, Minimized, Maximized],
+        [Minimized, Maximized, Fullscreen],
+        [Minimized, Fullscreen, Maximized],
+    ];
+    for floating in [false, true] {
+        for enter in orders {
+            for leave in orders {
+                let (mut desk, usable) = desk_with_panel();
+                desk.open();
+                let window = desk.open_as(NewWindow {
+                    floating: Some(floating),
+                    size: Some(Size {
+                        width: 300,
+                        height: 200,
+                    }),
+                    ..NewWindow::default()
+                });
+                let before = desk.plan(desk.state.current_workspace());
+                for state in enter {
+                    desk.set(window, state, Switch::On);
+                }
+                for (index, state) in leave.into_iter().enumerate() {
+                    let is_on = |state| leave[index..].contains(&state);
+                    let plan = desk.plan(desk.state.current_workspace());
+                    let expected = if is_on(Minimized) {
+                        None
+                    } else if is_on(Fullscreen) {
+                        Some(screen())
+                    } else {
+                        Some(usable)
+                    };
+                    let rect = plan.placement(window).map(|placement| placement.rect);
+                    assert_eq!(rect, expected, "{enter:?} {leave:?}");
+                    let is_fullscreen = rect == Some(screen());
+                    assert_eq!(plan.fullscreen, is_fullscreen.then_some(window));
+                    desk.set(window, state, Switch::Off);
+                }
+                let after = desk.plan(desk.state.current_workspace());
+                assert_eq!(after, before, "{enter:?} {leave:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_fullscreen_window_used_last_covers_its_output_with_its_dialog() {
+    let (mut desk, _) = desk_with_panel();
+    let windows = [desk.open(), desk.open()];
+    for window in windows {
+        desk.set(window, WindowState::Fullscreen, Switch::On);
+    }
+    let dialog = desk.open_as(NewWindow {
+        parent: Some(windows[0]),
+        ..NewWindow::default()
+    });
+    let shown = |desk: &Desk| {
+        let plan = desk.plan(desk.state.current_workspace());
+        let visible = plan.placements.iter().filter(|other| other.is_visible);
+        let visible: Vec<_> = visible.map(|other| other.window).collect();
+        (plan.fullscreen, visible)
+    };
+    assert_eq!(shown(&desk), (Some(windows[0]), vec![windows[0], dialog]));
+
+    desk.act(Action::Focus(Step::Toward(Direction::Right)));
+    desk.act(Action::FocusOtherLayer);
+    desk.act(Action::Focus(Step::Toward(Direction::Right)));
+    assert_eq!(shown(&desk), (Some(windows[1]), vec![windows[1]]));
+
+    desk.apply(Input::WindowClosed(windows[1]));
+    assert_eq!(shown(&desk), (Some(windows[0]), vec![windows[0], dialog]));
+}
+
+#[test]
+fn a_floating_window_opens_above_a_fullscreen_one_without_changing_it() {
+    let (mut desk, _) = desk_with_panel();
+    let below = desk.open_as(NewWindow {
+        floating: Some(true),
+        ..NewWindow::default()
+    });
+    let game = desk.open();
+    desk.set(game, WindowState::Fullscreen, Switch::On);
+    let terminal = desk.open_as(NewWindow {
+        floating: Some(true),
+        ..NewWindow::default()
+    });
+    assert_eq!(desk.rect(game), screen());
+    let visible = |desk: &Desk| [below, game, terminal].map(|window| desk.is_visible(window));
+    assert_eq!(visible(&desk), [false, true, true]);
+    desk.act(Action::FocusOtherLayer);
+    assert_eq!(desk.state.focused_window(), Some(game));
+    assert_eq!(visible(&desk), [false, true, false]);
+}
+
+#[test]
+fn a_tile_that_is_used_after_a_maximized_one_is_visible() {
+    let (mut desk, usable) = desk_with_panel();
+    let maximized = desk.open();
+    desk.set(maximized, WindowState::Maximized, Switch::On);
+    assert_eq!(desk.rect(maximized), usable);
+    let other = desk.open();
+    assert!(desk.is_visible(other));
+    assert_eq!(desk.rect(other).left(), desk.rect(maximized).right());
+    desk.act(Action::Focus(Step::First));
+    assert_eq!(desk.rect(maximized), usable);
+    assert!(!desk.is_visible(other));
+}
+
+#[test]
+fn a_maximized_floating_window_stays_so_below_the_others() {
+    let (mut desk, usable) = desk_with_panel();
+    let mut open = || {
+        desk.open_as(NewWindow {
+            floating: Some(true),
+            size: Some(Size {
+                width: 300,
+                height: 200,
+            }),
+            ..NewWindow::default()
+        })
+    };
+    let (first, maximized, last) = (open(), open(), open());
+    desk.set(maximized, WindowState::Maximized, Switch::On);
+    assert_eq!(desk.rect(maximized), usable);
+    let visible = |desk: &Desk| [first, last].map(|window| desk.is_visible(window));
+    assert_eq!(visible(&desk), [false, true]);
+
+    desk.apply(Input::WindowClosed(last));
+    desk.set(maximized, WindowState::Minimized, Switch::On);
+    assert_eq!(desk.state.focused_window(), Some(first));
+    desk.set(maximized, WindowState::Minimized, Switch::Off);
+    assert_eq!(desk.state.focused_window(), Some(maximized));
+    assert!(!desk.is_visible(first));
+    desk.apply(Input::WindowClosed(maximized));
+    assert!(desk.is_visible(first));
+}
+
+#[test]
+fn minimizing_moves_the_focus_on_and_leaves_no_space() {
+    let (mut desk, _) = desk_with_panel();
+    let windows = [desk.open(), desk.open(), desk.open()];
+    let dialog = desk.open_as(NewWindow {
+        parent: Some(windows[2]),
+        ..NewWindow::default()
+    });
+    let column = desk.rect(windows[2]);
+    desk.set(windows[2], WindowState::Minimized, Switch::On);
+    let plan = desk.plan(desk.state.current_workspace());
+    assert_eq!(plan.placements.len(), 2);
+    assert_eq!(desk.state.focused_window(), Some(windows[1]));
+
+    for window in &windows[..2] {
+        desk.set(*window, WindowState::Minimized, Switch::On);
+    }
+    assert_eq!(desk.state.focused_window(), None);
+    let nothing = desk.try_apply(by_user(Action::CloseWindow(None)));
+    assert_eq!(nothing, Err(Refusal::NothingFocused));
+
+    for window in [windows[0], windows[1], dialog] {
+        desk.set(window, WindowState::Minimized, Switch::Off);
+    }
+    assert_eq!(desk.rect(windows[2]), column);
+    assert_eq!(desk.state.focused_window(), Some(dialog));
+}
+
+#[test]
+fn a_fullscreen_tile_moves_with_its_column_and_keeps_its_place() {
+    let (mut desk, _) = desk_with_panel();
+    let windows = [desk.open(), desk.open()];
+    desk.act(Action::Focus(Step::First));
+    desk.change(WindowCommand::Join);
+    let columns = |desk: &Desk| windows.map(|window| desk.rect(window));
+    let before = columns(&desk);
+    desk.set(windows[0], WindowState::Fullscreen, Switch::On);
+    for target in [2, 1] {
+        desk.act(Action::SendToWorkspace {
+            window: None,
+            whole_group: true,
+            workspace: number(target),
+            follow: true,
+        });
+        assert_eq!(windows.map(|window| desk.home(window)), [target; 2]);
+        assert_eq!(desk.rect(windows[0]), screen());
+    }
+    desk.set(windows[0], WindowState::Fullscreen, Switch::Off);
+    assert_eq!(columns(&desk), before);
+}
+
+#[test]
+fn a_minimized_window_that_starts_to_float_comes_back_floating() {
+    let (mut desk, _) = desk_with_panel();
+    let window = desk.open();
+    desk.set(window, WindowState::Minimized, Switch::On);
+    desk.act(Action::Float {
+        window: Some(window),
+        command: FloatCommand::Set(Switch::On),
+    });
+    desk.set(window, WindowState::Minimized, Switch::Off);
+    assert_eq!(
+        desk.rect(window).size(),
+        Size {
+            width: 960,
+            height: 520,
+        }
+    );
+}
+
+#[test]
+fn a_window_used_after_a_fullscreen_one_brings_its_dialogs() {
+    let (mut desk, _) = desk_with_panel();
+    let floating = || NewWindow {
+        floating: Some(true),
+        ..NewWindow::default()
+    };
+    let window = desk.open_as(floating());
+    let game = desk.open();
+    desk.set(game, WindowState::Fullscreen, Switch::On);
+    let dialog = desk.open_as(NewWindow {
+        parent: Some(window),
+        select: false,
+        ..NewWindow::default()
+    });
+    desk.act(Action::FocusOtherLayer);
+    assert_eq!(desk.state.focused_window(), Some(window));
+    let plan = desk.plan(desk.state.current_workspace());
+    let order: Vec<_> = plan.placements.iter().map(|other| other.window).collect();
+    assert_eq!(order, [game, window, dialog]);
+    assert!(desk.is_visible(window) && desk.is_visible(dialog));
+}
+
+#[test]
+fn a_parent_that_is_named_late_comes_in_front_of_a_fullscreen_window() {
+    let (mut desk, _) = desk_with_panel();
+    let floating = || NewWindow {
+        floating: Some(true),
+        ..NewWindow::default()
+    };
+    let parent = desk.open_as(floating());
+    let game = desk.open();
+    desk.set(game, WindowState::Fullscreen, Switch::On);
+    let dialog = desk.open_as(floating());
+    desk.apply(Input::WindowOwned {
+        window: dialog,
+        parent: Some(parent),
+    });
+    assert_eq!(desk.state.focused_window(), Some(dialog));
+    let visible = [game, parent, dialog].map(|window| desk.is_visible(window));
+    assert_eq!(visible, [true; 3]);
+}
+
 #[test]
 fn a_window_made_smaller_and_larger_by_the_same_share_has_its_size_again() {
     for (kind, floats) in [
@@ -1209,7 +1506,7 @@ fn a_window_made_smaller_and_larger_by_the_same_share_has_its_size_again() {
             });
             desk.act(Action::Float {
                 window,
-                command: FloatCommand::Set(floats),
+                command: FloatCommand::Set(if floats { Switch::On } else { Switch::Off }),
             });
             let before = desk.rect(middle).size();
             for by in [-100_000, 100_000, 50_000, -50_000] {

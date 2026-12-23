@@ -65,11 +65,13 @@ pub enum ActionKind {
     Float,
     /// [`Action::FocusOtherLayer`]
     FocusOtherLayer,
+    /// [`Action::SetState`]
+    SetState,
 }
 
 impl ActionKind {
     /// Every kind of action.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::ShowWorkspace,
         Self::SendToWorkspace,
         Self::ReorderWorkspace,
@@ -84,6 +86,7 @@ impl ActionKind {
         Self::SetLayout,
         Self::Float,
         Self::FocusOtherLayer,
+        Self::SetState,
     ];
 }
 
@@ -105,6 +108,7 @@ impl Action {
             Self::SetLayout { .. } => ActionKind::SetLayout,
             Self::Float { .. } => ActionKind::Float,
             Self::FocusOtherLayer => ActionKind::FocusOtherLayer,
+            Self::SetState { .. } => ActionKind::SetState,
         }
     }
 }

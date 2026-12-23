@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::{
     geometry::{Axis, Point, Rect, Size},
     id::WindowId,
+    input::Switch,
     layout::Length,
 };
 
@@ -101,9 +102,7 @@ impl Limits {
 pub enum FloatCommand {
     /// Makes a window float, or tiles it. It keeps its place in the layout
     /// while it floats, and its spot while it is tiled.
-    Set(bool),
-    /// Makes a tiled window float, and tiles a floating one.
-    Toggle,
+    Set(Switch),
     /// Gives it a new spot.
     Place(Spot),
     /// Moves it to the right and down.
