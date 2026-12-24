@@ -11,8 +11,8 @@ use smithay::{
         pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
         tablet::TabletSeatHandler,
     },
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Logical, Point, SERIAL_COUNTER},
+    reexports::wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
+    utils::{Logical, Point, SERIAL_COUNTER, Serial},
 };
 use transom_config::{Answer, Press};
 use transom_core::{Direction, Input, OutputId, WindowId};
@@ -41,6 +41,9 @@ pub(crate) struct Pointer {
     target: Option<Target>,
     /// The buttons whose press a client may know about.
     held: Vec<u32>,
+    /// The client whose surfaces all get the pointer although a button is held,
+    /// because it opened a menu with that one.
+    roams: Option<Client>,
     /// What the model believes that the pointer is over.
     over: Option<(OutputId, Option<WindowId>)>,
     /// How far the wheel turned towards the next step, for each axis.
@@ -137,6 +140,7 @@ impl Pointer {
             handle: seat.add_pointer(),
             target: None,
             held: Vec::new(),
+            roams: None,
             over: None,
             turned: [0; 2],
         }
@@ -158,7 +162,7 @@ impl State {
             }
         }
         let (output, hit) = self.hit(location);
-        let is_free = self.pointer.held.is_empty();
+        let is_free = self.pointer.held.is_empty() && self.popups.owner().is_none();
         let over = output.map(|output| (output, hit.window));
         let target = self.target(hit.surface);
         self.point_at(target, location, now);
@@ -206,10 +210,14 @@ impl State {
 
     /// The surface that gets the pointer when `below` is under it. While a
     /// button is held, that is the one on which it was pressed, or none when
-    /// that one is gone.
-    fn target(&mut self, below: Option<Target>) -> Option<Target> {
-        if self.pointer.held.is_empty() {
-            return below;
+    /// that one is gone. While a menu is open, only its client gets it.
+    fn target(&self, below: Option<Target>) -> Option<Target> {
+        let is_held = !self.pointer.held.is_empty();
+        let roams = self.pointer.roams.clone().filter(|_| is_held);
+        if roams.is_some() || !is_held {
+            let owner = roams.or_else(|| self.popups.owner());
+            let is_allowed = |(surface, _): &Target| owner.is_none() || surface.client() == owner;
+            return below.filter(is_allowed);
         }
         let (holder, origin) = self.pointer.target.clone()?;
         if !targets::can_be_seen(&holder) {
@@ -248,7 +256,8 @@ impl State {
         let serial = SERIAL_COUNTER.next_serial();
         let time = input_time(now);
         let is_alive = |(surface, _): &Target| surface.is_alive();
-        if target.is_none() && self.pointer.target.as_ref().is_some_and(is_alive) {
+        let had_it = self.pointer.target.as_ref().is_some_and(is_alive);
+        if target.is_none() && had_it && handle.is_grabbed() {
             handle.unset_grab(self, serial, time);
         }
         self.pointer.target.clone_from(&target);
@@ -259,6 +268,19 @@ impl State {
         };
         handle.motion(self, target, &event);
         handle.frame(self);
+    }
+
+    /// Lets the pointer go to every surface of a client that opens a menu, even
+    /// though the button with which it was opened is still held.
+    pub(crate) fn let_pointer_go(&mut self, client: Option<Client>, serial: Serial) {
+        let holder = self.pointer.target.as_ref();
+        let holder = holder.and_then(|(surface, _)| surface.client());
+        if !self.pointer.held.is_empty() && holder.is_some() && holder == client {
+            self.pointer.roams = client;
+            let handle = self.pointer.handle.clone();
+            handle.unset_grab(self, serial, input_time(self.windows.now()));
+            handle.frame(self);
+        }
     }
 
     /// Handles a button that goes down or up. `code` is that of the kernel.
@@ -273,8 +295,12 @@ impl State {
                 false => ButtonState::Released,
             };
             let handle = self.pointer.handle.clone();
+            let serial = SERIAL_COUNTER.next_serial();
+            let target = self.pointer.target.as_ref();
+            self.presses
+                .note(serial, target.map(|(surface, _)| surface));
             let event = ButtonEvent {
-                serial: SERIAL_COUNTER.next_serial(),
+                serial,
                 time: input_time(now),
                 button: code,
                 state,
@@ -305,8 +331,9 @@ impl State {
         {
             Answer::Pass => {
                 if self.pointer.held.is_empty() {
-                    self.click();
+                    self.click(now);
                 }
+                self.pointer.roams = None;
                 self.pointer.held.push(code);
                 true
             }
@@ -318,9 +345,16 @@ impl State {
         }
     }
 
-    /// Picks the window below the pointer.
-    fn click(&mut self) {
+    /// Closes the menus that are not below the pointer, and picks the window
+    /// that is.
+    fn click(&mut self, now: Duration) {
         let hit = self.cursor.location().map(|location| self.hit(location));
+        let owner = self.popups.owner();
+        let surface = hit.as_ref().and_then(|(_, hit)| hit.surface.as_ref());
+        if owner.is_some() && surface.and_then(|(surface, _)| surface.client()) != owner {
+            self.dismiss_grabs();
+            self.aim(now);
+        }
         if let Some((Some(output), hit)) = hit {
             self.windows.tell(Input::Pointer {
                 output,

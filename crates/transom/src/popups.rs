@@ -1,0 +1,404 @@
+//! Menus and other short-lived surfaces that belong to a window.
+
+use smithay::{
+    backend::renderer::{element::Kind, gles::GlesRenderer},
+    reexports::{
+        wayland_protocols::xdg::shell::server::{
+            xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
+            xdg_wm_base,
+        },
+        wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
+    },
+    utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
+    wayland::shell::xdg::{PopupSurface, PositionerState},
+};
+use tracing::debug;
+use transom_core::OutputId;
+
+use crate::{
+    compositor::State,
+    render::{self, Element},
+    targets::{self, Targets},
+    windows::{self, Windows},
+};
+
+/// All popups, from the oldest to the newest. Each one follows its parent.
+#[derive(Debug, Default)]
+pub(crate) struct Popups {
+    list: Vec<Popup>,
+    /// The window that had the focus when the first grab began.
+    focus: Option<WlSurface>,
+}
+
+#[derive(Debug)]
+struct Popup {
+    surface: PopupSurface,
+    /// The surface that it was opened from, which can be another popup.
+    parent: WlSurface,
+    /// The window that it belongs to in the end.
+    window: WlSurface,
+    /// Whether it takes the keyboard and closes with a click elsewhere.
+    has_grab: bool,
+}
+
+impl Popups {
+    fn find(&self, surface: &WlSurface) -> Option<&Popup> {
+        let mut list = self.list.iter();
+        list.find(|popup| popup.surface.wl_surface() == surface)
+    }
+
+    /// The window that a popup belongs to.
+    pub(crate) fn window_of(&self, surface: &WlSurface) -> Option<&WlSurface> {
+        Some(&self.find(surface)?.window)
+    }
+
+    /// The surfaces of all popups with the windows that they belong to.
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = (&WlSurface, &WlSurface)> + Clone {
+        let list = self.list.iter();
+        list.map(|popup| (popup.surface.wl_surface(), &popup.window))
+    }
+
+    /// The newest popup with a grab.
+    fn top(&self) -> Option<&Popup> {
+        self.list.iter().rfind(|popup| popup.has_grab)
+    }
+
+    /// The only client that gets the pointer, if a popup wants that.
+    pub(crate) fn owner(&self) -> Option<Client> {
+        self.top()?.surface.wl_surface().client()
+    }
+
+    /// The popup that has the keyboard.
+    pub(crate) fn focused(&self) -> Option<&WlSurface> {
+        let mut grabs = self.list.iter().rev().filter(|popup| popup.has_grab);
+        let shown = grabs.find(|popup| targets::can_be_seen(popup.surface.wl_surface()));
+        shown.map(|popup| popup.surface.wl_surface())
+    }
+
+    /// Where a surface begins, counted from the window that it belongs to. For
+    /// a window, that is zero.
+    fn offset(&self, surface: &WlSurface) -> Point<i32, Logical> {
+        let mut offset = Point::default();
+        let mut next = self.find(surface);
+        while let Some(popup) = next {
+            let place = popup.surface.with_committed_state(|state| {
+                let geometry = state.map(|state| state.geometry);
+                geometry.unwrap_or_default().loc
+            });
+            offset += place;
+            next = self.find(&popup.parent);
+        }
+        offset
+    }
+
+    /// Closes the popups that fit, together with all that were opened from
+    /// them. Returns whether there were any.
+    fn dismiss(&mut self, is_it: impl Fn(&Popup) -> bool) -> bool {
+        let mut gone: Vec<Popup> = Vec::new();
+        for popup in std::mem::take(&mut self.list) {
+            let mut parents = gone.iter().map(|parent| parent.surface.wl_surface());
+            if is_it(&popup) || parents.any(|parent| *parent == popup.parent) {
+                gone.push(popup);
+            } else {
+                self.list.push(popup);
+            }
+        }
+        for popup in gone.iter().rev() {
+            popup.surface.send_popup_done();
+        }
+        !gone.is_empty()
+    }
+
+    /// Adds everything that is seen of popups on an output.
+    pub(crate) fn elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        windows: &Windows,
+        output: OutputId,
+        scale: f64,
+        elements: &mut Vec<Element<'_>>,
+    ) {
+        for popup in self.list.iter().rev() {
+            if let Some(at) = self.place(popup, windows, output, scale) {
+                let surface = popup.surface.wl_surface();
+                let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
+                elements.extend(parts.into_iter().map(Element::from));
+            }
+        }
+    }
+
+    /// Notes what the pointer can hit, in the order of
+    /// [`elements`](Self::elements).
+    pub(crate) fn aim(
+        &self,
+        windows: &Windows,
+        output: OutputId,
+        scale: f64,
+        targets: &mut Targets,
+    ) {
+        for popup in self.list.iter().rev() {
+            let place = self.place(popup, windows, output, scale);
+            let id = windows.id_of(&popup.window);
+            if let Some((at, id)) = place.zip(id) {
+                targets.add_surface(id, popup.surface.wl_surface(), at, None);
+            }
+        }
+    }
+
+    /// Where the surface of a popup begins on an output, if its window is
+    /// shown there.
+    fn place(
+        &self,
+        popup: &Popup,
+        windows: &Windows,
+        output: OutputId,
+        scale: f64,
+    ) -> Option<Point<i32, Physical>> {
+        let (_, window) = windows
+            .place(&popup.window)
+            .filter(|(place, _)| *place == output)?;
+        let surface = popup.surface.wl_surface();
+        let at = window + self.offset(surface) - windows::geometry(surface).loc;
+        Some(at.to_f64().to_physical(scale).to_i32_round())
+    }
+}
+
+impl State {
+    pub(crate) fn add_popup(&mut self, surface: PopupSurface) {
+        let parent = surface.get_parent_surface();
+        let window = parent.as_ref().and_then(|parent| {
+            let window = self.popups.window_of(parent);
+            let is_window = self.windows.is_window(parent);
+            window.or(is_window.then_some(parent)).cloned()
+        });
+        match parent.zip(window) {
+            Some((parent, window)) => self.popups.list.push(Popup {
+                surface,
+                parent,
+                window,
+                has_grab: false,
+            }),
+            None => surface.send_popup_done(),
+        }
+    }
+
+    /// Follows a popup that its client closed or took the picture away from.
+    pub(crate) fn remove_popup(&mut self, surface: &WlSurface) {
+        let Some(window) = self.popups.window_of(surface).cloned() else {
+            return;
+        };
+        let list = &mut self.popups.list;
+        list.retain(|popup| popup.surface.wl_surface() != surface);
+        self.dismiss_popups(|popup| popup.parent == *surface);
+        self.change(self.windows.output_of(&window));
+    }
+
+    /// Follows a commit of the main surface of a popup.
+    pub(crate) fn commit_popup(&mut self, surface: &WlSurface) {
+        let Some(popup) = self.popups.find(surface) else {
+            return;
+        };
+        if popup.surface.get_parent_surface().is_none() {
+            self.remove_popup(surface);
+        } else if !popup.surface.is_initial_configure_sent() {
+            let popup = &popup.surface;
+            let positioner = popup.with_pending_state(|state| state.positioner);
+            self.arrange(popup, positioner);
+            if let Err(error) = popup.send_configure() {
+                debug!(%error, "a popup was not placed");
+            }
+        }
+    }
+
+    /// Follows a client that wants its popup to have another place.
+    pub(crate) fn move_popup(
+        &mut self,
+        surface: &PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
+        if self.popups.find(surface.wl_surface()).is_some() {
+            self.arrange(surface, positioner);
+            surface.send_repositioned(token);
+        }
+    }
+
+    /// Places the popups again that want to follow their windows.
+    pub(crate) fn follow_windows(&self) {
+        for popup in &self.popups.list {
+            let popup = &popup.surface;
+            let positioner = popup.with_committed_state(|state| {
+                let positioner = state.map(|state| state.positioner);
+                positioner.filter(|positioner| positioner.reactive)
+            });
+            if let Some(positioner) = positioner {
+                self.arrange(popup, positioner);
+                if let Err(error) = popup.send_pending_configure() {
+                    debug!(%error, "a popup was not placed again");
+                }
+            }
+        }
+    }
+
+    /// Decides where a popup goes, so that it lies on the output that shows
+    /// its window. The client learns it with the next configure.
+    fn arrange(&self, popup: &PopupSurface, positioner: PositionerState) {
+        let visible = self.popups.find(popup.wl_surface()).and_then(|popup| {
+            let (output, window) = self.windows.place(&popup.window)?;
+            let mut screens = self.screens.iter();
+            let size = screens.find(|screen| screen.id == output)?.bounds().size;
+            let parent = window + self.popups.offset(&popup.parent);
+            let start = Point::default() - parent;
+            Some(Rectangle::new(start, size.to_i32_floor()))
+        });
+        popup.with_pending_state(|state| {
+            state.positioner = positioner;
+            state.geometry = fit(sane(positioner), visible);
+        });
+    }
+
+    /// Lets a popup have the keyboard and close with a click elsewhere, when
+    /// its client asks for that because of something that the user did.
+    pub(crate) fn grab_popup(&mut self, surface: &PopupSurface, serial: Serial) {
+        let surface = surface.wl_surface();
+        let Some(popup) = self.popups.find(surface) else {
+            return;
+        };
+        let client = surface.client();
+        let top = self.popups.top().map(|top| top.surface.wl_surface());
+        let is_on_top = top.is_none_or(|top| *top == popup.parent);
+        if !is_on_top && self.popups.owner() == client {
+            surface.post_error(
+                xdg_wm_base::Error::NotTheTopmostPopup,
+                "the parent of a popup with a grab has to be the topmost one",
+            );
+            return;
+        }
+        let is_first = top.is_none();
+        let has_focus = self.windows.focused() == Some(&popup.window);
+        if !is_on_top || !has_focus || !self.presses.has(serial, client.as_ref()) {
+            debug!("a popup without a reason was refused");
+            self.dismiss_popups(|popup| popup.surface.wl_surface() == surface);
+            return;
+        }
+        let mut list = self.popups.list.iter_mut();
+        if let Some(popup) = list.find(|popup| popup.surface.wl_surface() == surface) {
+            popup.has_grab = true;
+        }
+        if is_first {
+            self.popups.focus = self.windows.focused().cloned();
+        }
+        self.let_pointer_go(client, SERIAL_COUNTER.next_serial());
+    }
+
+    /// Closes all popups of a window.
+    pub(crate) fn dismiss_popups_of(&mut self, window: &WlSurface) {
+        self.dismiss_popups(|popup| popup.window == *window);
+    }
+
+    /// Closes all popups with a grab.
+    pub(crate) fn dismiss_grabs(&mut self) {
+        self.dismiss_popups(|popup| popup.has_grab);
+    }
+
+    /// Closes the popups with a grab when another window got the focus.
+    pub(crate) fn check_grabs(&mut self) {
+        let is_lost = self.popups.focus.as_ref() != self.windows.focused();
+        if is_lost && self.popups.top().is_some() {
+            self.dismiss_grabs();
+        }
+    }
+
+    fn dismiss_popups(&mut self, is_it: impl Fn(&Popup) -> bool) {
+        if self.popups.dismiss(is_it) {
+            for screen in &mut self.screens {
+                screen.change();
+            }
+        }
+    }
+}
+
+/// The largest distance or length that a client is believed to mean.
+const LARGEST: i32 = u16::MAX as i32;
+
+/// The same popup without numbers that nobody can calculate with.
+fn sane(mut positioner: PositionerState) -> PositionerState {
+    let length = |length: i32| length.clamp(1, LARGEST);
+    let place = |place: i32| place.clamp(-LARGEST, LARGEST);
+    let PositionerState {
+        rect_size: size,
+        anchor_rect: anchor,
+        offset,
+        ..
+    } = &mut positioner;
+    *size = Size::from((length(size.w), length(size.h)));
+    anchor.size = Size::from((length(anchor.size.w), length(anchor.size.h)));
+    for point in [&mut anchor.loc, offset] {
+        *point = Point::from((place(point.x), place(point.y)));
+    }
+    positioner
+}
+
+/// Places a popup into `visible`, as far as its client allows that. Both are
+/// relative to the parent. Without `visible`, it goes where the client wants it
+/// first.
+///
+/// The protocol wants a popup back on its first side when it does not fit on
+/// the other one either. When it would be cut off there, this still tries the
+/// other side together with the remaining adjustments.
+fn fit(
+    positioner: PositionerState,
+    visible: Option<Rectangle<i32, Logical>>,
+) -> Rectangle<i32, Logical> {
+    let Some(visible) = visible else {
+        return positioner.get_geometry();
+    };
+    let first = positioner.get_unconstrained_geometry(visible);
+    if visible.contains_rect(first) {
+        return first;
+    }
+    let (x, y) = (ConstraintAdjustment::FlipX, ConstraintAdjustment::FlipY);
+    let allowed = positioner.constraint_adjustment;
+    let flips = [x, y, x | y].into_iter();
+    let mut others = flips
+        .filter(|flip| allowed.contains(*flip))
+        .map(|flip| flipped(positioner, flip).get_unconstrained_geometry(visible));
+    let fitting = others.find(|place| visible.contains_rect(*place));
+    fitting.unwrap_or(first)
+}
+
+/// The same popup on the other side of its anchor.
+fn flipped(mut positioner: PositionerState, flip: ConstraintAdjustment) -> PositionerState {
+    let turn = |side: u32| {
+        let turns = [
+            (ConstraintAdjustment::FlipX, ACROSS_X),
+            (ConstraintAdjustment::FlipY, ACROSS_Y),
+        ];
+        let turns = turns.iter().filter(|(axis, _)| flip.contains(*axis));
+        turns.fold(side, |side, (_, across)| {
+            let index = usize::try_from(side).ok();
+            index
+                .and_then(|index| across.get(index))
+                .map_or(side, |it| *it)
+        })
+    };
+    if let Ok(anchor) = Anchor::try_from(turn(positioner.anchor_edges.into())) {
+        positioner.anchor_edges = anchor;
+    }
+    if let Ok(gravity) = Gravity::try_from(turn(positioner.gravity.into())) {
+        positioner.gravity = gravity;
+    }
+    positioner
+}
+
+/// The other side for each side of a rectangle, from left to right. Sides have
+/// the numbers of the protocol: none, top, bottom, left, right, top left,
+/// bottom left, top right and bottom right.
+const ACROSS_X: [u32; 9] = [0, 1, 2, 4, 3, 7, 8, 5, 6];
+
+/// The same from top to bottom.
+const ACROSS_Y: [u32; 9] = [0, 2, 1, 3, 4, 6, 5, 8, 7];
+
+#[cfg(test)]
+#[path = "popups_tests.rs"]
+mod tests;

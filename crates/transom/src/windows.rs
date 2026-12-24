@@ -274,6 +274,24 @@ impl Windows {
             .map(|window| window.toplevel.wl_surface())
     }
 
+    pub(crate) fn is_window(&self, surface: &WlSurface) -> bool {
+        self.position(surface).is_some()
+    }
+
+    /// The name of an open window in the model.
+    pub(crate) fn id_of(&self, surface: &WlSurface) -> Option<WindowId> {
+        self.list[self.position(surface)?].id
+    }
+
+    /// The output that shows a window, and where the window begins on it,
+    /// without its shadow and the line around it.
+    pub(crate) fn place(&self, surface: &WlSurface) -> Option<(OutputId, Point<i32, Logical>)> {
+        let window = &self.list[self.position(surface)?];
+        let (id, shown) = self.scene.find(window.id?)?;
+        let (_, inside) = self.areas(window, shown, self.model.output(id)?);
+        Some((id, inside.loc))
+    }
+
     /// Follows a commit of the main surface of a window.
     pub(crate) fn commit(&mut self, surface: &WlSurface) {
         let Some(index) = self.position(surface) else {
@@ -774,6 +792,19 @@ impl Windows {
         output: &transom_core::Output,
         scale: f64,
     ) -> (Space, Point<i32, Physical>) {
+        let (outside, inside) = self.areas(window, shown, output);
+        let picture = geometry(window.toplevel.wl_surface());
+        let at = (inside.loc - picture.loc).to_f64().to_physical(scale);
+        (Space::new(outside, inside, scale), at.to_i32_round())
+    }
+
+    /// The areas of a window on an output, with and without the line around it.
+    fn areas(
+        &self,
+        window: &Window,
+        shown: &Shown,
+        output: &transom_core::Output,
+    ) -> (Rectangle<i32, Logical>, Rectangle<i32, Logical>) {
         let picture = geometry(window.toplevel.wl_surface());
         let taken = framed(picture.size, shown.border);
         let given = shown.placement.rect;
@@ -792,9 +823,7 @@ impl Windows {
             Rectangle::new(rect.loc - origin, rect.size)
         };
         let inside = on_output(content(covered, shown.border));
-        let at = (inside.loc - picture.loc).to_f64().to_physical(scale);
-        let space = Space::new(on_output(covered), inside, scale);
-        (space, at.to_i32_round())
+        (on_output(covered), inside)
     }
 
     /// Notes what the pointer can hit on an output, in the order of
@@ -986,6 +1015,11 @@ impl Windows {
         questions.chain(self.transactions.deadline()).min()
     }
 
+    /// The time of the last call of [`elapse`](Self::elapse).
+    pub(crate) fn now(&self) -> Duration {
+        self.now
+    }
+
     /// Notes the present time, and marks the clients that did not answer.
     pub(crate) fn elapse(&mut self, now: Duration) {
         self.now = now;
@@ -1168,13 +1202,15 @@ fn last_acknowledged(states: &SurfaceData) -> Option<Serial> {
     Some(data.ok()?.last_acked.as_ref()?.serial)
 }
 
-/// The part of a surface that is the window, without shadows.
-fn geometry(surface: &WlSurface) -> Rectangle<i32, Logical> {
+/// The part of a surface that is the window or the popup, without shadows.
+pub(crate) fn geometry(surface: &WlSurface) -> Rectangle<i32, Logical> {
     let given = with_states(surface, |states| {
         let mut state = states.cached_state.get::<SurfaceCachedState>();
         state.current().geometry
     });
-    given.unwrap_or_else(|| bbox_from_surface_tree(surface, (0, 0)))
+    let Rectangle { loc, size } = given.unwrap_or_else(|| bbox_from_surface_tree(surface, (0, 0)));
+    let sane = |place: i32| place.clamp(-LARGEST, LARGEST);
+    Rectangle::new((sane(loc.x), sane(loc.y)).into(), size)
 }
 
 /// The sizes that a client accepts, with the line around the window.

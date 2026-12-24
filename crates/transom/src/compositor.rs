@@ -70,6 +70,8 @@ use crate::{
     feedback,
     keyboard::Keyboard,
     pointer::{Pointer, Scroll},
+    popups::Popups,
+    presses::Presses,
     render::{self, DrawError, Element, Picture},
     screen::Screen,
     trust::{self, Pass, Source, Trust},
@@ -133,6 +135,8 @@ impl Compositor {
             trust: trust::Rules::new(),
             leaving: Vec::new(),
             windows,
+            popups: Popups::default(),
+            presses: Presses::default(),
             seats,
             keyboard,
             pointer,
@@ -301,6 +305,9 @@ impl Compositor {
     pub(crate) fn run(&mut self, now: Duration) -> Result<(), DrawError> {
         self.state.repeat_binds(now);
         let is_changed = self.settle(now);
+        if is_changed {
+            self.state.follow_windows();
+        }
         self.state.focus_keyboard();
         self.state.elapse(is_changed, now);
         self.state.aim(now);
@@ -408,11 +415,12 @@ impl Compositor {
             backend,
             screens,
             windows,
+            popups,
             cursor,
             ..
         } = &mut self.state;
         let screen = screens.iter().find(|screen| screen.id == id)?;
-        let elements = elements(backend.renderer(), screen, windows, cursor);
+        let elements = elements(backend.renderer(), screen, windows, popups, cursor);
         let picture = render::picture(backend.renderer(), &screen.output, &elements);
         Some(picture)
     }
@@ -423,10 +431,12 @@ fn elements<'a>(
     renderer: &mut GlesRenderer,
     screen: &Screen,
     windows: &'a Windows,
+    popups: &Popups,
     cursor: &mut Cursor,
 ) -> Vec<Element<'a>> {
     let mut elements = Vec::new();
     cursor.elements(renderer, screen.bounds(), screen.scale(), &mut elements);
+    popups.elements(renderer, windows, screen.id, screen.scale(), &mut elements);
     windows.elements(renderer, screen.id, screen.scale(), &mut elements);
     elements
 }
@@ -435,12 +445,18 @@ fn elements<'a>(
 fn surfaces<'a>(
     screen: &Screen,
     windows: &'a Windows,
+    popups: &'a Popups,
     cursor: &'a Cursor,
 ) -> impl Iterator<Item = &'a WlSurface> + use<'a> {
     let mut location = cursor.location().into_iter();
     let has_pointer = location.any(|location| screen.bounds().contains(location));
     let cursor = cursor.surface().filter(|_| has_pointer);
-    windows.surfaces(screen.id).chain(cursor)
+    let id = screen.id;
+    let popups = popups.surfaces().filter_map(move |(popup, window)| {
+        let is_here = windows.output_of(window) == Some(id);
+        is_here.then_some(popup)
+    });
+    windows.surfaces(id).chain(popups).chain(cursor)
 }
 
 /// Everything that requests of clients and input can change.
@@ -456,6 +472,8 @@ pub(crate) struct State {
     trust: trust::Rules,
     leaving: Vec<(Duration, GlobalId)>,
     pub(crate) windows: Windows,
+    pub(crate) popups: Popups,
+    pub(crate) presses: Presses,
     pub(crate) seats: SeatState<Self>,
     pub(crate) keyboard: Keyboard,
     pub(crate) pointer: Pointer,
@@ -511,6 +529,7 @@ impl State {
             screens,
             backend,
             windows,
+            popups,
             cursor,
             ..
         } = self;
@@ -518,7 +537,7 @@ impl State {
             if is_changed {
                 screen.change();
             }
-            let surfaces = surfaces(screen, windows, cursor);
+            let surfaces = surfaces(screen, windows, popups, cursor);
             screen.elapse(backend, surfaces, now);
         }
     }
@@ -529,15 +548,18 @@ impl State {
             screens,
             backend,
             windows,
+            popups,
             cursor,
             ..
         } = self;
         for screen in screens {
             if screen.is_due() && backend.is_ready() {
                 let (id, scale) = (screen.id, screen.scale());
-                windows.aim(id, scale, screen.coming_targets());
-                let elements = elements(backend.renderer(), screen, windows, cursor);
-                let surfaces = surfaces(screen, windows, cursor);
+                let targets = screen.coming_targets();
+                popups.aim(windows, id, scale, targets);
+                windows.aim(id, scale, targets);
+                let elements = elements(backend.renderer(), screen, windows, popups, cursor);
+                let surfaces = surfaces(screen, windows, popups, cursor);
                 screen.draw(backend, &elements, surfaces, now)?;
             }
         }
@@ -545,7 +567,7 @@ impl State {
     }
 
     /// Lets an output draw again.
-    fn change(&mut self, output: Option<OutputId>) {
+    pub(crate) fn change(&mut self, output: Option<OutputId>) {
         let mut screens = self.screens.iter_mut();
         if let Some(screen) = screens.find(|screen| Some(screen.id) == output) {
             screen.change();
@@ -558,6 +580,7 @@ impl State {
         if takes_picture_away(surface) {
             self.keep(surface);
             self.windows.leave(surface);
+            self.dismiss_popups_of(surface);
         }
         let picture = self.wait_for_buffer(surface);
         if let Some(barrier) = self.windows.hold(&root(surface), surface, &picture) {
@@ -667,12 +690,14 @@ impl CompositorHandler for State {
         let root = root(surface);
         if root == *surface {
             self.windows.commit(surface);
+            self.commit_popup(surface);
         }
         cursor::committed(surface);
         if self.cursor.surface() == Some(&root) {
             self.change_cursor();
         }
-        self.change(self.windows.output_of(&root));
+        let window = self.popups.window_of(&root).unwrap_or(&root);
+        self.change(self.windows.output_of(window));
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
@@ -727,6 +752,7 @@ impl XdgShellHandler for State {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.keep(surface.wl_surface());
         self.windows.remove(&surface);
+        self.dismiss_popups_of(surface.wl_surface());
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
@@ -777,18 +803,25 @@ impl XdgShellHandler for State {
         self.windows.answered(&client);
     }
 
-    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
-        surface.send_popup_done();
+    fn new_popup(&mut self, surface: PopupSurface, _: PositionerState) {
+        self.add_popup(surface);
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: Serial) {}
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.remove_popup(surface.wl_surface());
+    }
+
+    fn grab(&mut self, surface: PopupSurface, _: WlSeat, serial: Serial) {
+        self.grab_popup(&surface, serial);
+    }
 
     fn reposition_request(
         &mut self,
-        _surface: PopupSurface,
-        _positioner: PositionerState,
-        _token: u32,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
     ) {
+        self.move_popup(&surface, positioner, token);
     }
 }
 

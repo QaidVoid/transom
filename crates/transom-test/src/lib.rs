@@ -10,7 +10,7 @@ mod harness;
 mod keyboard;
 mod pointer;
 
-pub use client::{Client, Configure, GpuBuffer, GpuMemory, Sighting, Window};
+pub use client::{Client, Configure, GpuBuffer, GpuMemory, Popup, Position, Sighting, Window};
 pub use harness::{ClientId, Harness};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};
@@ -19,3 +19,6 @@ pub use transom::headless::{Counts, Picture, Scroll, ScrollAxis, ScrollSource, V
 pub use transom::trust::Source;
 pub use transom_core::OutputId;
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+pub use wayland_protocols::xdg::shell::client::xdg_positioner::{
+    Anchor, ConstraintAdjustment, Gravity,
+};

@@ -3,15 +3,17 @@ use std::collections::BTreeSet;
 use transom::headless::{Scroll, ScrollSource};
 use wayland_client::protocol::wl_pointer::{self, Axis, AxisRelativeDirection, AxisSource};
 
-use crate::Window;
+use crate::{Popup, Window};
 
-/// Something of a client that can have the pointer.
+/// Something of a client that can have the pointer or the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// The main surface of a window.
     Main(Window),
     /// The child of a window.
     Child(Window),
+    /// A popup.
+    Popup(Popup),
 }
 
 /// Something that the compositor told a client about the pointer. Positions
@@ -42,6 +44,10 @@ pub(crate) struct Pointer {
     pub(crate) events: Vec<PointerEvent>,
     /// The number of the last event with which a surface got the pointer.
     pub(crate) serial: u32,
+    /// The number of the last button.
+    pub(crate) press: Option<u32>,
+    /// The buttons that were held when the last surface lost the pointer.
+    carried: BTreeSet<u32>,
     /// What came since the last frame of events.
     frame: Vec<PointerEvent>,
     scroll: Option<Scroll>,
@@ -52,7 +58,7 @@ impl Pointer {
     pub(crate) fn forget(&mut self, place: Place) {
         if self.focus == Some(place) {
             self.focus = None;
-            self.held.clear();
+            self.carried.append(&mut self.held);
         }
     }
 
@@ -74,7 +80,7 @@ impl Pointer {
             }
             wl_pointer::Event::Leave { .. } => {
                 if self.focus.take().is_some() {
-                    self.held.clear();
+                    self.carried.append(&mut self.held);
                     self.frame.push(PointerEvent::Left);
                 }
             }
@@ -87,15 +93,23 @@ impl Pointer {
                 self.position = (surface_x, surface_y);
                 self.frame.push(PointerEvent::Moved(self.position));
             }
-            wl_pointer::Event::Button { button, state, .. } => {
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state,
+                ..
+            } => {
                 assert!(self.focus.is_some(), "a button without the pointer");
+                self.press = Some(serial);
                 match state.into_result().expect("the state is known") {
                     wl_pointer::ButtonState::Pressed => {
                         assert!(self.held.insert(button), "{button} is pressed twice");
+                        self.carried.remove(&button);
                         self.frame.push(PointerEvent::Pressed(button));
                     }
                     _ => {
-                        assert!(self.held.remove(&button), "{button} was not pressed");
+                        let is_known = self.held.remove(&button) | self.carried.remove(&button);
+                        assert!(is_known, "{button} was not pressed");
                         self.frame.push(PointerEvent::Released(button));
                     }
                 }

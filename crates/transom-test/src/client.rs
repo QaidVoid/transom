@@ -56,6 +56,8 @@ use wayland_protocols::{
         },
     },
     xdg::shell::client::{
+        xdg_popup::{self, XdgPopup},
+        xdg_positioner::{Anchor, ConstraintAdjustment, Gravity, XdgPositioner},
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
@@ -67,6 +69,28 @@ use crate::{KeyEvent, KeyModifiers, Place, PointerEvent, keyboard::Keyboard, poi
 /// Identifies a window of a [`Client`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window(usize);
+
+/// Identifies a popup of a [`Client`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Popup(usize);
+
+/// Where a client wants a popup, relative to the window or popup that it
+/// belongs to.
+#[derive(Debug, Clone, Copy)]
+pub struct Position {
+    /// The width and height of the popup.
+    pub size: (i32, i32),
+    /// The start and the size of the area next to which it opens.
+    pub area: ((i32, i32), (i32, i32)),
+    /// The side of the area at which it opens.
+    pub anchor: Anchor,
+    /// The direction in which it opens from there.
+    pub gravity: Gravity,
+    /// What the compositor may change when there is not enough space.
+    pub adjustments: ConstraintAdjustment,
+    /// Whether it should be placed again when its window moves.
+    pub is_reactive: bool,
+}
 
 /// What the compositor asked a window to be.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -551,7 +575,7 @@ impl Client {
     /// loses it without being told.
     pub fn destroy(&mut self, window: Window) {
         self.close(window);
-        self.state.keyboard.forget(window);
+        self.state.keyboard.forget(Place::Main(window));
         self.state.pointer.forget(Place::Main(window));
         self.state.windows[window.0].surface.destroy();
     }
@@ -594,6 +618,145 @@ impl Client {
         surface.damage_buffer(0, 0, width, height);
         surface.commit();
         parent.child = Some((surface, role));
+    }
+
+    /// Opens a popup. With `press`, it asks for the keyboard and gives this
+    /// number of a key or button as the reason.
+    pub fn open_popup(&mut self, parent: Place, position: Position, press: Option<u32>) -> Popup {
+        let handle = self.queue.handle();
+        let popup = Popup(self.state.popups.len());
+        let globals = &self.state.globals;
+        let parent = match parent {
+            Place::Popup(parent) => &self.state.popups[parent.0].role,
+            Place::Main(window) | Place::Child(window) => &self.state.windows[window.0].role,
+        };
+        let surface = bound(&globals.compositor).create_surface(&handle, ());
+        let role = bound(&globals.shell).get_xdg_surface(&surface, &handle, popup);
+        let positioner = self.positioner(position);
+        let menu = role.get_popup(Some(parent), &positioner, &handle, popup);
+        positioner.destroy();
+        if let Some(press) = press {
+            menu.grab(bound(&globals.seat), press);
+        }
+        surface.commit();
+        self.state.popups.push(PopupState {
+            surface,
+            role,
+            popup: menu,
+            next: ((0, 0), (0, 0)),
+            configure: None,
+            count: 0,
+            serial: 0,
+            acknowledged: None,
+            token: None,
+            is_dismissed: false,
+            frames: 0,
+        });
+        popup
+    }
+
+    fn positioner(&self, position: Position) -> XdgPositioner {
+        let shell = bound(&self.state.globals.shell);
+        let positioner = shell.create_positioner(&self.queue.handle(), ());
+        let ((x, y), (width, height)) = position.area;
+        positioner.set_size(position.size.0, position.size.1);
+        positioner.set_anchor_rect(x, y, width, height);
+        positioner.set_anchor(position.anchor);
+        positioner.set_gravity(position.gravity);
+        positioner.set_constraint_adjustment(position.adjustments);
+        if position.is_reactive {
+            positioner.set_reactive();
+        }
+        positioner
+    }
+
+    /// Says which part of the picture is the popup. The rest is its shadow.
+    pub fn set_popup_geometry(&mut self, popup: Popup, at: (i32, i32), size: (i32, i32)) {
+        let role = &self.state.popups[popup.0].role;
+        role.set_window_geometry(at.0, at.1, size.0, size.1);
+    }
+
+    /// Asks for another place for a popup. The compositor repeats `token` in
+    /// its answer.
+    pub fn move_popup(&mut self, popup: Popup, position: Position, token: u32) {
+        let positioner = self.positioner(position);
+        let popup = &self.state.popups[popup.0].popup;
+        popup.reposition(&positioner, token);
+        positioner.destroy();
+    }
+
+    /// Accepts the place of a popup and fills it with one color.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor has not sent a configure.
+    pub fn draw_popup(&mut self, popup: Popup, color: [u8; 3]) {
+        let handle = self.queue.handle();
+        let id = popup;
+        let popup = &mut self.state.popups[id.0];
+        let (_, (width, height)) = popup.configure.expect("the popup has a place");
+        if popup.acknowledged.replace(popup.serial) != Some(popup.serial) {
+            popup.role.ack_configure(popup.serial);
+        }
+        let mut picture = Pixels::new(width, height);
+        picture.fill((0, 0), (width, height), color);
+        let buffer = picture.buffer(bound(&self.state.globals.shm), &handle);
+        popup.surface.attach(Some(&buffer), 0, 0);
+        popup.surface.damage_buffer(0, 0, width, height);
+        popup.surface.frame(&handle, id);
+        popup.surface.commit();
+    }
+
+    /// The last place of a popup relative to its parent, and its size.
+    pub fn popup_place(&self, popup: Popup) -> Option<((i32, i32), (i32, i32))> {
+        self.state.popups[popup.0].configure
+    }
+
+    /// How often the compositor gave a popup a place.
+    pub fn popup_places(&self, popup: Popup) -> usize {
+        self.state.popups[popup.0].count
+    }
+
+    /// The token of the last answer to [`move_popup`](Self::move_popup).
+    pub fn popup_token(&self, popup: Popup) -> Option<u32> {
+        self.state.popups[popup.0].token
+    }
+
+    /// How often a popup was asked to draw again.
+    pub fn popup_frames(&self, popup: Popup) -> usize {
+        self.state.popups[popup.0].frames
+    }
+
+    /// Whether the compositor closed a popup.
+    pub fn is_dismissed(&self, popup: Popup) -> bool {
+        self.state.popups[popup.0].is_dismissed
+    }
+
+    /// Takes the picture of a popup away.
+    pub fn hide_popup(&mut self, popup: Popup) {
+        let surface = &self.state.popups[popup.0].surface;
+        surface.attach(None, 0, 0);
+        surface.commit();
+    }
+
+    /// Closes a popup together with its surface.
+    pub fn destroy_popup(&mut self, popup: Popup) {
+        self.state.keyboard.forget(Place::Popup(popup));
+        self.state.pointer.forget(Place::Popup(popup));
+        let popup = &self.state.popups[popup.0];
+        popup.popup.destroy();
+        popup.role.destroy();
+        popup.surface.destroy();
+    }
+
+    /// Expects that the compositor disconnects this client.
+    pub fn expect_to_be_lost(&mut self) {
+        self.state.may_be_lost = true;
+    }
+
+    /// The number of the last button or key that this client learned about.
+    pub fn last_press(&self) -> Option<u32> {
+        self.state.pointer.press.max(self.state.keyboard.press)
     }
 
     /// The surface that has the pointer, if it is one of this client, and the
@@ -664,8 +827,8 @@ impl Client {
         self.state.cursor_frames
     }
 
-    /// The window that has the keyboard, if it is one of this client.
-    pub fn keyboard_focus(&self) -> Option<Window> {
+    /// The surface that has the keyboard, if it is one of this client.
+    pub fn keyboard_focus(&self) -> Option<Place> {
         self.state.keyboard.focus
     }
 
@@ -738,6 +901,7 @@ fn bound<T>(global: &Option<T>) -> &T {
 struct State {
     globals: Globals,
     windows: Vec<WindowState>,
+    popups: Vec<PopupState>,
     buffers: Vec<Shared>,
     registry: Option<WlRegistry>,
     offers: Vec<Offer>,
@@ -765,6 +929,26 @@ enum Shared {
     Asked,
     Refused,
     Accepted(WlBuffer),
+}
+
+impl State {
+    /// What a surface is.
+    fn place(&self, surface: &WlSurface) -> Option<Place> {
+        let mut popups = (0..).map(Popup).zip(&self.popups);
+        let popup = popups.find(|(_, popup)| popup.surface == *surface);
+        let mut windows = (0..).map(Window).zip(&self.windows);
+        let window = || {
+            windows.find_map(|(id, window)| {
+                let child = window.child.as_ref().map(|(child, _)| child);
+                if window.surface == *surface {
+                    Some(Place::Main(id))
+                } else {
+                    (child == Some(surface)).then_some(Place::Child(id))
+                }
+            })
+        };
+        popup.map(|(id, _)| Place::Popup(id)).or_else(window)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -800,6 +984,23 @@ struct WindowState {
     sightings: Vec<Option<Sighting>>,
     picture: Pixels,
     child: Option<(WlSurface, WlSubsurface)>,
+}
+
+#[derive(Debug)]
+struct PopupState {
+    surface: WlSurface,
+    role: XdgSurface,
+    popup: XdgPopup,
+    /// What was said since the last configure.
+    next: ((i32, i32), (i32, i32)),
+    configure: Option<((i32, i32), (i32, i32))>,
+    /// The number of configures.
+    count: usize,
+    serial: u32,
+    acknowledged: Option<u32>,
+    token: Option<u32>,
+    is_dismissed: bool,
+    frames: usize,
 }
 
 /// A picture in the memory of a client.
@@ -984,6 +1185,64 @@ impl Dispatch<XdgSurface, Window> for State {
     }
 }
 
+impl Dispatch<XdgSurface, Popup> for State {
+    fn event(
+        state: &mut Self,
+        _: &XdgSurface,
+        event: xdg_surface::Event,
+        popup: &Popup,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            let popup = &mut state.popups[popup.0];
+            popup.configure = Some(popup.next);
+            popup.serial = serial;
+            popup.count += 1;
+        }
+    }
+}
+
+impl Dispatch<XdgPopup, Popup> for State {
+    fn event(
+        state: &mut Self,
+        _: &XdgPopup,
+        event: xdg_popup::Event,
+        popup: &Popup,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let popup = &mut state.popups[popup.0];
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => popup.next = ((x, y), (width, height)),
+            xdg_popup::Event::Repositioned { token } => popup.token = Some(token),
+            xdg_popup::Event::PopupDone => {
+                assert!(!popup.is_dismissed, "a popup is closed only once");
+                popup.is_dismissed = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, Popup> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        popup: &Popup,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.popups[popup.0].frames += 1;
+    }
+}
+
 impl Dispatch<WlCallback, Window> for State {
     fn event(
         state: &mut Self,
@@ -1054,14 +1313,11 @@ impl Dispatch<WlKeyboard, ()> for State {
         if state.globals.keyboard.as_ref() != Some(keyboard) {
             return;
         }
-        let window = match &event {
-            wl_keyboard::Event::Enter { surface, .. } => {
-                let mut windows = state.windows.iter();
-                windows.position(|window| window.surface == *surface)
-            }
+        let place = match &event {
+            wl_keyboard::Event::Enter { surface, .. } => state.place(surface),
             _ => None,
         };
-        state.keyboard.follow(event, window.map(Window));
+        state.keyboard.follow(event, place);
     }
 }
 
@@ -1089,17 +1345,7 @@ impl Dispatch<WlPointer, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         let place = match &event {
-            wl_pointer::Event::Enter { surface, .. } => {
-                let mut windows = (0..).map(Window).zip(&state.windows);
-                windows.find_map(|(id, window)| {
-                    let child = window.child.as_ref().map(|(child, _)| child);
-                    if window.surface == *surface {
-                        Some(Place::Main(id))
-                    } else {
-                        (child == Some(surface)).then_some(Place::Child(id))
-                    }
-                })
-            }
+            wl_pointer::Event::Enter { surface, .. } => state.place(surface),
             _ => None,
         };
         state.pointer.follow(event, place);
@@ -1121,6 +1367,7 @@ impl Dispatch<WlCallback, ()> for State {
 
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
+delegate_noop!(State: XdgPositioner);
 delegate_noop!(State: WlSubcompositor);
 delegate_noop!(State: WlSubsurface);
 delegate_noop!(State: WpCursorShapeDeviceV1);

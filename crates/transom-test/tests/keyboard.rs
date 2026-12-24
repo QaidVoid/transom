@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 use arbtest::arbitrary::{Result, Unstructured};
 use transom::headless::Headless;
 use transom_config::{Config, Start};
-use transom_test::{ClientId, Device, Harness, KeyEvent, VirtualOutput, Window};
+use transom_test::{ClientId, Device, Harness, KeyEvent, Place, VirtualOutput, Window};
 
 const ESCAPE: u32 = 1;
 const Q: u32 = 16;
@@ -75,7 +75,7 @@ fn open(harness: &mut Harness, client: ClientId) -> Window {
 fn listener(harness: &mut Harness) -> (ClientId, Window) {
     let client = harness.connect();
     let window = open(harness, client);
-    assert_eq!(harness[client].keyboard_focus(), Some(window));
+    assert_eq!(harness[client].keyboard_focus(), Some(Place::Main(window)));
     harness[client].take_key_events();
     (client, window)
 }

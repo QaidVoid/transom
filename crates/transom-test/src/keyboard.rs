@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fs::File, os::unix::fs::FileExt};
 use wayland_client::protocol::wl_keyboard::{self, KeyState, KeymapFormat};
 use xkbcommon::xkb::{self, Keycode};
 
-use crate::Window;
+use crate::Place;
 
 /// The distance between the codes of the kernel and those of XKB.
 const XKB_OFFSET: u32 = 8;
@@ -11,8 +11,8 @@ const XKB_OFFSET: u32 = 8;
 /// Something that the compositor told a client about a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyEvent {
-    /// This window got the keyboard.
-    Entered(Window),
+    /// This surface got the keyboard.
+    Entered(Place),
     /// The window with the keyboard lost it.
     Left,
     /// The key with this code of the kernel went down.
@@ -37,12 +37,14 @@ pub struct KeyModifiers {
 #[derive(Default)]
 pub(crate) struct Keyboard {
     state: Option<xkb::State>,
-    pub(crate) focus: Option<Window>,
+    pub(crate) focus: Option<Place>,
     pub(crate) held: BTreeSet<u32>,
     pub(crate) modifiers: KeyModifiers,
     pub(crate) typed: String,
     pub(crate) events: Vec<KeyEvent>,
     pub(crate) repeat: (i32, i32),
+    /// The number of the last key.
+    pub(crate) press: Option<u32>,
 }
 
 impl std::fmt::Debug for Keyboard {
@@ -56,9 +58,9 @@ impl std::fmt::Debug for Keyboard {
 }
 
 impl Keyboard {
-    /// Notes that a window is gone.
-    pub(crate) fn forget(&mut self, window: Window) {
-        if self.focus == Some(window) {
+    /// Notes that a surface is gone.
+    pub(crate) fn forget(&mut self, place: Place) {
+        if self.focus == Some(place) {
             self.leave();
         }
     }
@@ -69,8 +71,8 @@ impl Keyboard {
         self.modifiers = KeyModifiers::default();
     }
 
-    /// Follows an event. `window` is the one that it is about, if any.
-    pub(crate) fn follow(&mut self, event: wl_keyboard::Event, window: Option<Window>) {
+    /// Follows an event. `place` is the surface that it is about, if any.
+    pub(crate) fn follow(&mut self, event: wl_keyboard::Event, place: Option<Place>) {
         match event {
             wl_keyboard::Event::Keymap { format, fd, size } => {
                 let format = format.into_result().expect("the format is known");
@@ -91,16 +93,16 @@ impl Keyboard {
                 self.state = Some(xkb::State::new(&keymap.expect("the keymap is valid")));
             }
             wl_keyboard::Event::Enter { keys, .. } => {
-                assert_eq!(self.focus, None, "two windows have the keyboard");
-                let window = window.expect("the window exists");
-                self.focus = Some(window);
+                assert_eq!(self.focus, None, "two surfaces have the keyboard");
+                let place = place.expect("the surface exists");
+                self.focus = Some(place);
                 self.held = keys
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .map(|key| u32::from_ne_bytes(*key))
                     .collect();
-                self.events.push(KeyEvent::Entered(window));
+                self.events.push(KeyEvent::Entered(place));
             }
             wl_keyboard::Event::Leave { .. } => {
                 if self.focus.is_some() {
@@ -108,7 +110,10 @@ impl Keyboard {
                     self.events.push(KeyEvent::Left);
                 }
             }
-            wl_keyboard::Event::Key { key, state, .. } => {
+            wl_keyboard::Event::Key {
+                serial, key, state, ..
+            } => {
+                self.press = Some(serial);
                 assert!(self.focus.is_some(), "a key came without the keyboard");
                 match state.into_result().expect("the state is known") {
                     KeyState::Pressed => {

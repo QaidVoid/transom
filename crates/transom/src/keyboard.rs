@@ -262,6 +262,7 @@ impl State {
             Some((Answer::Pass, is_changed)) => {
                 let time = input_time(now);
                 let serial = SERIAL_COUNTER.next_serial();
+                self.presses.note(serial, handle.current_focus().as_ref());
                 handle.input_forward(self, code, state, serial, time, is_changed);
                 if is_changed {
                     self.keyboard.told = handle.modifier_state();
@@ -345,8 +346,9 @@ impl State {
 
     /// Gives the keyboard to the surface that should have it.
     pub(crate) fn focus_keyboard(&mut self) {
+        self.check_grabs();
         let handle = &self.keyboard.handle;
-        let owner = self.windows.focused().cloned();
+        let owner = self.popups.focused().or(self.windows.focused()).cloned();
         if handle.current_focus() != owner {
             self.give_keyboard(owner);
         }

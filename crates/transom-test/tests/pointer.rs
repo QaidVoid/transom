@@ -277,13 +277,13 @@ fn a_click_gives_the_keyboard_before_the_window_learns_about_the_button() {
     for (x, (client, window)) in [(10.0, windows[0]), (60.0, windows[1]), (10.0, windows[0])] {
         harness.point(x, 20.0);
         harness.press_button(LEFT);
-        assert_eq!(harness[client].keyboard_focus(), Some(window));
+        assert_eq!(harness[client].keyboard_focus(), Some(Place::Main(window)));
         harness.release_button(LEFT);
     }
     harness.point(51.0, 20.0);
     harness.press_button(LEFT);
     let (client, window) = windows[1];
-    assert_eq!(harness[client].keyboard_focus(), Some(window));
+    assert_eq!(harness[client].keyboard_focus(), Some(Place::Main(window)));
 }
 
 #[test]
@@ -291,13 +291,16 @@ fn the_focus_follows_a_pointer_that_moves_and_not_one_that_rests() {
     let mut harness = halves("follow", "focus_follows_pointer = true\n");
     let [left, right] = two(&mut harness);
     harness.point(60.0, 20.0);
-    assert_eq!(harness[right.0].keyboard_focus(), Some(right.1));
+    assert_eq!(
+        harness[right.0].keyboard_focus(),
+        Some(Place::Main(right.1))
+    );
     harness.point(10.0, 20.0);
-    assert_eq!(harness[left.0].keyboard_focus(), Some(left.1));
+    assert_eq!(harness[left.0].keyboard_focus(), Some(Place::Main(left.1)));
     let client = harness.connect();
     let window = open(&mut harness, client, GREEN);
     harness.show();
-    assert_eq!(harness[client].keyboard_focus(), Some(window));
+    assert_eq!(harness[client].keyboard_focus(), Some(Place::Main(window)));
 }
 
 #[test]

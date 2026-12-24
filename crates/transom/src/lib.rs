@@ -12,6 +12,8 @@ pub mod log;
 mod memory;
 mod nested;
 mod pointer;
+mod popups;
+mod presses;
 mod programs;
 mod render;
 mod scene;
