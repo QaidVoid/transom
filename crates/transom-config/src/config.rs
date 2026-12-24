@@ -5,15 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use transom_core::Settings;
 
-use crate::binds::Binds;
+use crate::{binds::Binds, rules::Rules};
 
 /// Everything that a user can configure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// The settings of the workspaces and layouts.
     pub settings: Settings,
     /// What the keys do.
     pub binds: Binds,
+    /// What happens to some windows without being asked for.
+    pub rules: Rules,
     /// The programs that can be started, by name.
     pub programs: BTreeMap<String, Program>,
     /// The names of the programs that start with the session, in their order.

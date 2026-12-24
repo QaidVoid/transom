@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+regex.workspace = true
 serde.workspace = true
 stav.workspace = true
 stav-caps.workspace = true

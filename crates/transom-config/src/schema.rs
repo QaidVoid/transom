@@ -17,6 +17,7 @@ use crate::{
     binds::{self, SourceBind, SourceModKey, SourceMode},
     config::{Config, Program},
     keys::Modifiers,
+    rules,
 };
 
 #[derive(Deserialize)]
@@ -31,6 +32,7 @@ pub(crate) struct Source {
     binds: BTreeMap<String, action::Source>,
     detailed_binds: BTreeMap<String, SourceBind>,
     modes: BTreeMap<String, SourceMode>,
+    rules: Vec<rules::Source>,
     programs: BTreeMap<String, Program>,
     startup: Vec<String>,
     env: BTreeMap<String, String>,
@@ -118,6 +120,8 @@ impl Source {
     /// compositor.
     pub(crate) fn into_config(self, evaluated: &Evaluated) -> Result<Config, Diagnostics> {
         let source = self;
+        let mut errors = Vec::new();
+        let rules = rules::read(source.rules, evaluated, &mut errors);
         let mut reader = binds::Reader {
             evaluated,
             main: Modifiers {
@@ -125,7 +129,7 @@ impl Source {
                 alt: matches!(source.mod_key, SourceModKey::Alt),
                 ..Modifiers::default()
             },
-            errors: Vec::new(),
+            errors,
         };
         let binds = binds::Source {
             chord_timeout_ms: source.chord_timeout_ms,
@@ -156,6 +160,7 @@ impl Source {
                 tile: tile.into(),
             },
             binds,
+            rules,
             programs: source.programs,
             startup: source.startup,
             env: source.env,

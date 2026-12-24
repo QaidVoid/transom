@@ -27,6 +27,9 @@ struct Config {
   modes:                 Map<Str, Mode> = {} block mode
   ## How long a chord waits for its next keys, in milliseconds.
   chord_timeout_ms:      Int where 100..=60000 = 2000
+  ## What happens to some windows without being asked for. When several rules
+  ## say something about the same thing, the last one counts.
+  rules:                 List<WindowRule> = []
   ## Programs that Transom starts, by a name of your choice.
   programs:              Map<Str, Program> = {} block program
   ## The names of the programs that start with the session, in this order.
@@ -53,6 +56,78 @@ struct FixedWorkspace {
 }
 
 type ModKey = super | alt
+
+## What happens to some windows without being asked for.
+struct WindowRule {
+  ## The windows that it is about. One of these has to fit. Without any, it is
+  ## about every window.
+  windows: List<WindowMatch> = []
+  ## Windows that it is not about, although they fit.
+  except:  List<WindowMatch> = []
+  ## How a window opens. This applies once.
+  open:    Opening = {}
+  ## In which state a window has to be for `live`.
+  when:    WindowState = {}
+  ## What holds as long as the window is there and in the state of `when`.
+  live:    Living = {}
+}
+
+## A description of windows. Everything that is given has to fit. The texts
+## are regular expressions for the whole text, so `.*Chromium` fits a title
+## that ends with it.
+struct WindowMatch {
+  ## The name of the application, such as `org.mozilla.firefox`.
+  app_id:        Option<Str>
+  title:         Option<Str>
+  ## A name that some programs give to their kinds of windows.
+  tag:           Option<Str>
+  ## Whether the program uses X11.
+  x11:           Option<Bool>
+  ## Only windows that open in this many seconds after the session started.
+  first_seconds: Option<Int where 1..=86400>
+}
+
+## How a window opens. What is left out stays as it would be.
+struct Opening {
+  ## Where it opens. An output is given as `on(named("DP-1"))`.
+  workspace:  Option<Workspace>
+  floating:   Option<Bool>
+  ## Where it floats.
+  position:   Option<Position>
+  width:      Option<Length>
+  height:     Option<Length>
+  maximized:  Option<Bool>
+  fullscreen: Option<Bool>
+  ## Whether it gets the focus.
+  focus:      Option<Bool>
+  ## On which other workspaces it is shown too.
+  pin:        Option<PinTo>
+}
+
+struct Position { x: Anchor, y: Anchor }
+
+## The state of a window. Everything that is given has to fit.
+struct WindowState {
+  ## The connector of its output, such as `DP-1`.
+  output:    Option<Str>
+  workspace: Option<WorkspaceName>
+  floating:  Option<Bool>
+  focused:   Option<Bool>
+}
+
+type WorkspaceName =
+  | number(number: Int where 1..=9999)
+  | named(name: Str)
+
+## What can change while a window is there.
+struct Living {
+  ## What happens when its program asks for the focus.
+  focus_requests: Option<FocusRequests>
+}
+
+## With `allow` the program gets the focus, with `urgent` the window is marked,
+## and with `ignore` nothing happens.
+type FocusRequests = allow | urgent | ignore
 
 ## Keys that do something, with options.
 struct Bind {

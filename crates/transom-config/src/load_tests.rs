@@ -31,7 +31,7 @@ pub(crate) fn valid(text: &str) -> Config {
     read(&[("transom.stav", text)]).unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn error(text: &str) -> String {
+pub(crate) fn error(text: &str) -> String {
     let result = read(&[("transom.stav", text)]);
     result.expect_err("this has a mistake").to_string()
 }
@@ -180,6 +180,7 @@ fn every_setting_reaches_the_model() {
             )]),
             chord_timeout: Duration::from_millis(500),
         },
+        rules: Config::default().rules,
         programs: BTreeMap::from([
             (
                 "bar".into(),

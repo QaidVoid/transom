@@ -1,0 +1,423 @@
+//! What happens to some windows without being asked for.
+
+use std::time::Duration;
+
+use regex::{RegexSet, RegexSetBuilder};
+use serde::Deserialize;
+use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan, Span};
+use transom_core::{Anchor, Length, PinTo, WorkspaceRef};
+
+use crate::{
+    action::{SourceAnchor, SourcePinTo, Workspace},
+    schema::SourceLength,
+};
+
+/// How much memory the compiled patterns for one kind of text may take, in
+/// bytes. Hundreds of ordinary ones need a few percent of it.
+const MAX_COMPILED: usize = 32 * 1024 * 1024;
+
+/// The rules for windows, in their order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rules {
+    rules: Vec<Rule>,
+    app_ids: Patterns,
+    titles: Patterns,
+    tags: Patterns,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Rule {
+    windows: Vec<Fit>,
+    except: Vec<Fit>,
+    open: Opening,
+    when: SourceState,
+    live: Live,
+}
+
+/// What a window has to be. The numbers are places in the pattern sets.
+#[derive(Debug, Clone, PartialEq)]
+struct Fit {
+    app_id: Option<usize>,
+    title: Option<usize>,
+    tag: Option<usize>,
+    x11: Option<bool>,
+    first: Option<Duration>,
+}
+
+/// Regular expressions that are all tried in one pass over a text.
+#[derive(Debug, Clone)]
+struct Patterns(RegexSet);
+
+impl PartialEq for Patterns {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.patterns() == other.0.patterns()
+    }
+}
+
+/// What a window says about itself. A text that it did not give is empty.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Identity<'a> {
+    /// The name of its application.
+    pub app_id: &'a str,
+    /// Its title.
+    pub title: &'a str,
+    /// The kind of window that it is for its program.
+    pub tag: &'a str,
+    /// Whether its program uses X11.
+    pub is_x11: bool,
+    /// How long after the start of the session it opened.
+    pub opened: Duration,
+}
+
+/// Where a window is and in which state.
+#[derive(Debug, Clone, Copy)]
+pub struct Situation<'a> {
+    /// The connector of its output.
+    pub output: &'a str,
+    /// The number of its workspace.
+    pub workspace: u32,
+    /// The name of its workspace.
+    pub workspace_name: Option<&'a str>,
+    /// Whether it floats.
+    pub is_floating: bool,
+    /// Whether it has the focus.
+    pub has_focus: bool,
+}
+
+/// The rules that are about one window. This holds until its [`Identity`]
+/// changes or other rules are loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Matching(Vec<usize>);
+
+/// How a window opens. A field without a value leaves things as they would be
+/// without rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Opening {
+    /// Where it opens, and the index of the rule that says so.
+    pub workspace: Option<(WorkspaceRef, usize)>,
+    /// Whether it floats.
+    pub is_floating: Option<bool>,
+    /// Where it floats.
+    pub position: Option<(Anchor, Anchor)>,
+    /// Its width.
+    pub width: Option<Length>,
+    /// Its height.
+    pub height: Option<Length>,
+    /// Whether it is maximized.
+    pub is_maximized: Option<bool>,
+    /// Whether it is fullscreen.
+    pub is_fullscreen: Option<bool>,
+    /// Whether it gets the focus.
+    pub focus: Option<bool>,
+    /// On which other workspaces it is shown too.
+    pub pin: Option<PinTo>,
+}
+
+/// What the rules say about a window for now. A field without a value leaves
+/// things as they would be without rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Live {
+    /// What happens when its program asks for the focus.
+    pub focus_requests: Option<FocusRequests>,
+}
+
+/// What to do when a program asks for the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusRequests {
+    /// Give it the focus.
+    Allow,
+    /// Mark the window.
+    Urgent,
+    /// Do nothing.
+    Ignore,
+}
+
+impl Rules {
+    /// Finds the rules that are about a window. This tries every pattern, so
+    /// keep the result.
+    pub fn matching(&self, window: &Identity<'_>) -> Matching {
+        let app_ids = self.app_ids.0.matches(window.app_id);
+        let titles = self.titles.0.matches(window.title);
+        let tags = self.tags.0.matches(window.tag);
+        let fits = |fit: &Fit| {
+            fit.app_id.is_none_or(|index| app_ids.matched(index))
+                && fit.title.is_none_or(|index| titles.matched(index))
+                && fit.tag.is_none_or(|index| tags.matched(index))
+                && fit.x11.is_none_or(|x11| x11 == window.is_x11)
+                && fit.first.is_none_or(|first| window.opened <= first)
+        };
+        let is_about = |rule: &Rule| {
+            (rule.windows.is_empty() || rule.windows.iter().any(fits))
+                && !rule.except.iter().any(fits)
+        };
+        let rules = self.rules.iter().enumerate();
+        Matching(
+            rules
+                .filter(|(_, rule)| is_about(rule))
+                .map(|(index, _)| index)
+                .collect(),
+        )
+    }
+
+    /// How a window opens. `matching` has to come from these rules.
+    pub fn opening(&self, matching: &Matching) -> Opening {
+        let mut opening = Opening::default();
+        for rule in self.get(matching) {
+            let Opening {
+                workspace,
+                is_floating,
+                position,
+                width,
+                height,
+                is_maximized,
+                is_fullscreen,
+                focus,
+                pin,
+            } = &rule.open;
+            replace(&mut opening.workspace, workspace);
+            replace(&mut opening.is_floating, is_floating);
+            replace(&mut opening.position, position);
+            replace(&mut opening.width, width);
+            replace(&mut opening.height, height);
+            replace(&mut opening.is_maximized, is_maximized);
+            replace(&mut opening.is_fullscreen, is_fullscreen);
+            replace(&mut opening.focus, focus);
+            replace(&mut opening.pin, pin);
+        }
+        opening
+    }
+
+    /// What holds for a window as it is now. `matching` has to come from
+    /// these rules.
+    pub fn live(&self, matching: &Matching, situation: &Situation<'_>) -> Live {
+        let mut live = Live::default();
+        for rule in self.get(matching) {
+            if rule.when.fits(situation) {
+                let Live { focus_requests } = &rule.live;
+                replace(&mut live.focus_requests, focus_requests);
+            }
+        }
+        live
+    }
+
+    fn get<'a>(&'a self, matching: &'a Matching) -> impl Iterator<Item = &'a Rule> {
+        matching.0.iter().filter_map(|index| self.rules.get(*index))
+    }
+}
+
+fn replace<T: Clone>(old: &mut Option<T>, new: &Option<T>) {
+    if new.is_some() {
+        old.clone_from(new);
+    }
+}
+
+/// A rule in the shape of the prelude.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Source {
+    windows: Vec<SourceMatch>,
+    except: Vec<SourceMatch>,
+    open: SourceOpening,
+    when: SourceState,
+    live: Live,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceMatch {
+    app_id: Option<String>,
+    title: Option<String>,
+    tag: Option<String>,
+    x11: Option<bool>,
+    first_seconds: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceOpening {
+    workspace: Option<Workspace>,
+    floating: Option<bool>,
+    position: Option<SourcePosition>,
+    width: Option<SourceLength>,
+    height: Option<SourceLength>,
+    maximized: Option<bool>,
+    fullscreen: Option<bool>,
+    focus: Option<bool>,
+    pin: Option<SourcePinTo>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourcePosition {
+    x: SourceAnchor,
+    y: SourceAnchor,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceState {
+    output: Option<String>,
+    workspace: Option<SourceWorkspaceName>,
+    floating: Option<bool>,
+    focused: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SourceWorkspaceName {
+    Number { number: u32 },
+    Named { name: String },
+}
+
+impl SourceState {
+    fn fits(&self, window: &Situation<'_>) -> bool {
+        self.output
+            .as_ref()
+            .is_none_or(|output| output == window.output)
+            && self
+                .workspace
+                .as_ref()
+                .is_none_or(|workspace| match workspace {
+                    SourceWorkspaceName::Number { number } => *number == window.workspace,
+                    SourceWorkspaceName::Named { name } => {
+                        Some(name.as_str()) == window.workspace_name
+                    }
+                })
+            && self
+                .floating
+                .is_none_or(|floating| floating == window.is_floating)
+            && self
+                .focused
+                .is_none_or(|focused| focused == window.has_focus)
+    }
+}
+
+/// Patterns of one kind of text, each with its place in the files.
+#[derive(Default)]
+struct Collected {
+    patterns: Vec<String>,
+    paths: Vec<[String; 5]>,
+}
+
+impl Collected {
+    fn add(&mut self, pattern: Option<String>, path: [&str; 5]) -> Option<usize> {
+        self.patterns.push(pattern?);
+        self.paths.push(path.map(str::to_owned));
+        Some(self.patterns.len() - 1)
+    }
+
+    fn compile(self, evaluated: &Evaluated, errors: &mut Vec<FileDiagnostic>) -> Patterns {
+        let whole = |pattern: &String| format!(r"\A(?:{pattern})\z");
+        let build = |patterns: &[String]| {
+            RegexSetBuilder::new(patterns.iter().map(whole))
+                .size_limit(MAX_COMPILED)
+                .build()
+        };
+        match build(&self.patterns) {
+            Ok(set) => return Patterns(set),
+            Err(error) => {
+                let before = errors.len();
+                for (pattern, path) in self.patterns.iter().zip(&self.paths) {
+                    if let Err(error) = regex::Regex::new(pattern) {
+                        errors.push(pattern_error(evaluated, path, &error));
+                    }
+                }
+                if let (true, Some(path)) = (errors.len() == before, self.paths.last()) {
+                    errors.push(pattern_error(evaluated, path, &error));
+                }
+            }
+        }
+        Patterns(RegexSet::empty())
+    }
+}
+
+fn pattern_error(evaluated: &Evaluated, path: &[String], error: &regex::Error) -> FileDiagnostic {
+    let place: Option<SourceSpan> = evaluated.spans(&AttrPath::new(path)).into_iter().next();
+    let message = match error {
+        regex::Error::CompiledTooBig(_) => {
+            "the regular expressions of the rules need too much memory".to_owned()
+        }
+        other => {
+            let text = other.to_string();
+            let reason = text.lines().last().unwrap_or_default();
+            let reason = reason.trim_start_matches("error: ");
+            format!("this is not a regular expression: {reason}")
+        }
+    };
+    let span = place
+        .as_ref()
+        .map_or(Span { start: 0, end: 0 }, |place| place.span);
+    FileDiagnostic {
+        file: place.map(|place| place.file),
+        diagnostic: Diagnostic::error("rule", span, message),
+    }
+}
+
+/// Reads the rules and compiles their patterns. The result is only usable
+/// when there is no error.
+pub(crate) fn read(
+    sources: Vec<Source>,
+    evaluated: &Evaluated,
+    errors: &mut Vec<FileDiagnostic>,
+) -> Rules {
+    let mut app_ids = Collected::default();
+    let mut titles = Collected::default();
+    let mut tags = Collected::default();
+    let mut rules = Vec::with_capacity(sources.len());
+    for (index, source) in sources.into_iter().enumerate() {
+        let rule = index.to_string();
+        let mut read = |field: &str, matches: Vec<SourceMatch>| {
+            let matches = matches.into_iter().enumerate();
+            matches
+                .map(|(index, source)| {
+                    let index = index.to_string();
+                    let path = |name| ["rules", &rule, field, &index, name];
+                    Fit {
+                        app_id: app_ids.add(source.app_id, path("app_id")),
+                        title: titles.add(source.title, path("title")),
+                        tag: tags.add(source.tag, path("tag")),
+                        x11: source.x11,
+                        first: source.first_seconds.map(Duration::from_secs),
+                    }
+                })
+                .collect()
+        };
+        rules.push(Rule {
+            windows: read("windows", source.windows),
+            except: read("except", source.except),
+            open: source.open.into_opening(index),
+            when: source.when,
+            live: source.live,
+        });
+    }
+    Rules {
+        rules,
+        app_ids: app_ids.compile(evaluated, errors),
+        titles: titles.compile(evaluated, errors),
+        tags: tags.compile(evaluated, errors),
+    }
+}
+
+impl SourceOpening {
+    fn into_opening(self, rule: usize) -> Opening {
+        Opening {
+            workspace: self.workspace.map(|workspace| (workspace.into(), rule)),
+            is_floating: self.floating,
+            position: self
+                .position
+                .map(|position| (position.x.into(), position.y.into())),
+            width: self.width.map(Into::into),
+            height: self.height.map(Into::into),
+            is_maximized: self.maximized,
+            is_fullscreen: self.fullscreen,
+            focus: self.focus,
+            pin: self.pin.map(Into::into),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "rules_tests.rs"]
+mod tests;

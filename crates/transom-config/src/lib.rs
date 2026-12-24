@@ -10,6 +10,7 @@ mod config;
 mod keys;
 mod load;
 mod matcher;
+mod rules;
 mod schema;
 
 pub use binds::{Bind, Binds, Command, Mode};
@@ -17,4 +18,5 @@ pub use config::{Config, Program, Protocol};
 pub use keys::{Modifiers, Stroke, Trigger};
 pub use load::{Invalid, load, load_in_background};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};
+pub use rules::{FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};
 pub use xkbcommon::xkb::Keysym;
