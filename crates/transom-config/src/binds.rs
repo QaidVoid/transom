@@ -1,0 +1,323 @@
+//! What the keys do, and the checks of it that need more than a schema.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use serde::Deserialize;
+use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan};
+use transom_core::{Action, Change, FloatCommand, WindowCommand, WorkspaceRef};
+
+use crate::{
+    action,
+    keys::{self, Modifiers, Stroke},
+};
+
+/// How many errors get a suggestion. Finding one is slow, and nobody reads
+/// more.
+const MAX_SUGGESTIONS: usize = 20;
+
+/// All binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binds {
+    /// The binds outside of any mode.
+    pub main: Vec<Bind>,
+    /// The modes, by name.
+    pub modes: BTreeMap<String, Mode>,
+    /// How long a chord waits for its next keys.
+    pub chord_timeout: Duration,
+}
+
+/// A set of binds that replaces the main ones while it is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mode {
+    /// The binds of the mode.
+    pub binds: Vec<Bind>,
+    /// How long the mode stays without a key press. It stays until a bind
+    /// leaves it when this is `None`.
+    pub timeout: Option<Duration>,
+}
+
+/// Keys and what they do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bind {
+    /// What has to be pressed, one after the other. There is at least one, and
+    /// no bind of the same mode starts with the keys of another one.
+    pub keys: Vec<Stroke>,
+    /// What happens then, in this order. When there is nothing, the keys are
+    /// only kept from the window.
+    pub commands: Arc<[Command]>,
+    /// Whether this happens again and again while the last key is held.
+    pub repeat: bool,
+    /// How long the bind does nothing after it did something.
+    pub cooldown: Duration,
+    /// Whether it also works while the session is locked.
+    pub when_locked: bool,
+    /// Whether a window can ask to get the keys instead.
+    pub inhibitable: bool,
+    /// What the list of all binds says about it.
+    pub title: Option<String>,
+}
+
+/// Something that a bind does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Changes the windows or workspaces.
+    Model(Action),
+    /// Runs a program with these arguments.
+    Spawn(Vec<String>),
+    /// Runs a line in the shell.
+    SpawnShell(String),
+    /// Starts the program with this name in
+    /// [`Config::programs`](crate::Config::programs).
+    StartProgram(String),
+    /// Makes the mode with this name active. It exists.
+    EnterMode(String),
+    /// Goes back to the main binds.
+    LeaveMode,
+}
+
+impl Command {
+    /// Whether holding a key should do this again and again when the user
+    /// says nothing about it. That suits small steps.
+    fn is_step(&self) -> bool {
+        let Self::Model(action) = self else {
+            return false;
+        };
+        let neighbor = |workspace: &WorkspaceRef| {
+            matches!(workspace, WorkspaceRef::Next | WorkspaceRef::Previous)
+        };
+        match action {
+            Action::Focus { .. } | Action::MoveView { .. } | Action::ReorderWorkspace { .. } => {
+                true
+            }
+            Action::ShowWorkspace(workspace) | Action::SendToWorkspace { workspace, .. } => {
+                neighbor(workspace)
+            }
+            Action::ChangeWindow { command, .. } => matches!(
+                command,
+                WindowCommand::Move { .. }
+                    | WindowCommand::Width(Change::By(_))
+                    | WindowCommand::Height(Change::By(_))
+            ),
+            Action::Float { command, .. } => matches!(command, FloatCommand::MoveBy(_)),
+            _ => false,
+        }
+    }
+}
+
+/// The settings about binds in the shape of the prelude.
+pub(crate) struct Source {
+    pub chord_timeout_ms: u64,
+    pub binds: BTreeMap<String, action::Source>,
+    pub detailed_binds: BTreeMap<String, SourceBind>,
+    pub modes: BTreeMap<String, SourceMode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SourceModKey {
+    Super,
+    Alt,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceBind {
+    run: Vec<action::Source>,
+    repeat: Option<bool>,
+    cooldown_ms: u64,
+    when_locked: bool,
+    inhibitable: bool,
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceMode {
+    binds: BTreeMap<String, action::Source>,
+    detailed_binds: BTreeMap<String, SourceBind>,
+    timeout_ms: Option<u64>,
+}
+
+impl From<action::Source> for SourceBind {
+    fn from(action: action::Source) -> Self {
+        Self {
+            run: vec![action],
+            repeat: None,
+            cooldown_ms: 0,
+            when_locked: false,
+            inhibitable: true,
+            title: None,
+        }
+    }
+}
+
+/// Reads the binds and collects their mistakes, each at its place in the
+/// files.
+pub(crate) struct Reader<'a> {
+    pub evaluated: &'a Evaluated,
+    pub main: Modifiers,
+    pub errors: Vec<FileDiagnostic>,
+}
+
+impl Reader<'_> {
+    /// Reads all binds. They are only usable when there is no error.
+    pub(crate) fn read<T>(&mut self, source: Source, programs: &BTreeMap<String, T>) -> Binds {
+        let modes: Vec<_> = source.modes.keys().cloned().collect();
+        let mut check = |reader: &mut Self, path: &[&str], commands: &[Command]| {
+            for command in commands {
+                let missing = match command {
+                    Command::StartProgram(name) if !programs.contains_key(name) => {
+                        format!("there is no program named `{name}`")
+                    }
+                    Command::EnterMode(name) if !modes.contains(name) => {
+                        format!("there is no mode named `{name}`")
+                    }
+                    _ => continue,
+                };
+                reader.error(path, missing, None);
+            }
+        };
+        let main = self.read_binds(&[], source.binds, source.detailed_binds, &mut check);
+        let mut modes = BTreeMap::new();
+        for (name, source) in source.modes {
+            let path = ["modes", name.as_str()];
+            let binds = self.read_binds(&path, source.binds, source.detailed_binds, &mut check);
+            let leaves = |command: &Command| {
+                matches!(command, Command::LeaveMode)
+                    || matches!(command, Command::EnterMode(other) if *other != name)
+            };
+            let mut commands = binds.iter().flat_map(|bind| bind.commands.iter());
+            if source.timeout_ms.is_none() && !commands.any(leaves) {
+                let help = "bind a key to `leave_mode` in it, or give it a `timeout_ms`";
+                let message = format!("nothing leaves the mode `{name}`");
+                self.error(&path, message, Some(help.to_owned()));
+            }
+            let timeout = source.timeout_ms.map(Duration::from_millis);
+            modes.insert(name, Mode { binds, timeout });
+        }
+        Binds {
+            main,
+            modes,
+            chord_timeout: Duration::from_millis(source.chord_timeout_ms),
+        }
+    }
+
+    fn read_binds(
+        &mut self,
+        path: &[&str],
+        short: BTreeMap<String, action::Source>,
+        detailed: BTreeMap<String, SourceBind>,
+        check: &mut impl FnMut(&mut Self, &[&str], &[Command]),
+    ) -> Vec<Bind> {
+        let short = short
+            .into_iter()
+            .map(|(keys, action)| ("binds", keys, action.into()));
+        let detailed = detailed
+            .into_iter()
+            .map(|(keys, bind)| ("detailed_binds", keys, bind));
+        let mut read: Vec<(Bind, Option<SourceSpan>)> = Vec::new();
+        for (field, text, source) in short.chain(detailed) {
+            let path = [path, &[field, text.as_str()]].concat();
+            let keys = match keys::parse(&text, self.main) {
+                Ok(keys) => keys,
+                Err(error) => {
+                    let wanted = self.errors.len() < MAX_SUGGESTIONS;
+                    let help = wanted.then(|| error.help()).flatten();
+                    self.error(&path, error.message(), help);
+                    continue;
+                }
+            };
+            let bind = source.with_keys(keys);
+            check(self, &path, &bind.commands);
+            read.push((bind, self.place(&path)));
+        }
+        self.report_conflicts(&read);
+        read.into_iter().map(|(bind, _)| bind).collect()
+    }
+
+    /// Reports binds that can never run, because the same keys or the start
+    /// of them already do something.
+    fn report_conflicts(&mut self, binds: &[(Bind, Option<SourceSpan>)]) {
+        let mut sorted: Vec<_> = binds.iter().collect();
+        sorted.sort_by_cached_key(|(bind, _)| bind.keys.iter().map(order).collect::<Vec<_>>());
+        let mut shorter = None::<&(Bind, Option<SourceSpan>)>;
+        for entry in sorted {
+            let (bind, place) = entry;
+            let Some((first, first_place)) =
+                shorter.filter(|(shorter, _)| bind.keys.starts_with(&shorter.keys))
+            else {
+                shorter = Some(entry);
+                continue;
+            };
+            let message = if first.keys.len() == bind.keys.len() {
+                "these keys are bound twice"
+            } else {
+                "this chord starts with keys that already do something"
+            };
+            let mut diagnostic = Diagnostic::error("bind", span(place), message);
+            if let Some(first) = first_place {
+                diagnostic = diagnostic.with_label(Some(first.file), first.span, "the other bind");
+            }
+            self.push(place, diagnostic);
+        }
+    }
+
+    fn error(&mut self, path: &[&str], message: String, help: Option<String>) {
+        let place = self.place(path);
+        let diagnostic = Diagnostic::error("bind", span(&place), message).with_optional_help(help);
+        self.push(&place, diagnostic);
+    }
+
+    fn push(&mut self, place: &Option<SourceSpan>, diagnostic: Diagnostic) {
+        self.errors.push(FileDiagnostic {
+            file: place.as_ref().map(|place| place.file),
+            diagnostic,
+        });
+    }
+
+    fn place(&self, path: &[&str]) -> Option<SourceSpan> {
+        let path = AttrPath::new(path.iter().copied());
+        self.evaluated.spans(&path).into_iter().next()
+    }
+}
+
+fn span(place: &Option<SourceSpan>) -> stav::Span {
+    let nowhere = stav::Span { start: 0, end: 0 };
+    place.as_ref().map_or(nowhere, |place| place.span)
+}
+
+/// Any order in which equal strokes stand together.
+fn order(stroke: &Stroke) -> impl Ord + use<> {
+    use keys::Trigger;
+    let Modifiers {
+        logo,
+        alt,
+        alt_gr,
+        ctrl,
+        shift,
+    } = stroke.modifiers;
+    let trigger = match stroke.trigger {
+        Trigger::Symbol(symbol) => (0, symbol.raw()),
+        Trigger::Code(code) => (1, code),
+        Trigger::Button(code) => (2, code),
+        Trigger::Scroll(direction) => (3, direction as u32),
+    };
+    ([logo, alt, alt_gr, ctrl, shift], trigger)
+}
+
+impl SourceBind {
+    fn with_keys(self, keys: Vec<Stroke>) -> Bind {
+        let commands: Arc<[Command]> = self.run.into_iter().map(Command::from).collect();
+        Bind {
+            keys,
+            repeat: self
+                .repeat
+                .unwrap_or_else(|| !commands.is_empty() && commands.iter().all(Command::is_step)),
+            commands,
+            cooldown: Duration::from_millis(self.cooldown_ms),
+            when_locked: self.when_locked,
+            inhibitable: self.inhibitable,
+            title: self.title,
+        }
+    }
+}

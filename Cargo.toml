@@ -41,6 +41,7 @@ transom = { path = "crates/transom" }
 transom-core = { path = "crates/transom-core" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
+xkbcommon = { version = "0.9", default-features = false }
 
 [workspace.lints.rust]
 missing_docs = "warn"

@@ -12,6 +12,10 @@ serde.workspace = true
 stav.workspace = true
 stav-caps.workspace = true
 transom-core.workspace = true
+xkbcommon.workspace = true
+
+[dev-dependencies]
+arbtest.workspace = true
 
 [lints]
 workspace = true

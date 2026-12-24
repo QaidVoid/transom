@@ -99,11 +99,13 @@ fn evaluate(loader: impl Loader + 'static, entry: &Path) -> Result<Config, Inval
         vec![entry.to_owned()],
         vec![ImportRoot::new(directory)],
     );
-    let source: Source = stav::check(&host, &root)
+    let evaluated = stav::check(&host, &root)
         .and_then(|checked| checked.eval(&limits()))
-        .and_then(|evaluated| evaluated.get(&AttrPath::default()))
         .map_err(Invalid)?;
-    Ok(source.into())
+    evaluated
+        .get::<Source>(&AttrPath::default())
+        .and_then(|source| source.into_config(&evaluated))
+        .map_err(Invalid)
 }
 
 /// What the evaluation of a configuration may use. One with 10 000 binds and
@@ -121,4 +123,4 @@ fn limits() -> Limits {
 
 #[cfg(test)]
 #[path = "load_tests.rs"]
-mod tests;
+pub(crate) mod tests;

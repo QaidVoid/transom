@@ -8,8 +8,25 @@ struct Config {
   focus_follows_pointer: Bool = false
   ## How windows are arranged.
   layout:                Layout = {}
-  ## What the keys do, such as `binds."Mod+Q" = close_window`.
+  ## What `Mod` stands for in the names of keys.
+  mod_key:               ModKey = super
+  ## What the keys do, such as `binds { "Mod+Q" = close_window }`.
+  ##
+  ## The keys are modifiers and a key, joined by `+`. A chord is several of
+  ## them, one after the other, joined by `,` as in `Mod+K, Mod+C`. The
+  ## modifiers are `Mod`, `Super`, `Alt`, `AltGr`, `Ctrl` and `Shift`. A key is
+  ## named by what it gives without modifiers, so `Mod+Shift+1` and not
+  ## `Mod+Shift+exclam`, or by its code as in `Mod+code:24`. The mouse has
+  ## `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack`, `MouseForward`,
+  ## `button:277` for others, `ScrollUp`, `ScrollDown`, `ScrollLeft` and
+  ## `ScrollRight`.
   binds:                 Map<Str, Action> = {}
+  ## Binds with options, or with several actions.
+  detailed_binds:        Map<Str, Bind> = {} block bind
+  ## Sets of binds that replace the others while they are active.
+  modes:                 Map<Str, Mode> = {} block mode
+  ## How long a chord waits for its next keys, in milliseconds.
+  chord_timeout_ms:      Int where 100..=60000 = 2000
   ## Programs that Transom starts, by a name of your choice.
   programs:              Map<Str, Program> = {} block program
   ## The names of the programs that start with the session, in this order.
@@ -33,6 +50,37 @@ struct FixedWorkspace {
   output: Option<Str>
   ## Its layout, if it is not the usual one.
   layout: Option<LayoutName>
+}
+
+type ModKey = super | alt
+
+## Keys that do something, with options.
+struct Bind {
+  ## What happens, in this order. An empty list only keeps the keys from the
+  ## window.
+  run:         List<Action>
+  ## Whether it happens again and again while the key is held. Without a
+  ## choice, that is so for small steps such as `focus(left)`.
+  repeat:      Option<Bool>
+  ## How long the bind does nothing after it ran, in milliseconds.
+  cooldown_ms: Int where 0..=60000 = 0
+  ## Whether it also works while the session is locked.
+  when_locked: Bool = false
+  ## Whether a window, such as a remote desktop, can get the keys instead.
+  inhibitable: Bool = true
+  ## What the list of all binds says about it.
+  title:       Option<Str>
+}
+
+## Binds that replace the others while the mode is active. Other keys go to
+## the window.
+struct Mode {
+  binds:          Map<Str, Action> = {}
+  ## Binds with options, or with several actions.
+  detailed_binds: Map<Str, Bind> = {} block bind
+  ## After how many milliseconds without a key press the mode ends. Without
+  ## it, a bind has to leave the mode.
+  timeout_ms:     Option<Int where 100..=3600000>
 }
 
 ## A program that Transom starts.
@@ -251,3 +299,13 @@ type Action =
   | maximize(switch: Switch = toggle)
   | fullscreen(switch: Switch = toggle)
   | minimize(switch: Switch = toggle)
+  ## Runs a program with its arguments.
+  | spawn(command: List<Str> where nonEmpty)
+  ## Runs a line in the shell.
+  | spawn_shell(line: Str)
+  ## Starts a program of `programs`, with the protocols that it may use.
+  | start_program(name: Str)
+  ## Makes a mode active.
+  | enter_mode(name: Str)
+  ## Goes back to the usual binds.
+  | leave_mode

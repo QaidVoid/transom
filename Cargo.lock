@@ -1601,10 +1601,12 @@ dependencies = [
 name = "transom-config"
 version = "0.1.0"
 dependencies = [
+ "arbtest",
  "serde",
  "stav",
  "stav-caps",
  "transom-core",
+ "xkbcommon",
 ]
 
 [[package]]

@@ -6,7 +6,10 @@ use transom_core::{
     Point, Spot, Step, Switch, ViewChange, WindowCommand, WindowRef, WindowState, WorkspaceRef,
 };
 
-use crate::schema::{SourceDirection, SourceLayoutName, SourceLength, millionths};
+use crate::{
+    binds::Command,
+    schema::{SourceDirection, SourceLayoutName, SourceLength, millionths},
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -117,6 +120,19 @@ pub(crate) enum Source {
     Minimize {
         switch: SourceSwitch,
     },
+    Spawn {
+        command: Vec<String>,
+    },
+    SpawnShell {
+        line: String,
+    },
+    StartProgram {
+        name: String,
+    },
+    EnterMode {
+        name: String,
+    },
+    LeaveMode,
 }
 
 #[derive(Deserialize)]
@@ -203,86 +219,91 @@ pub(crate) struct FloatSize {
     height: SourceLength,
 }
 
-impl From<Source> for Action {
+impl From<Source> for Command {
     fn from(source: Source) -> Self {
-        let change = |command| Self::ChangeWindow {
+        let change = |command| Action::ChangeWindow {
             window: None,
             command,
         };
-        let float = |command| Self::Float {
+        let float = |command| Action::Float {
             window: None,
             command,
         };
-        let state = |state, switch: SourceSwitch| Self::SetState {
+        let state = |state, switch: SourceSwitch| Action::SetState {
             window: None,
             state,
             switch: switch.into(),
         };
-        match source {
-            Source::ShowWorkspace { workspace } => Self::ShowWorkspace(workspace.into()),
+        let action = match source {
+            Source::Spawn { command } => return Self::Spawn(command),
+            Source::SpawnShell { line } => return Self::SpawnShell(line),
+            Source::StartProgram { name } => return Self::StartProgram(name),
+            Source::EnterMode { name } => return Self::EnterMode(name),
+            Source::LeaveMode => return Self::LeaveMode,
+            Source::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.into()),
             Source::SendToWorkspace {
                 workspace,
                 whole_group,
                 follow,
-            } => Self::SendToWorkspace {
+            } => Action::SendToWorkspace {
                 window: None,
                 whole_group,
                 workspace: workspace.into(),
                 follow,
             },
-            Source::MoveWorkspace { way, workspace } => Self::ReorderWorkspace {
+            Source::MoveWorkspace { way, workspace } => Action::ReorderWorkspace {
                 workspace: workspace.into(),
                 forward: way.is_forward(),
             },
-            Source::SendWorkspaceToOutput { output, workspace } => Self::SendWorkspaceToOutput {
+            Source::SendWorkspaceToOutput { output, workspace } => Action::SendWorkspaceToOutput {
                 workspace: workspace.into(),
                 output: output.into(),
             },
-            Source::RenameWorkspace { name, workspace } => Self::RenameWorkspace {
+            Source::RenameWorkspace { name, workspace } => Action::RenameWorkspace {
                 workspace: workspace.into(),
                 name,
             },
             Source::ToggleKeepWorkspace { workspace } => {
-                Self::ToggleKeepWorkspace(workspace.into())
+                Action::ToggleKeepWorkspace(workspace.into())
             }
-            Source::SetLayout { layout, workspace } => Self::SetLayout {
+            Source::SetLayout { layout, workspace } => Action::SetLayout {
                 workspace: workspace.into(),
                 layout: layout.into(),
             },
-            Source::MoveView { pixels, workspace } => Self::MoveView {
+            Source::MoveView { pixels, workspace } => Action::MoveView {
                 workspace: workspace.into(),
                 change: ViewChange::By(pixels),
             },
-            Source::CloseWindow => Self::CloseWindow(None),
+            Source::CloseWindow => Action::CloseWindow(None),
             Source::Focus {
                 step,
                 across_outputs,
-            } => Self::Focus {
+            } => Action::Focus {
                 step: step.into(),
                 across_outputs,
             },
-            Source::FocusWindow { window } => Self::FocusWindow(match window {
+            Source::FocusWindow { window } => Action::FocusWindow(match window {
                 OtherWindow::Last => WindowRef::Last,
                 OtherWindow::Urgent => WindowRef::Urgent,
             }),
-            Source::FocusOtherLayer => Self::FocusOtherLayer,
-            Source::Scratchpad { name, switch } => Self::ShowScratchpad {
+            Source::FocusOtherLayer => Action::FocusOtherLayer,
+            Source::Scratchpad { name, switch } => Action::ShowScratchpad {
                 name,
                 switch: switch.into(),
             },
-            Source::PutInScratchpad { name } => Self::PutInScratchpad {
+            Source::PutInScratchpad { name } => Action::PutInScratchpad {
                 window: None,
                 name: Some(name),
             },
-            Source::TakeFromScratchpad => Self::PutInScratchpad {
+            Source::TakeFromScratchpad => Action::PutInScratchpad {
                 window: None,
                 name: None,
             },
-            Source::Pin { to } => Self::Pin {
+            Source::Pin { to } => Action::Pin {
                 window: None,
                 to: Some(to.into()),
             },
-            Source::Unpin => Self::Pin {
+            Source::Unpin => Action::Pin {
                 window: None,
                 to: None,
             },
@@ -328,7 +349,8 @@ impl From<Source> for Action {
             Source::Maximize { switch } => state(WindowState::Maximized, switch),
             Source::Fullscreen { switch } => state(WindowState::Fullscreen, switch),
             Source::Minimize { switch } => state(WindowState::Minimized, switch),
-        }
+        };
+        Self::Model(action)
     }
 }
 

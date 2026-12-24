@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    time::Duration,
+};
 
 use transom_core::{
     Action, ActionKind, Anchor, Centering, Change, Direction, FixedWorkspace, FloatCommand, Gaps,
@@ -8,7 +12,12 @@ use transom_core::{
 };
 
 use super::*;
-use crate::config::{Program, Protocol};
+use crate::{
+    binds::{Bind, Binds, Command, Mode},
+    config::{Program, Protocol},
+    keys::{Modifiers, Stroke, Trigger},
+};
+use xkbcommon::xkb::Keysym;
 
 fn read(files: &[(&str, &str)]) -> Result<Config, Invalid> {
     let mut loader = MemoryLoader::new();
@@ -18,7 +27,7 @@ fn read(files: &[(&str, &str)]) -> Result<Config, Invalid> {
     evaluate(loader, Path::new("config/transom.stav"))
 }
 
-fn valid(text: &str) -> Config {
+pub(crate) fn valid(text: &str) -> Config {
     read(&[("transom.stav", text)]).unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -34,6 +43,19 @@ fn an_empty_file_gives_the_usual_layouts() {
     assert_eq!(config.settings.scroller, ScrollerSettings::default());
     assert_eq!(config.settings.tile, TileSettings::default());
     assert_eq!(config.settings.layout, LayoutKind::Scroller);
+}
+
+/// A bind without options whose keys are still missing.
+fn bind(command: Command) -> Bind {
+    Bind {
+        keys: Vec::new(),
+        commands: [command].into(),
+        repeat: false,
+        cooldown: Duration::ZERO,
+        when_locked: false,
+        inhibitable: true,
+        title: None,
+    }
 }
 
 #[test]
@@ -58,7 +80,18 @@ fn every_setting_reaches_the_model() {
           tile { side = up, share = 0.6, masters = 2, new_is_master = true }
         }
 
+        mod_key = alt
+        chord_timeout_ms = 500
         binds."Mod+Q" = close_window
+        bind "ScrollUp" {
+          run = [spawn(["up"]), leave_mode]
+          repeat = true
+          cooldown_ms = 150
+          when_locked = true
+          inhibitable = false
+          title = "Up"
+        }
+        mode resize { binds."Escape" = leave_mode, timeout_ms = 3000 }
         program bar { command = ["bar", "--top"], protocols = [layer_shell, capture] }
         program sound { command = ["sound"] }
         startup = ["sound", "bar"]
@@ -107,7 +140,46 @@ fn every_setting_reaches_the_model() {
                 new_is_master: true,
             },
         },
-        binds: BTreeMap::from([("Mod+Q".into(), Action::CloseWindow(None))]),
+        binds: Binds {
+            main: vec![
+                Bind {
+                    keys: vec![Stroke {
+                        modifiers: Modifiers {
+                            alt: true,
+                            ..Modifiers::default()
+                        },
+                        trigger: Trigger::Symbol(Keysym::q),
+                    }],
+                    ..bind(Command::Model(Action::CloseWindow(None)))
+                },
+                Bind {
+                    keys: vec![Stroke {
+                        modifiers: Modifiers::default(),
+                        trigger: Trigger::Scroll(Direction::Up),
+                    }],
+                    commands: [Command::Spawn(vec!["up".into()]), Command::LeaveMode].into(),
+                    repeat: true,
+                    cooldown: Duration::from_millis(150),
+                    when_locked: true,
+                    inhibitable: false,
+                    title: Some("Up".into()),
+                },
+            ],
+            modes: BTreeMap::from([(
+                "resize".into(),
+                Mode {
+                    binds: vec![Bind {
+                        keys: vec![Stroke {
+                            modifiers: Modifiers::default(),
+                            trigger: Trigger::Symbol(Keysym::Escape),
+                        }],
+                        ..bind(Command::LeaveMode)
+                    }],
+                    timeout: Some(Duration::from_secs(3)),
+                },
+            )]),
+            chord_timeout: Duration::from_millis(500),
+        },
         programs: BTreeMap::from([
             (
                 "bar".into(),
@@ -409,15 +481,43 @@ fn actions() -> Vec<(&'static str, Action)> {
 }
 
 #[test]
-fn every_action_reaches_the_model() {
-    let table = actions();
-    let lines = table.iter().enumerate();
-    let text: String = lines
-        .map(|(index, (text, _))| format!("binds.\"{index}\" = {text}\n"))
-        .collect();
-    let config = valid(&text);
-    for (index, (text, action)) in table.iter().enumerate() {
-        assert_eq!(&config.binds[&index.to_string()], action, "{text}");
+fn every_action_can_be_bound() {
+    let model = actions()
+        .into_iter()
+        .map(|(text, action)| (text, Command::Model(action)));
+    let others = [
+        (
+            "spawn([\"foot\", \"-e\"])",
+            Command::Spawn(vec!["foot".into(), "-e".into()]),
+        ),
+        (
+            "spawn_shell(\"a | b\")",
+            Command::SpawnShell("a | b".into()),
+        ),
+        (
+            "start_program(\"bar\")",
+            Command::StartProgram("bar".into()),
+        ),
+        (
+            "enter_mode(\"resize\")",
+            Command::EnterMode("resize".into()),
+        ),
+        ("leave_mode", Command::LeaveMode),
+    ];
+    let table: Vec<_> = model.chain(others).collect();
+    let mut text =
+        String::from("program bar { command = [\"bar\"] }\nmode resize { timeout_ms = 1000 }\n");
+    for (index, (action, _)) in table.iter().enumerate() {
+        writeln!(text, "binds.\"code:{index}\" = {action}").expect("a string takes any text");
+    }
+    let binds = valid(&text).binds.main;
+    assert_eq!(binds.len(), table.len());
+    for bind in binds {
+        let Trigger::Code(index) = bind.keys[0].trigger else {
+            panic!("every key is a code")
+        };
+        let (text, command) = &table[index as usize];
+        assert_eq!(&*bind.commands, std::slice::from_ref(command), "{text}");
     }
 
     let tried: BTreeSet<_> = table
@@ -527,4 +627,158 @@ fn own_values_win_over_those_of_an_included_file() {
     let config = read(&[("transom.stav", own), ("theme/current.stav", theme)]);
     let gaps = config.expect("both files are valid").settings.gaps;
     assert_eq!((gaps.inner, gaps.outer), (2, 30));
+}
+
+/// The strokes of the only bind.
+fn keys(text: &str) -> Vec<Stroke> {
+    let config = valid(&format!("binds.\"{text}\" = close_window"));
+    config.binds.main[0].keys.clone()
+}
+
+fn stroke(modifiers: [bool; 5], trigger: Trigger) -> Stroke {
+    let [logo, alt, alt_gr, ctrl, shift] = modifiers;
+    Stroke {
+        modifiers: Modifiers {
+            logo,
+            alt,
+            alt_gr,
+            ctrl,
+            shift,
+        },
+        trigger,
+    }
+}
+
+#[test]
+fn keys_can_be_named_in_every_way() {
+    const NONE: [bool; 5] = [false; 5];
+    const LOGO: [bool; 5] = [true, false, false, false, false];
+    let symbol = Trigger::Symbol;
+    let expected = [
+        (
+            "Super+Alt+AltGr+Ctrl+Shift+Return",
+            stroke([true; 5], symbol(Keysym::Return)),
+        ),
+        (
+            "mod + control + q",
+            stroke([true, false, false, true, false], symbol(Keysym::q)),
+        ),
+        ("Mod+Q", stroke(LOGO, symbol(Keysym::q))),
+        ("Mod+BracketLeft", stroke(LOGO, symbol(Keysym::bracketleft))),
+        ("Page_Down", stroke(NONE, symbol(Keysym::Page_Down))),
+        (
+            "XF86AudioRaiseVolume",
+            stroke(NONE, symbol(Keysym::XF86_AudioRaiseVolume)),
+        ),
+        ("Mod+Ö", stroke(LOGO, symbol(Keysym::odiaeresis))),
+        ("Mod+;", stroke(LOGO, symbol(Keysym::semicolon))),
+        ("Mod+code:24", stroke(LOGO, Trigger::Code(24))),
+        ("Mod+MouseLeft", stroke(LOGO, Trigger::Button(0x110))),
+        ("button:277", stroke(NONE, Trigger::Button(277))),
+        (
+            "Mod+ScrollDown",
+            stroke(LOGO, Trigger::Scroll(Direction::Down)),
+        ),
+    ];
+    for (text, stroke) in expected {
+        assert_eq!(keys(text), [stroke], "{text}");
+    }
+    assert_eq!(
+        keys("Mod+K, c"),
+        [
+            stroke(LOGO, symbol(Keysym::k)),
+            stroke(NONE, symbol(Keysym::c))
+        ]
+    );
+}
+
+#[test]
+fn wrong_keys_are_reported_at_their_place() {
+    let expected = [
+        (
+            "Mod+Retrun",
+            "there is no key named `Retrun`",
+            "did you mean `Return`?",
+        ),
+        (
+            "Mod+ScrolUp",
+            "no key named `ScrolUp`",
+            "did you mean `ScrollUp`?",
+        ),
+        (
+            "Sper+Q",
+            "`Sper` is not a modifier",
+            "did you mean `Super`?",
+        ),
+        ("Mod+Shift", "a key after the modifiers", ""),
+        ("Mod++", "a key is missing here", "is named `plus`"),
+        ("Mod+K,", "a key is missing here", "is named `comma`"),
+        ("", "a key is missing here", ""),
+        ("code:x", "no key named `code:x`", ""),
+        ("Mod+a\\u{0}b", "there is no key named", ""),
+        ("Mod+\\u{0}", "there is no key named", ""),
+    ];
+    for (keys, message, help) in expected {
+        let text = error(&format!("env.A = \"1\"\nbinds.\"{keys}\" = close_window"));
+        assert!(text.contains("transom.stav:2:"), "{keys}: {text}");
+        assert!(text.contains(message), "{keys}: {text}");
+        assert!(text.contains(help), "{keys}: {text}");
+    }
+}
+
+#[test]
+fn keys_that_are_bound_twice_are_reported_with_both_places() {
+    let text =
+        error("binds.\"Mod+Shift+Q\" = close_window\nbind \"shift+super+q\" { run = [unpin] }");
+    assert!(text.contains("these keys are bound twice"), "{text}");
+    assert!(text.contains("transom.stav:1:"), "{text}");
+    assert!(text.contains("transom.stav:2:"), "{text}");
+}
+
+#[test]
+fn a_chord_cannot_start_with_the_keys_of_another_bind() {
+    let text = error(
+        "binds.\"Mod+K, Mod+C\" = unpin\nbinds.\"Mod+K, Mod+D\" = unpin\nbinds.\"Mod+K\" = raise",
+    );
+    let message = "this chord starts with keys that already do something";
+    assert_eq!(text.matches(message).count(), 2, "{text}");
+}
+
+#[test]
+fn the_same_keys_can_be_bound_in_two_modes() {
+    let config = valid(
+        "binds.\"q\" = unpin\nmode a { binds.\"q\" = leave_mode }\nmode b { binds.\"q\" = leave_mode }",
+    );
+    assert_eq!(config.binds.modes.len(), 2);
+}
+
+#[test]
+fn a_mode_has_to_have_a_way_out() {
+    let text = error("mode resize { binds.\"h\" = width(by_px(-10)) }");
+    assert!(text.contains("nothing leaves the mode `resize`"), "{text}");
+    valid("mode a { binds.\"b\" = enter_mode(\"b\") }\nmode b { timeout_ms = 1000 }");
+}
+
+#[test]
+fn a_bind_cannot_name_what_does_not_exist() {
+    let text = error("binds.\"a\" = start_program(\"bar\")");
+    assert!(text.contains("there is no program named `bar`"), "{text}");
+    let text = error("binds.\"a\" = enter_mode(\"resize\")");
+    assert!(text.contains("there is no mode named `resize`"), "{text}");
+}
+
+#[test]
+fn only_small_steps_repeat_unless_the_bind_says_otherwise() {
+    let repeats = |text: &str| valid(text).binds.main[0].repeat;
+    assert!(repeats("binds.\"a\" = focus(left)"));
+    assert!(repeats("binds.\"a\" = show_workspace(next)"));
+    assert!(!repeats("binds.\"a\" = show_workspace(number(1))"));
+    assert!(!repeats("binds.\"a\" = close_window"));
+    assert!(!repeats("bind \"a\" { run = [focus(left), close_window] }"));
+    assert!(!repeats(
+        "bind \"a\" { run = [focus(left)], repeat = false }"
+    ));
+    assert!(repeats(
+        "bind \"a\" { run = [close_window], repeat = true }"
+    ));
 }

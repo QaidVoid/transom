@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use transom_core::{Action, Settings};
+use transom_core::Settings;
+
+use crate::binds::Binds;
 
 /// Everything that a user can configure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,7 +13,7 @@ pub struct Config {
     /// The settings of the workspaces and layouts.
     pub settings: Settings,
     /// What the keys do.
-    pub binds: BTreeMap<String, Action>,
+    pub binds: Binds,
     /// The programs that can be started, by name.
     pub programs: BTreeMap<String, Program>,
     /// The names of the programs that start with the session, in their order.

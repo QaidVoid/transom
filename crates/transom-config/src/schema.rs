@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use stav::{Diagnostics, Evaluated};
 use transom_core::{
     Centering, Direction, FixedWorkspace, Gaps, LayoutKind, Length, OutputIdentity,
     ScrollerSettings, Settings, TileSettings,
@@ -13,7 +14,9 @@ use transom_core::{
 
 use crate::{
     action,
+    binds::{self, SourceBind, SourceModKey, SourceMode},
     config::{Config, Program},
+    keys::Modifiers,
 };
 
 #[derive(Deserialize)]
@@ -23,7 +26,11 @@ pub(crate) struct Source {
     dynamic_workspaces: bool,
     focus_follows_pointer: bool,
     layout: SourceLayout,
+    mod_key: SourceModKey,
+    chord_timeout_ms: u64,
     binds: BTreeMap<String, action::Source>,
+    detailed_binds: BTreeMap<String, SourceBind>,
+    modes: BTreeMap<String, SourceMode>,
     programs: BTreeMap<String, Program>,
     startup: Vec<String>,
     env: BTreeMap<String, String>,
@@ -106,8 +113,30 @@ pub(crate) enum SourceLength {
     Px { pixels: i32 },
 }
 
-impl From<Source> for Config {
-    fn from(source: Source) -> Self {
+impl Source {
+    /// Turns the settings of an evaluated configuration into those of the
+    /// compositor.
+    pub(crate) fn into_config(self, evaluated: &Evaluated) -> Result<Config, Diagnostics> {
+        let source = self;
+        let mut reader = binds::Reader {
+            evaluated,
+            main: Modifiers {
+                logo: matches!(source.mod_key, SourceModKey::Super),
+                alt: matches!(source.mod_key, SourceModKey::Alt),
+                ..Modifiers::default()
+            },
+            errors: Vec::new(),
+        };
+        let binds = binds::Source {
+            chord_timeout_ms: source.chord_timeout_ms,
+            binds: source.binds,
+            detailed_binds: source.detailed_binds,
+            modes: source.modes,
+        };
+        let binds = reader.read(binds, &source.programs);
+        if !reader.errors.is_empty() {
+            return Err(evaluated.diagnostics(reader.errors));
+        }
         let mut fixed: Vec<_> = source.workspaces.into_iter().map(fixed_workspace).collect();
         fixed.sort_by_key(|workspace| workspace.number);
         let SourceLayout {
@@ -116,7 +145,7 @@ impl From<Source> for Config {
             scroller,
             tile,
         } = source.layout;
-        Self {
+        Ok(Config {
             settings: Settings {
                 fixed,
                 dynamic: source.dynamic_workspaces,
@@ -126,15 +155,11 @@ impl From<Source> for Config {
                 scroller: scroller.into(),
                 tile: tile.into(),
             },
-            binds: source
-                .binds
-                .into_iter()
-                .map(|(keys, action)| (keys, action.into()))
-                .collect(),
+            binds,
             programs: source.programs,
             startup: source.startup,
             env: source.env,
-        }
+        })
     }
 }
 
