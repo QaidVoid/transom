@@ -10,6 +10,7 @@ mod client;
 mod clipboard;
 mod harness;
 mod keyboard;
+mod outputs;
 mod pointer;
 
 pub use carry::CarryEvent;

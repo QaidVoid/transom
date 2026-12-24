@@ -16,6 +16,8 @@ pub enum Place {
     Popup(Popup),
     /// A panel.
     Panel(Panel),
+    /// What a client uses as the cursor.
+    Cursor,
 }
 
 /// Something that the compositor told a client about the pointer. Positions

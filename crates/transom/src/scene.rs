@@ -2,8 +2,7 @@
 
 use smithay::{
     backend::renderer::{
-        element::{Id, Kind, solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement},
-        gles::GlesRenderer,
+        element::{Id, Kind, solid::SolidColorRenderElement},
         utils::CommitCounter,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -11,7 +10,7 @@ use smithay::{
 };
 use transom_core::{OutputId, Placement, WindowId};
 
-use crate::render::Element;
+use crate::{render::Element, surface::SurfacePicture};
 
 /// What all outputs show.
 #[derive(Debug, Default)]
@@ -39,6 +38,8 @@ pub(crate) struct Shown {
     /// Whether it has the size that the user gives it with the pointer, even
     /// when its picture has another one.
     pub(crate) is_led: bool,
+    /// Whether its edges have nothing to do with those of other windows.
+    pub(crate) is_floating: bool,
 }
 
 impl Scene {
@@ -90,21 +91,46 @@ pub(crate) struct Space {
     pub(crate) outside: Rectangle<i32, Physical>,
     /// Without the line around it.
     pub(crate) inside: Rectangle<i32, Physical>,
+    /// Whether the picture of the window may be larger than the inside.
+    pub(crate) is_tight: bool,
 }
 
 impl Space {
-    /// Rounds both rectangles, which are given relative to the output.
+    /// Puts both rectangles, which are given relative to the output, on whole
+    /// pixels.
+    ///
+    /// The inside begins on a pixel and has the size that the picture of a
+    /// client has at this scale, so that the picture is not stretched. The
+    /// outer edges are where those of the neighbors are. The line between them
+    /// takes the pixel by which the two can differ. A window that is floating
+    /// has no neighbors, so its line is the same on all sides.
     pub(crate) fn new(
         outside: Rectangle<i32, Logical>,
         inside: Rectangle<i32, Logical>,
         scale: f64,
+        is_floating: bool,
     ) -> Self {
-        let round = |rect: Rectangle<i32, Logical>| rect.to_f64().to_physical(scale).to_i32_round();
+        let (start, inner) = (pixel(outside.loc, scale), pixel(inside.loc, scale));
+        let wanted = pixel(inside.size.to_point(), scale);
+        let end = match is_floating {
+            true => inner + wanted + (inner - start),
+            false => pixel(outside.loc + outside.size.to_point(), scale),
+        };
+        let line = i32::from(outside != inside);
+        let room = end - inner - Point::from((line, line));
+        let size = Point::<i32, Physical>::from((wanted.x.min(room.x), wanted.y.min(room.y)));
+        let size = Point::from((size.x.max(0), size.y.max(0)));
         Self {
-            outside: round(outside),
-            inside: round(inside),
+            outside: Rectangle::new(start, (end - start).to_size()),
+            inside: Rectangle::new(inner, size.to_size()),
+            is_tight: size != wanted,
         }
     }
+}
+
+/// The pixel at which something is.
+pub(crate) fn pixel(at: Point<i32, Logical>, scale: f64) -> Point<i32, Physical> {
+    at.to_f64().to_physical(scale).to_i32_round()
 }
 
 /// The last picture of a window that is gone, for as long as the others have
@@ -115,7 +141,7 @@ pub(crate) struct Ghost {
     pub(crate) output: OutputId,
     pub(crate) surface: WlSurface,
     pub(crate) space: Space,
-    pub(crate) picture: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    pub(crate) picture: Vec<SurfacePicture>,
 }
 
 /// The line around a window, and what fills it where the window is missing.
@@ -163,7 +189,9 @@ impl Frame {
     }
 
     pub(crate) fn draw(&self, space: Space, elements: &mut Vec<Element<'_>>) {
-        let Space { outside, inside } = space;
+        let Space {
+            outside, inside, ..
+        } = space;
         let end = |rect: Rectangle<i32, Physical>| rect.loc + rect.size.to_point();
         let between = |x: i32, y: i32, end_x: i32, end_y: i32| {
             let size = Size::from(((end_x - x).max(0), (end_y - y).max(0)));
@@ -185,3 +213,7 @@ impl Frame {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scene_tests.rs"]
+mod tests;

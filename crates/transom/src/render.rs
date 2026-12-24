@@ -11,7 +11,7 @@ use smithay::{
                 Kind,
                 memory::MemoryRenderBufferRenderElement,
                 solid::SolidColorRenderElement,
-                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                surface::render_elements_from_surface_tree,
                 utils::{CropRenderElement, RescaleRenderElement},
             },
             gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
@@ -22,6 +22,8 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 use transom_core::Rect;
+
+use crate::surface::SurfacePicture;
 
 /// What is seen where there is no window.
 pub(crate) const BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -96,11 +98,11 @@ smithay::render_elements! {
     /// Something that is drawn.
     pub(crate) Element<='a, GlesRenderer>;
     /// A picture of a client.
-    Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+    Surface = SurfacePicture,
     /// A part of a picture of a client.
-    Part = CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    Part = CropRenderElement<SurfacePicture>,
     /// The last picture of a client that is gone.
-    Kept = &'a WaylandSurfaceRenderElement<GlesRenderer>,
+    Kept = &'a SurfacePicture,
     /// The cursor of a theme.
     Pointer = RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     /// An area with one color.
@@ -114,7 +116,7 @@ pub(crate) fn surface(
     at: Point<i32, Physical>,
     scale: f64,
     kind: Kind,
-) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+) -> Vec<SurfacePicture> {
     render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, kind)
 }
 

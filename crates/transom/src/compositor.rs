@@ -46,8 +46,9 @@ use smithay::{
             DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
             get_dmabuf,
         },
+        fractional_scale::FractionalScaleManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
-        output::OutputHandler,
+        output::OutputManagerState,
         presentation::PresentationState,
         security_context::{
             SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
@@ -137,8 +138,10 @@ impl Compositor {
         CursorShapeManagerState::new::<State>(&handle);
         let clipboard = Clipboard::new(&handle, &Config::default())?;
         XdgDecorationState::new::<State>(&handle);
+        FractionalScaleManagerState::new::<State>(&handle);
+        OutputManagerState::new_with_xdg_output::<State>(&handle);
         let state = State {
-            compositor: CompositorState::new::<State>(&handle),
+            compositor: CompositorState::new_v6::<State>(&handle),
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
             shm: ShmState::new::<State>(&handle, Vec::new()),
             dmabuf: offer_dmabuf(backend.renderer(), &handle),
@@ -331,11 +334,13 @@ impl Compositor {
         let is_changed = self.settle(now) | has_moved;
         if is_changed {
             self.state.follow_hosts();
+            self.state.tell_outputs();
         }
         self.state.check_drag();
         self.state.focus_keyboard();
         self.state.elapse(is_changed, now);
         self.state.aim(now);
+        self.state.tell_cursor();
         self.state.draw(now)?;
         self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
@@ -737,6 +742,9 @@ impl CompositorHandler for State {
             |_, _, ()| true,
         );
         let root = root(surface);
+        let host = self.popups.host_of(&root).cloned();
+        let host = host.unwrap_or_else(|| root.clone());
+        self.greet(&root, &host);
         if root == *surface {
             self.windows.commit(surface);
             self.layers.commit(surface);
@@ -746,14 +754,14 @@ impl CompositorHandler for State {
         if self.cursor.surfaces().any(|surface| *surface == root) {
             self.change_cursor();
         }
-        let host = self.popups.host_of(&root).cloned();
-        self.change(&host.unwrap_or(root));
+        self.change(&host);
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.change_cursor();
         self.keep(surface);
         feedback::forget(surface);
+        self.forget_outputs(surface);
     }
 }
 
@@ -787,8 +795,6 @@ impl DmabufHandler for State {
         }
     }
 }
-
-impl OutputHandler for State {}
 
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {

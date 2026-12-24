@@ -78,7 +78,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, carry::Carries, clipboard::Selections,
-    keyboard::Keyboard, pointer::Pointer,
+    keyboard::Keyboard, outputs::Outputs, pointer::Pointer,
 };
 
 /// Identifies a window of a [`Client`].
@@ -503,9 +503,15 @@ impl Client {
         (width, height): (i32, i32),
         color: [u8; 3],
     ) {
-        let handle = self.queue.handle();
         let state = &mut self.state.windows[window.0];
         state.picture.fill((x, y), (width, height), color);
+        self.present(window, (x, y), (width, height));
+    }
+
+    /// Hands over the picture of a window, of which a part changed.
+    fn present(&mut self, window: Window, (x, y): (i32, i32), (width, height): (i32, i32)) {
+        let handle = self.queue.handle();
+        let state = &mut self.state.windows[window.0];
         let buffer = state
             .picture
             .buffer(bound(&self.state.globals.shm), &handle);
@@ -587,6 +593,45 @@ impl Client {
         &self.state.windows[window.0].surface
     }
 
+    /// The surface at a place, if there is one.
+    pub(crate) fn surface_at(&self, place: Place) -> Option<&WlSurface> {
+        let state = &self.state;
+        match place {
+            Place::Main(window) => Some(&state.windows[window.0].surface),
+            Place::Child(window) => {
+                let child = state.windows[window.0].child.as_ref();
+                child.map(|(surface, _)| surface)
+            }
+            Place::Popup(popup) => Some(&state.popups[popup.0].surface),
+            Place::Panel(panel) => Some(&state.panels[panel.0].surface),
+            Place::Cursor => state.cursor.as_ref(),
+        }
+    }
+
+    pub(crate) fn outputs(&self) -> &Outputs {
+        &self.state.outputs
+    }
+
+    pub(crate) fn outputs_mut(&mut self) -> &mut Outputs {
+        &mut self.state.outputs
+    }
+
+    /// Fills a window with columns that have two colors in turn. `size` is in
+    /// pixels of the picture.
+    pub(crate) fn draw_columns(
+        &mut self,
+        window: Window,
+        (width, height): (i32, i32),
+        colors: [[u8; 3]; 2],
+    ) {
+        let state = &mut self.state.windows[window.0];
+        state.picture = Pixels::new(width, height);
+        for (x, color) in (0..width).zip(colors.into_iter().cycle()) {
+            state.picture.fill((x, 0), (1, height), color);
+        }
+        self.present(window, (0, 0), (width, height));
+    }
+
     pub(crate) fn create_surface(&self) -> WlSurface {
         let globals = &self.state.globals;
         bound(&globals.compositor).create_surface(&self.queue.handle(), ())
@@ -598,7 +643,8 @@ impl Client {
         let mut picture = Pixels::new(side, side);
         picture.fill((0, 0), (side, side), color);
         let buffer = picture.buffer(bound(&self.state.globals.shm), &handle);
-        surface.attach(Some(&buffer), by.0, by.1);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.offset(by.0, by.1);
         surface.damage_buffer(0, 0, side, side);
         surface.commit();
     }
@@ -778,7 +824,7 @@ impl Client {
         let surface = bound(&globals.compositor).create_surface(&handle, ());
         let role = bound(&globals.layers).get_layer_surface(
             &surface,
-            output.map(|output| &globals.outputs[output]),
+            output.map(|output| &self.state.outputs.list[output]),
             wish.layer,
             "test".to_owned(),
             &handle,
@@ -902,7 +948,7 @@ impl Client {
         let parent = match parent {
             Place::Popup(parent) => Some(&state.popups[parent.0].role),
             Place::Main(window) | Place::Child(window) => Some(&state.windows[window.0].role),
-            Place::Panel(_) => None,
+            Place::Panel(_) | Place::Cursor => None,
         };
         let surface = bound(&globals.compositor).create_surface(&handle, ());
         let role = bound(&globals.shell).get_xdg_surface(&surface, &handle, popup);
@@ -1179,6 +1225,7 @@ pub(crate) struct State {
     pointer: Pointer,
     pub(crate) selections: Selections,
     pub(crate) carries: Carries,
+    pub(crate) outputs: Outputs,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1245,7 +1292,6 @@ struct Globals {
     inhibitors: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     decorations: Option<ZxdgDecorationManagerV1>,
     layers: Option<ZwlrLayerShellV1>,
-    outputs: Vec<WlOutput>,
 }
 
 #[derive(Debug)]
@@ -1377,7 +1423,7 @@ impl Dispatch<WlRegistry, ()> for State {
         };
         let globals = &mut state.globals;
         if interface == WlCompositor::interface().name {
-            globals.compositor = Some(registry.bind(name, 4, handle, ()));
+            globals.compositor = Some(registry.bind(name, 6, handle, ()));
         } else if interface == WlShm::interface().name {
             globals.shm = Some(registry.bind(name, 1, handle, ()));
         } else if interface == XdgWmBase::interface().name {
@@ -1386,8 +1432,6 @@ impl Dispatch<WlRegistry, ()> for State {
         } else if interface == ZwlrLayerShellV1::interface().name {
             let version = version.min(state.shell_version);
             globals.layers = Some(registry.bind(name, version, handle, ()));
-        } else if interface == WlOutput::interface().name {
-            globals.outputs.push(registry.bind(name, 1, handle, ()));
         } else if interface == ZwpLinuxDmabufV1::interface().name {
             globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
         } else if interface == WpPresentation::interface().name {
@@ -1410,6 +1454,7 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.subcompositor = Some(registry.bind(name, 1, handle, ()));
         }
         state.selections.bind(registry, (name, &interface), handle);
+        state.outputs.bind(registry, (name, &interface), handle);
         if let Some(seat) = &state.globals.seat {
             state.selections.listen(seat, handle);
         }
@@ -1747,5 +1792,4 @@ delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore WlSeat);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WpPresentation);
-delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);

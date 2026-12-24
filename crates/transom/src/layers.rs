@@ -265,6 +265,11 @@ impl Layers {
         Some((panel.output, panel.place))
     }
 
+    /// The surfaces of all panels.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &WlSurface> {
+        self.list.iter().map(|panel| panel.surface.wl_surface())
+    }
+
     /// The surfaces of all panels of an output.
     pub(crate) fn surfaces(&self, output: OutputId) -> impl Iterator<Item = &WlSurface> + Clone {
         let list = self.list.iter();

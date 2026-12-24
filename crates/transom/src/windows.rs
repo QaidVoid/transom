@@ -35,7 +35,7 @@ use transom_core::{
 
 use crate::{
     render::{self, Element},
-    scene::{Frame, Ghost, Scene, Shown, Space, View},
+    scene::{self, Frame, Ghost, Scene, Shown, Space, View},
     targets::{Owner, Targets},
     transaction::Transactions,
 };
@@ -290,6 +290,23 @@ impl Windows {
     fn belongs_to(&self, window: &Window, output: OutputId) -> bool {
         let mut shown = self.scene.on(output).iter();
         shown.any(|it| Some(it.placement.window) == window.id) || self.home(window) == Some(output)
+    }
+
+    /// Whether an output shows a window.
+    pub(crate) fn is_shown(&self, surface: &WlSurface, output: OutputId) -> bool {
+        let id = self.id_of(surface);
+        let mut shown = self.scene.on(output).iter();
+        id.is_some() && shown.any(|it| Some(it.placement.window) == id)
+    }
+
+    /// The output to which a window belongs, also before it opens.
+    pub(crate) fn home_of(&self, surface: &WlSurface) -> Option<OutputId> {
+        self.home(&self.list[self.position(surface)?])
+    }
+
+    /// The surfaces of all windows.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &WlSurface> {
+        self.list.iter().map(|window| window.toplevel.wl_surface())
     }
 
     fn home(&self, window: &Window) -> Option<OutputId> {
@@ -857,6 +874,10 @@ impl Windows {
             border: window.border,
             frame: window.frame.clone(),
             is_led: window.is_led,
+            is_floating: self
+                .model
+                .window(placement.window)
+                .is_some_and(|window| window.is_floating),
         })
     }
 
@@ -896,8 +917,8 @@ impl Windows {
         let taken = framed(picture.size, shown.border);
         let covered = on_output(self.model.covered(&shown.placement, taken), output);
         let start = covered.loc + Point::from((shown.border, shown.border));
-        let at = (start - picture.loc).to_f64().to_physical(scale);
-        (Space::new(outside, inside, scale), at.to_i32_round())
+        let at = scene::pixel(start, scale) - scene::pixel(picture.loc, scale);
+        (Space::new(outside, inside, scale, shown.is_floating), at)
     }
 
     /// The areas of a window on an output, with and without the line around it.
@@ -945,7 +966,7 @@ impl Windows {
             };
             let (space, at) = self.space(window, shown, output, scale);
             let is_cut = window.is_late || shown.is_led;
-            let part = is_cut.then_some(space.inside);
+            let part = (is_cut || space.is_tight).then_some(space.inside);
             let owner = Owner::Window(id);
             targets.add_surface(&owner, window.toplevel.wl_surface(), at, part);
             match is_cut {
@@ -970,7 +991,8 @@ impl Windows {
         if let Some(landing) = self.landing.filter(|landing| landing.output == id) {
             let space = |rect| on_output(rect, output);
             let rect = landing.rect;
-            let space = Space::new(space(rect), space(rect.shrink(LANDING_LINE)), scale);
+            let inside = space(rect.shrink(LANDING_LINE));
+            let space = Space::new(space(rect), inside, scale, false);
             self.landing_frame.draw(space, elements);
             elements.push(self.landing_frame.fill(space, LANDING));
         }
@@ -991,19 +1013,20 @@ impl Windows {
             let (space, at) = self.space(window, shown, output, scale);
             let surface = window.toplevel.wl_surface();
             let picture = render::surface(renderer, surface, at, scale, Kind::Unspecified);
-            if window.is_late || shown.is_led {
+            let is_cut = window.is_late || shown.is_led;
+            if is_cut || space.is_tight {
                 let parts = picture.into_iter().filter_map(|surface| {
                     CropRenderElement::from_element(surface, scale, space.inside)
                 });
                 elements.push(shown.frame.cover(space));
                 elements.extend(parts.map(Element::from));
-                if shown.is_led || !window.has_acknowledged() {
+                if shown.is_led || (is_cut && !window.has_acknowledged()) {
                     elements.push(shown.frame.fill(space, UNFOCUSED));
                 }
             } else {
                 elements.extend(picture.into_iter().map(Element::from));
             }
-            if shown.border > 0 {
+            if space.outside != space.inside {
                 shown.frame.draw(space, elements);
             }
         }
@@ -1212,6 +1235,7 @@ impl Window {
         self.border = wish.border;
         self.frame.set_color(match wish {
             Wish { is_stuck: true, .. } => STUCK,
+            Wish { border: 0, .. } => UNFOCUSED,
             Wish {
                 has_focus: true, ..
             } => FOCUSED,

@@ -23,7 +23,11 @@ const OUTPUT: VirtualOutput = VirtualOutput {
 
 /// Every window fills the output, and the last one lies above the others.
 fn plain() -> Harness {
-    let mut harness = Harness::new(OUTPUT);
+    plain_on(OUTPUT)
+}
+
+fn plain_on(output: VirtualOutput) -> Harness {
+    let mut harness = Harness::new(output);
     harness.configure(&Config {
         settings: Settings {
             layout: LayoutKind::Monocle,
@@ -341,9 +345,32 @@ fn disorder(harness: &mut Harness, input: &mut Unstructured<'_>) -> Result<()> {
 }
 
 #[test]
+fn a_change_in_a_stretched_picture_leaves_no_edge() {
+    for scale in [1.25, 1.5, 1.75, 3.0, 5.0] {
+        let mut harness = plain_on(VirtualOutput { scale, ..OUTPUT });
+        let client = harness.connect();
+        let window = open(&mut harness, client);
+        let size = harness[client].configure(window).expect("it is configured");
+        let output = harness.first_output();
+        harness[client].draw(window, size.width, size.height, RED);
+        harness.show();
+        for (x, color) in (0..size.width - 2).zip([BLUE, WHITE].into_iter().cycle()) {
+            harness[client].paint(window, (x, 3), (2, 2), color);
+            harness.show();
+            let visible = harness.visible(output);
+            assert!(
+                visible == harness.full_redraw(output),
+                "something of the old picture is seen at {scale}"
+            );
+        }
+    }
+}
+
+#[test]
 fn drawing_only_what_changed_looks_the_same_as_drawing_everything() {
     arbtest::arbtest(|input| {
-        let mut harness = Harness::new(OUTPUT);
+        let scale = *input.choose(&[1.0, 1.25, 1.5, 1.75])?;
+        let mut harness = Harness::new(VirtualOutput { scale, ..OUTPUT });
         disorder(&mut harness, input)?;
         harness.show();
         let output = harness.first_output();
