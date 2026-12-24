@@ -62,23 +62,21 @@ impl Programs {
     /// Does what a bind asked for.
     pub(crate) fn run(&self, compositor: &mut Compositor, start: &Start) {
         match start {
-            Start::Command(command) => self.start(command),
+            Start::Command(command) => self.start(compositor, command),
             Start::Line(line) => {
-                self.report(
-                    line,
-                    self.spawn("sh", &["-c".to_owned(), line.clone()], None),
-                );
+                let arguments = ["-c".to_owned(), line.clone()];
+                self.report(line, self.spawn(compositor, "sh", &arguments, None));
             }
             Start::Program(name) => self.start_named(compositor, name),
         }
     }
 
     /// Starts a program. When that fails, the log says why.
-    pub(crate) fn start(&self, command: &[String]) {
+    pub(crate) fn start(&self, compositor: &mut Compositor, command: &[String]) {
         let [program, arguments @ ..] = command else {
             return;
         };
-        self.report(program, self.spawn(program, arguments, None));
+        self.report(program, self.spawn(compositor, program, arguments, None));
     }
 
     /// Starts a program of the configuration. When it lists the protocols that
@@ -96,7 +94,7 @@ impl Programs {
             .is_some()
             .then(|| connection(compositor, name));
         let pid = match connection.transpose() {
-            Ok(theirs) => self.spawn(command, arguments, theirs),
+            Ok(theirs) => self.spawn(compositor, command, arguments, theirs),
             Err(error) => Err(error),
         };
         self.report(command, pid);
@@ -113,6 +111,7 @@ impl Programs {
     /// socket.
     fn spawn(
         &self,
+        compositor: &mut Compositor,
         program: &str,
         arguments: &[String],
         connection: Option<UnixStream>,
@@ -135,7 +134,9 @@ impl Programs {
         wake_on_time(true)?;
         let mut child = child?;
         let pid = child.id();
-        let end = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())?;
+        let process = Pid::from_child(&child);
+        compositor.started(process);
+        let end = pidfd_open(process, PidfdFlags::empty())?;
         let end = Generic::new(end, Interest::READ, Mode::OneShot);
         let name = program.to_owned();
         self.event_loop

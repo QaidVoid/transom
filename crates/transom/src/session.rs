@@ -288,7 +288,7 @@ fn load_config(
         for name in &config.startup {
             programs.start_named(compositor, name);
         }
-        programs.start(&command);
+        programs.start(compositor, &command);
     })?;
     match path.filter(|path| exists(path)) {
         Some(path) => {

@@ -34,6 +34,7 @@ use transom_core::{
 };
 
 use crate::{
+    compositor::attention,
     render::{self, Element},
     scene::{self, Frame, Ghost, Scene, Shown, Space, View},
     targets::{Owner, Targets},
@@ -414,6 +415,7 @@ impl Windows {
     /// Opens a window that has its first picture.
     fn map(&mut self, index: usize) {
         let new = self.new_window(index);
+        let has_focus = new.select;
         let mut model = std::mem::take(&mut self.model);
         let id = self.open(&mut model, index, new);
         self.model = model;
@@ -423,8 +425,12 @@ impl Windows {
         let opening = self.rules.opening(&self.list[index].matching);
         let window = &mut self.list[index];
         window.id = Some(id);
+        let is_missed = !has_focus && opening.focus.is_none();
         window.opening = opening;
         self.is_stale = true;
+        if is_missed {
+            self.tell(Input::WindowUrgent(id));
+        }
         self.measure(index, id);
         let surface = self.list[index].toplevel.wl_surface().clone();
         for child in 0..self.list.len() {
@@ -602,6 +608,15 @@ impl Windows {
         })
     }
 
+    /// Whether the user went on typing into another program after dealing with
+    /// that of a window.
+    fn is_unexpected(&self, window: &Window) -> bool {
+        let focused = self.focused().and_then(Resource::client);
+        let client = window.toplevel.wl_surface().client();
+        let clients = focused.zip(client);
+        clients.is_some_and(|(focused, client)| attention(&focused).is_newer(attention(&client)))
+    }
+
     /// Everything that is known about a window before it opens.
     fn new_window(&self, index: usize) -> NewWindow {
         let window = &self.list[index];
@@ -615,7 +630,7 @@ impl Windows {
         };
         NewWindow {
             workspace,
-            select: opening.focus.unwrap_or(true),
+            select: opening.focus.unwrap_or(!self.is_unexpected(window)),
             origin,
             parent,
             limits: limits(&window.toplevel, self.border),

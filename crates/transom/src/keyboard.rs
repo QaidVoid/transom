@@ -269,15 +269,19 @@ impl State {
             Some((Answer::Pass, is_changed)) => {
                 let time = input_time(now);
                 let serial = SERIAL_COUNTER.next_serial();
-                self.presses.note(serial, handle.current_focus().as_ref());
+                let focus = handle.current_focus();
+                self.presses.note(serial, focus.as_ref());
                 handle.input_forward(self, code, state, serial, time, is_changed);
                 if is_changed {
                     self.keyboard.told = handle.modifier_state();
                 }
                 let mut symbols = self.keyboard.symbols.iter();
                 let is_modifier = symbols.any(|symbol| symbol.is_modifier_key());
-                if is_pressed && !is_modifier && self.cursor.typed() {
-                    self.change_cursor();
+                if is_pressed && !is_modifier {
+                    self.presses.typed(focus.as_ref());
+                    if self.cursor.typed() {
+                        self.change_cursor();
+                    }
                 }
             }
             Some((Answer::Take, _)) if is_cancelled => self.cancel_carrying(now),

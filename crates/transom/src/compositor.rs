@@ -12,6 +12,7 @@ use std::{
 };
 
 use calloop::{Interest, LoopHandle};
+use rustix::process::Pid;
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -83,7 +84,7 @@ use crate::{
     layers::{self, Layers},
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
-    presses::Presses,
+    presses::{Attention, Presses},
     render::{self, DrawError, Element, Picture},
     screen::Screen,
     trust::{self, Pass, Source, Trust},
@@ -208,6 +209,11 @@ impl Compositor {
         state.keep_pointer();
     }
 
+    /// Notes that a program was started, which leads a process group of its own.
+    pub(crate) fn started(&mut self, program: Pid) {
+        self.state.presses.started(program);
+    }
+
     /// Adds the client at the other end of `stream`, which comes from `source`.
     ///
     /// # Errors
@@ -217,10 +223,11 @@ impl Compositor {
         let client = ClientState {
             compositor: CompositorClientState::default(),
             pass: self.state.trust.pass(source),
+            attention: Attention::default(),
         };
-        self.display
-            .handle()
-            .insert_client(stream, Arc::new(client))?;
+        let mut handle = self.display.handle();
+        let client = handle.insert_client(stream, Arc::new(client))?;
+        self.state.presses.connected(&client, &handle);
         Ok(())
     }
 
@@ -374,7 +381,9 @@ impl Compositor {
     fn release(&mut self) {
         let handle = self.display.handle();
         for client in self.state.windows.clients() {
-            client_state(&client).blocker_cleared(&mut self.state, &handle);
+            client_state(&client)
+                .compositor
+                .blocker_cleared(&mut self.state, &handle);
         }
     }
 
@@ -673,7 +682,9 @@ impl State {
             signal.signal();
             let handle = owner.display.handle();
             let state = &mut owner.state;
-            client_state(&client).blocker_cleared(state, &handle);
+            client_state(&client)
+                .compositor
+                .blocker_cleared(state, &handle);
             Ok(())
         });
         if waiting.is_err() {
@@ -701,17 +712,22 @@ fn takes_picture_away(surface: &WlSurface) -> bool {
     })
 }
 
-fn client_state(client: &Client) -> &CompositorClientState {
-    &client
-        .get_data::<ClientState>()
+fn client_state(client: &Client) -> &ClientState {
+    client
+        .get_data()
         .expect("every client is inserted with its state")
-        .compositor
+}
+
+/// When the user dealt with a client.
+pub(crate) fn attention(client: &Client) -> &Attention {
+    &client_state(client).attention
 }
 
 #[derive(Debug)]
 struct ClientState {
     compositor: CompositorClientState,
     pass: Pass,
+    attention: Attention,
 }
 
 impl ClientData for ClientState {}
@@ -722,7 +738,7 @@ impl CompositorHandler for State {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        client_state(client)
+        &client_state(client).compositor
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
