@@ -48,6 +48,7 @@ fn access(interface: &str) -> Option<Access> {
         | "wp_presentation"
         | "wp_single_pixel_buffer_manager_v1"
         | "wp_viewporter"
+        | "xdg_activation_v1"
         | "xdg_wm_base"
         | "zwp_keyboard_shortcuts_inhibit_manager_v1"
         | "zwp_linux_dmabuf_v1"

@@ -116,11 +116,14 @@ impl Programs {
         arguments: &[String],
         connection: Option<UnixStream>,
     ) -> io::Result<u32> {
+        let token = compositor.make_token();
         let mut command = Command::new(program);
         command
             .args(arguments)
             .envs(&self.environment)
             .env("WAYLAND_DISPLAY", &self.socket)
+            .env("XDG_ACTIVATION_TOKEN", &token)
+            .env("DESKTOP_STARTUP_ID", &token)
             .env_remove("WAYLAND_SOCKET")
             .env_remove("DISPLAY")
             .stdin(Stdio::null())

@@ -1,5 +1,6 @@
 //! The compositor, as a library that the binary and the test harness share.
 
+mod activation;
 mod backend;
 mod carry;
 mod clipboard;

@@ -66,6 +66,7 @@ use smithay::{
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
         viewporter::ViewporterState,
+        xdg_activation::XdgActivationState,
     },
 };
 use tracing::{debug, info, warn};
@@ -164,6 +165,7 @@ impl Compositor {
             carried: None,
             display: handle.clone(),
             inhibitors: KeyboardShortcutsInhibitState::new::<State>(&handle),
+            activation: XdgActivationState::new::<State>(&handle),
             starts: Vec::new(),
         };
         Ok(Self { display, state })
@@ -207,6 +209,12 @@ impl Compositor {
         state.close_layers(id);
         state.windows.tell(Input::OutputRemoved(id));
         state.keep_pointer();
+    }
+
+    /// Makes a token that gives a program the focus, for one that is about to
+    /// start.
+    pub(crate) fn make_token(&mut self) -> String {
+        self.state.make_token()
     }
 
     /// Notes that a program was started, which leads a process group of its own.
@@ -520,6 +528,7 @@ pub(crate) struct State {
     pub(crate) layers: Layers,
     pub(crate) popups: Popups,
     pub(crate) presses: Presses,
+    pub(crate) activation: XdgActivationState,
     pub(crate) seats: SeatState<Self>,
     pub(crate) keyboard: Keyboard,
     pub(crate) pointer: Pointer,

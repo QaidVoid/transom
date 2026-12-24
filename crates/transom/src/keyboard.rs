@@ -270,7 +270,7 @@ impl State {
                 let time = input_time(now);
                 let serial = SERIAL_COUNTER.next_serial();
                 let focus = handle.current_focus();
-                self.presses.note(serial, focus.as_ref());
+                self.presses.note(serial, focus.as_ref(), now);
                 handle.input_forward(self, code, state, serial, time, is_changed);
                 if is_changed {
                     self.keyboard.told = handle.modifier_state();

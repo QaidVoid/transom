@@ -1,11 +1,16 @@
 //! What the user did last, so that a client can prove that it acts on that, and
 //! so that a new window does not get what the user types for another one.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use rustix::process::{Pid, getpgid};
 use smithay::{
-    reexports::wayland_server::{Client, DisplayHandle, Resource, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::{
+        Client, DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface,
+    },
     utils::Serial,
 };
 
@@ -18,10 +23,19 @@ const REMEMBERED: usize = 16;
 /// How many started programs are remembered.
 const STARTED: usize = 64;
 
+/// A key or a button.
+#[derive(Debug)]
+struct Press {
+    serial: Serial,
+    client: Client,
+    moment: u64,
+    time: Duration,
+}
+
 /// The last keys and buttons, and the clients that learned about them.
 #[derive(Debug, Default)]
 pub(crate) struct Presses {
-    list: Vec<(Serial, Client)>,
+    list: Vec<Press>,
     /// The client on which something was dropped after them.
     dropped_on: Option<Client>,
     /// Counts everything that happens here, so that one can tell what was first.
@@ -47,16 +61,22 @@ impl Attention {
     pub(crate) fn is_newer(&self, other: &Self) -> bool {
         self.typed.load(Ordering::Relaxed) > other.used.load(Ordering::Relaxed)
     }
+
+    /// Notes that the user wanted something from this client at a moment.
+    pub(crate) fn wanted(&self, moment: u64) {
+        self.used.fetch_max(moment, Ordering::Relaxed);
+    }
 }
 
 impl Presses {
-    fn tick(&mut self) -> u64 {
+    /// Begins the next moment.
+    pub(crate) fn tick(&mut self) -> u64 {
         self.moment += 1;
         self.moment
     }
 
     /// Notes that a surface learns about a key or a button.
-    pub(crate) fn note(&mut self, serial: Serial, surface: Option<&WlSurface>) {
+    pub(crate) fn note(&mut self, serial: Serial, surface: Option<&WlSurface>, time: Duration) {
         self.dropped_on = None;
         if let Some(client) = surface.and_then(Resource::client) {
             let moment = self.tick();
@@ -64,7 +84,12 @@ impl Presses {
             if self.list.len() == REMEMBERED {
                 self.list.remove(0);
             }
-            self.list.push((serial, client));
+            self.list.push(Press {
+                serial,
+                client,
+                moment,
+                time,
+            });
         }
     }
 
@@ -106,10 +131,20 @@ impl Presses {
         self.dropped_on = client;
     }
 
+    /// The moment of the key or button with this number, when the client learned
+    /// about it and it is not older than `since`.
+    pub(crate) fn find(&self, serial: Serial, client: &ClientId, since: Duration) -> Option<u64> {
+        let mut list = self.list.iter();
+        let press = list.find(|press| press.serial == serial && press.client.id() == *client);
+        press
+            .filter(|press| press.time >= since)
+            .map(|press| press.moment)
+    }
+
     /// Whether a client learned about a key or a button with this number.
     pub(crate) fn has(&self, serial: Serial, client: Option<&Client>) -> bool {
         let mut list = self.list.iter();
-        let is_known = list.any(|(known, owner)| *known == serial && Some(owner) == client);
+        let is_known = list.any(|press| press.serial == serial && Some(&press.client) == client);
         is_known || (client.is_some() && self.dropped_on.as_ref() == client)
     }
 }

@@ -26,7 +26,9 @@ use smithay::{
     },
 };
 use tracing::{debug, info};
-use transom_config::{Decorations, Identity, Live, Matching, Opening, Rules, Situation};
+use transom_config::{
+    Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation,
+};
 use transom_core::{
     Action, Anchor, Change, Changes, Definition, FloatCommand, Input, Landing, Limits, NewWindow,
     Origin, OutputId, OutputRef, Permissions, Placement, Plan, Rect, Spot, State as Model, Switch,
@@ -1137,6 +1139,38 @@ impl Windows {
             switch: on(is_on),
         };
         self.tell(self::action(action, Origin::Client));
+    }
+
+    /// Follows a client that asks for the focus. `press` is the moment of what
+    /// the user did for that, when the client could prove it. A window that does
+    /// not get the focus is marked.
+    pub(crate) fn activate(&mut self, surface: &WlSurface, press: Option<u64>) {
+        let Some(index) = self.position(surface) else {
+            return;
+        };
+        let window = &self.list[index];
+        let requests = window
+            .id
+            .and_then(|id| self.live(&self.model, window, id).focus_requests);
+        if let Some((client, press)) = surface.client().zip(press) {
+            attention(&client).wanted(press);
+        }
+        let Some(id) = window.id else {
+            if window.toplevel.is_initial_configure_sent() {
+                self.prepare(index);
+            }
+            return;
+        };
+        let is_wanted = match requests {
+            Some(FocusRequests::Ignore) => return,
+            Some(FocusRequests::Allow) => true,
+            Some(FocusRequests::Urgent) => false,
+            None => press.is_some() && !self.is_unexpected(window),
+        };
+        self.tell(match is_wanted {
+            true => action(Action::FocusWindow(WindowRef::Id(id)), Origin::Client),
+            false => Input::WindowUrgent(id),
+        });
     }
 
     /// Asks a window to close, and its client whether it is still there. When

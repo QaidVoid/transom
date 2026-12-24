@@ -1,6 +1,6 @@
 //! Which windows get the focus without the user picking them.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use transom_core::{Action, WindowRef};
 use transom_test::{
@@ -166,4 +166,164 @@ fn a_rule_decides_about_the_focus_of_a_new_window() {
     tap(&mut harness, A);
     let eager = open_as(&mut harness, program, "eager");
     assert!(has_focus(&harness, program, eager));
+}
+
+/// A program with the focus, and another one with an open window.
+fn two(name: &str, text: &str) -> (Harness, [(ClientId, Window); 2]) {
+    let mut harness = start(name, text);
+    let other = harness.connect();
+    let theirs = open_as(&mut harness, other, "other");
+    let asking = harness.connect();
+    let own = open(&mut harness, asking);
+    assert!(has_focus(&harness, asking, own));
+    (harness, [(asking, own), (other, theirs)])
+}
+
+/// Lets a client ask for a token because of a press.
+fn token(harness: &mut Harness, client: ClientId, press: Option<u32>) -> String {
+    harness[client].ask_for_token(press);
+    harness.settle();
+    harness[client].take_token().expect("a token arrives")
+}
+
+fn token_of_a_key(harness: &mut Harness, client: ClientId) -> String {
+    tap(harness, A);
+    let press = harness[client].last_press();
+    token(harness, client, press)
+}
+
+fn activate(harness: &mut Harness, (client, window): (ClientId, Window), token: &str) {
+    harness[client].activate(window, token);
+    harness.settle();
+}
+
+#[test]
+fn a_program_that_the_user_sends_to_another_one_gives_it_the_focus() {
+    let (mut harness, [(asking, _), other]) = two("token", "");
+    let token = token_of_a_key(&mut harness, asking);
+    activate(&mut harness, other, &token);
+    assert!(has_focus(&harness, other.0, other.1));
+}
+
+#[test]
+fn a_token_that_proves_nothing_only_marks_the_window() {
+    type Make = fn(&mut Harness, ClientId, (ClientId, Window)) -> String;
+    let ways: [(&str, Make); 6] = [
+        ("without a key", |harness, asking, _| {
+            tap(harness, A);
+            token(harness, asking, None)
+        }),
+        ("with a key of somebody else", |harness, asking, other| {
+            tap(harness, A);
+            let press = harness[asking].last_press();
+            token(harness, other.0, press)
+        }),
+        ("with an old key", |harness, asking, _| {
+            tap(harness, A);
+            harness.advance(Duration::from_secs(6));
+            let press = harness[asking].last_press();
+            token(harness, asking, press)
+        }),
+        ("an old one", |harness, asking, _| {
+            let token = token_of_a_key(harness, asking);
+            harness.advance(Duration::from_secs(31));
+            token
+        }),
+        ("a used one", |harness, asking, other| {
+            let token = token_of_a_key(harness, asking);
+            activate(harness, other, &token);
+            harness.act(Action::FocusWindow(WindowRef::Last));
+            token
+        }),
+        ("one from before the last key", |harness, asking, _| {
+            let token = token_of_a_key(harness, asking);
+            tap(harness, A);
+            token
+        }),
+    ];
+    for (what, make) in ways {
+        let (mut harness, [(asking, own), other]) = two("proof", "");
+        let token = make(&mut harness, asking, other);
+        activate(&mut harness, other, &token);
+        assert!(has_focus(&harness, asking, own), "{what}");
+        focus_urgent(&mut harness);
+        assert!(has_focus(&harness, other.0, other.1), "{what}");
+    }
+}
+
+#[test]
+fn a_made_up_token_does_nothing() {
+    let (mut harness, [(asking, own), other]) = two("made-up", "");
+    tap(&mut harness, A);
+    activate(&mut harness, other, "made up");
+    focus_urgent(&mut harness);
+    assert!(has_focus(&harness, asking, own));
+}
+
+#[test]
+fn a_token_gives_the_focus_to_a_window_that_opens_later() {
+    for is_configured in [false, true] {
+        let (mut harness, [(asking, _), _]) = two("later", "");
+        let program = harness.connect();
+        let token = token_of_a_key(&mut harness, asking);
+        let window = harness[program].create_window();
+        if is_configured {
+            harness[program].commit(window);
+            harness.settle();
+        }
+        activate(&mut harness, (program, window), &token);
+        if !is_configured {
+            harness[program].commit(window);
+        }
+        harness.settle();
+        let before = harness[program].configure(window);
+        assert!(before.expect("it is configured").is_active);
+        obey(&mut harness, program, window);
+        assert!(has_focus(&harness, program, window));
+    }
+}
+
+#[test]
+fn a_rule_decides_about_requests_for_the_focus() {
+    for (requests, is_proven, gets_focus, is_marked) in [
+        ("allow", false, true, false),
+        ("urgent", true, false, true),
+        ("ignore", true, false, false),
+    ] {
+        let rule = format!(
+            "rules = [{{ windows = [{{ app_id = \"other\" }}], live = {{ focus_requests = {requests} }} }}]"
+        );
+        let (mut harness, [(asking, _), other]) = two("requests", &rule);
+        let token = match is_proven {
+            true => token_of_a_key(&mut harness, asking),
+            false => token(&mut harness, asking, None),
+        };
+        activate(&mut harness, other, &token);
+        assert_eq!(
+            has_focus(&harness, other.0, other.1),
+            gets_focus,
+            "{requests}"
+        );
+        focus_urgent(&mut harness);
+        let is_there = has_focus(&harness, other.0, other.1);
+        assert_eq!(is_there, gets_focus || is_marked, "{requests}");
+    }
+}
+
+#[test]
+fn a_program_that_makes_many_tokens_loses_only_its_oldest_ones() {
+    let (mut harness, [(asking, own), other]) = two("many", "");
+    let first = token_of_a_key(&mut harness, asking);
+    let press = harness[asking].last_press();
+    for _ in 0..100 {
+        harness.advance(Duration::from_millis(1));
+        token(&mut harness, asking, press);
+    }
+    harness.advance(Duration::from_millis(1));
+    let last = token(&mut harness, asking, press);
+    activate(&mut harness, other, &first);
+    focus_urgent(&mut harness);
+    assert!(has_focus(&harness, asking, own));
+    activate(&mut harness, other, &last);
+    assert!(has_focus(&harness, other.0, other.1));
 }

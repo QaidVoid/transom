@@ -33,6 +33,7 @@ This opens a window and starts the program inside it. The windows of programs ar
 - Programs that let the compositor choose draw no title bar. The rule `decorations = client` gives it back to some windows. Programs built with GTK draw one anyway.
 - Programs learn the exact scale of the output that shows their window, also when it is a fraction such as 1.5. A program that supports this stays sharp at any scale. The picture of any other program is scaled. A window on two outputs uses the larger scale.
 - A new window gets the focus, unless you typed into another program after you started this one. The rule `focus` decides otherwise for some windows.
+- A program that is open already can ask for the focus. It gets it when you just pressed a key or a button in the program that sent you there. Otherwise its window is only marked as urgent. The rule `focus_requests` decides otherwise for some windows.
 - While you drag something out of a window, such as a file, the left and right edge of the output move the view of a scroller. The upper and lower edge show the previous and the next workspace. Escape cancels the drag, and then you see again what you saw before it. The settings are in `dragging`. With `dragging.raise_after_ms`, a window comes to the front when you hold something over it.
 - The log is in `~/.local/state/transom/`, in a file with the name of the session's socket. `TRANSOM_LOG=debug` writes more.
 - With `--headless`, there is no window and nothing is shown. That is meant for tests.

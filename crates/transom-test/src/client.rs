@@ -77,8 +77,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    KeyEvent, KeyModifiers, Place, PointerEvent, carry::Carries, clipboard::Selections,
-    keyboard::Keyboard, outputs::Outputs, pointer::Pointer,
+    KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
+    clipboard::Selections, keyboard::Keyboard, outputs::Outputs, pointer::Pointer,
 };
 
 /// Identifies a window of a [`Client`].
@@ -647,6 +647,14 @@ impl Client {
         surface.offset(by.0, by.1);
         surface.damage_buffer(0, 0, side, side);
         surface.commit();
+    }
+
+    pub(crate) fn activation(&mut self) -> &mut Activation {
+        &mut self.state.activation
+    }
+
+    pub(crate) fn seat(&self) -> &WlSeat {
+        bound(&self.state.globals.seat)
     }
 
     pub(crate) fn selections(&mut self) -> &mut Selections {
@@ -1226,6 +1234,7 @@ pub(crate) struct State {
     pub(crate) selections: Selections,
     pub(crate) carries: Carries,
     pub(crate) outputs: Outputs,
+    pub(crate) activation: Activation,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1455,6 +1464,7 @@ impl Dispatch<WlRegistry, ()> for State {
         }
         state.selections.bind(registry, (name, &interface), handle);
         state.outputs.bind(registry, (name, &interface), handle);
+        state.activation.bind(registry, (name, &interface), handle);
         if let Some(seat) = &state.globals.seat {
             state.selections.listen(seat, handle);
         }

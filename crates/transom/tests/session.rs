@@ -155,6 +155,17 @@ fn a_program_finds_the_compositor_that_started_it() {
 }
 
 #[test]
+fn a_program_starts_with_a_token_for_the_focus() {
+    let home = Home::new("token");
+    let script = write_to(&home, "token", "$XDG_ACTIVATION_TOKEN $DESKTOP_STARTUP_ID");
+    let _session = home.start(&["--", "sh", "-c", &script]);
+    let line = home.line("token");
+    let (token, id) = line.split_once(' ').expect("there are two");
+    assert!(!token.is_empty());
+    assert_eq!(token, id);
+}
+
+#[test]
 fn two_sessions_run_beside_each_other() {
     let home = Home::new("two");
     let mut first = home.start(&["--", "sh", "-c", &write_to(&home, "a", "$WAYLAND_DISPLAY")]);

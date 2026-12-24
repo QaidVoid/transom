@@ -5,6 +5,7 @@
 //! pairs, and nothing here looks for a display, a session bus or a runtime
 //! directory.
 
+mod activation;
 mod carry;
 mod client;
 mod clipboard;

@@ -344,7 +344,7 @@ impl State {
             let handle = self.pointer.handle.clone();
             let target = self.pointer.target.as_ref();
             self.presses
-                .note(serial, target.map(|(surface, _)| surface));
+                .note(serial, target.map(|(surface, _)| surface), now);
             let event = ButtonEvent {
                 serial,
                 time: input_time(now),
