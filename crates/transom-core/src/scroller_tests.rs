@@ -405,6 +405,18 @@ fn the_view_cannot_be_moved_away_from_all_columns() {
 }
 
 #[test]
+fn a_view_can_be_moved_without_showing_what_is_past_the_ends() {
+    let mut strip = Strip::default();
+    let mut moved = |by| {
+        strip.tell(LayoutCommand::View(ViewChange::Within(by)));
+        strip.picture()
+    };
+    assert_eq!(moved(-10), "0 a 495 | 505 b,c 495 | 1010 d 495");
+    assert_eq!(moved(100), "-100 a 495 | 405 b,c 495 | 910 d 495");
+    assert_eq!(moved(i32::MAX), "-505 a 495 | 0 b,c 495 | 505 d 495");
+}
+
+#[test]
 fn steps_go_to_the_window_used_last_in_a_column() {
     let mut strip = Strip::default();
     strip.reveal('c');

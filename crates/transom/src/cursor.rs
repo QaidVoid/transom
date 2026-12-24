@@ -88,6 +88,8 @@ pub(crate) struct Cursor {
     /// The cursors that were used, by their name and the bits of the scale.
     loaded: HashMap<(CursorIcon, u64), Loaded>,
     image: CursorImageStatus,
+    /// What the pointer carries, and where that begins relative to it.
+    carried: Option<(WlSurface, Point<i32, Logical>)>,
     /// Where the pointer is among the outputs. Nobody knows that before it is
     /// used for the first time.
     location: Option<Point<f64, Logical>>,
@@ -130,6 +132,7 @@ impl Cursor {
             settings,
             loaded: HashMap::new(),
             image: CursorImageStatus::default_named(),
+            carried: None,
             location: None,
             reach: f64::from(size),
             is_hidden: false,
@@ -209,16 +212,55 @@ impl Cursor {
         self.image = image;
     }
 
-    /// The surface that a client uses as the cursor.
-    pub(crate) fn surface(&self) -> Option<&WlSurface> {
-        match &self.image {
-            CursorImageStatus::Surface(surface) if surface.is_alive() => Some(surface),
-            _ => None,
-        }
+    /// Shows a surface next to the pointer, or none any more.
+    pub(crate) fn carry(&mut self, surface: Option<WlSurface>) {
+        self.carried = surface.map(|surface| {
+            let start = moved(&surface).unwrap_or_default();
+            (surface, start)
+        });
     }
 
-    /// Everything that is seen of the cursor on an output with this area among
-    /// the others.
+    /// Follows a commit of a surface that is used as the cursor or next to it.
+    /// When it moves its content, the place of the pointer in it moves the
+    /// other way.
+    pub(crate) fn committed(&mut self, surface: &WlSurface) {
+        let carried = self.carried.as_mut().filter(|(icon, _)| icon == surface);
+        let is_hotspot = with_states(surface, |states| {
+            states.data_map.get::<CursorImageSurfaceData>().is_some()
+        });
+        if carried.is_none() && !is_hotspot {
+            return;
+        }
+        let Some(delta) = moved(surface) else {
+            return;
+        };
+        if let Some((_, start)) = carried {
+            *start = Point::from((
+                start.x.saturating_add(delta.x),
+                start.y.saturating_add(delta.y),
+            ));
+        }
+        with_states(surface, |states| {
+            if let Some(data) = states.data_map.get::<CursorImageSurfaceData>() {
+                let mut data = data.lock().unwrap_or_else(PoisonError::into_inner);
+                data.hotspot -= delta;
+            }
+        });
+    }
+
+    /// The surfaces that clients use as the cursor and next to it.
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = &WlSurface> + use<'_> {
+        let image = match &self.image {
+            CursorImageStatus::Surface(surface) => Some(surface),
+            _ => None,
+        };
+        let carried = self.carried.as_ref().map(|(surface, _)| surface);
+        let surfaces = image.into_iter().chain(carried);
+        surfaces.filter(|surface| surface.is_alive())
+    }
+
+    /// Everything that is seen of the cursor and of what it carries on an output
+    /// with this area among the others.
     pub(crate) fn elements(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -230,10 +272,27 @@ impl Cursor {
         let Some(location) = self.location.filter(is_near) else {
             return;
         };
-        if self.is_hidden {
-            return;
-        }
         let point = location - area.loc;
+        if !self.is_hidden {
+            self.draw_image(renderer, point, scale, elements);
+        }
+        let carried = self.carried.as_ref();
+        if let Some((surface, start)) = carried.filter(|(surface, _)| surface.is_alive()) {
+            let at = (point + start.to_f64()).to_physical(scale).to_i32_round();
+            let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
+            let point = point.to_physical(scale).to_i32_round();
+            self.reach = reach(&parts, point, scale).max(self.reach);
+            elements.extend(parts.into_iter().map(Element::from));
+        }
+    }
+
+    fn draw_image(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        point: Point<f64, Logical>,
+        scale: f64,
+        elements: &mut Vec<Element<'_>>,
+    ) {
         let icon = match &self.image {
             CursorImageStatus::Hidden => return,
             CursorImageStatus::Surface(surface) if surface.is_alive() => {
@@ -371,16 +430,10 @@ fn hotspot(surface: &WlSurface) -> Point<i32, Logical> {
     })
 }
 
-/// Follows a commit of a surface that is used as a cursor. When it moves its
-/// content, the place of the pointer in it moves the other way.
-pub(crate) fn committed(surface: &WlSurface) {
+/// How far the last commit of a surface moved its content.
+fn moved(surface: &WlSurface) -> Option<Point<i32, Logical>> {
     with_states(surface, |states| {
         let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-        let delta = attributes.current().buffer_delta.take();
-        let data = states.data_map.get::<CursorImageSurfaceData>();
-        if let Some((data, delta)) = data.zip(delta) {
-            let mut data = data.lock().unwrap_or_else(PoisonError::into_inner);
-            data.hotspot -= delta;
-        }
-    });
+        attributes.current().buffer_delta.take()
+    })
 }

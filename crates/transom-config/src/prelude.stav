@@ -14,6 +14,8 @@ struct Config {
   cursor:                Cursor = {}
   ## How copying and pasting works.
   clipboard:             Clipboard = {}
+  ## What happens while you drag something out of a window, such as a file.
+  dragging:              Dragging = {}
   ## What `Mod` stands for in the names of keys.
   mod_key:               ModKey = super
   ## What the keys do, such as `binds { "Mod+Q" = close_window }`.
@@ -187,6 +189,27 @@ struct Clipboard {
   ## this off when a clipboard manager does that. Passwords are not kept if
   ## their program marks them as such.
   keep:    Bool = true
+}
+
+## What happens while you drag something out of a window, such as a file.
+struct Dragging {
+  ## How far the edges of an output reach inwards, in logical pixels. At the
+  ## left and right edge, the view of a scroller moves. The upper edge shows the
+  ## previous workspace, and the lower one the next. With 0, nothing happens
+  ## there.
+  edge:            Int where 0..=500 = 30
+  ## How long the pointer has to stay at an edge before the view moves, in
+  ## milliseconds.
+  scroll_after_ms: Int where 0..=10000 = 200
+  ## How fast the view moves when the pointer is at the very end, in logical
+  ## pixels per second. It is slower further inside.
+  scroll_speed:    Int where 1..=20000 = 1500
+  ## How long the pointer has to stay at an edge before each change of the
+  ## workspace, in milliseconds.
+  switch_after_ms: Int where 100..=10000 = 700
+  ## How long the pointer has to stay over a window before that one comes to the
+  ## front, in milliseconds. Without this, it does not.
+  raise_after_ms:  Option<Int where 0..=10000>
 }
 
 ## Another layout of the keyboard.

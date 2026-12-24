@@ -597,14 +597,18 @@ impl Scroller {
                     is_free: self.is_free,
                 });
             }
-            ViewChange::By(by) => {
+            ViewChange::By(by) | ViewChange::Within(by) => {
                 let shown = self.shown(input);
                 let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
                     return;
                 };
-                let center = i64::from(input.area.width() / 2);
-                let to_first = (first.left - center).min(0);
-                let to_last = (last.right() - center).max(0);
+                let width = i64::from(input.area.width());
+                let (start, end) = match change {
+                    ViewChange::Within(_) => (0, width),
+                    _ => (width / 2, width / 2),
+                };
+                let to_first = (first.left - start).min(0);
+                let to_last = (last.right() - end).max(0);
                 let by = i64::from(by).clamp(to_first, to_last);
                 self.view.left = narrow(i64::from(self.view.left) - by);
                 self.is_free |= self.held.is_none();

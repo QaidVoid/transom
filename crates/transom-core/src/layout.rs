@@ -286,6 +286,8 @@ pub enum ViewChange {
     Hold,
     /// Moves it to the right by a number of pixels.
     By(i32),
+    /// Moves it like [`By`](Self::By), but not past the first or last window.
+    Within(i32),
     /// Lets it go. It stays where it is until the focus changes.
     Release {
         /// Whether it returns to where it was before.

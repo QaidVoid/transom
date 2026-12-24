@@ -71,8 +71,9 @@ use transom_core::{
 
 use crate::{
     backend::Backend,
+    carry::Carried,
     clipboard::{self, Clipboard},
-    cursor::{self, Cursor, Defaults},
+    cursor::{Cursor, Defaults},
     drag, feedback,
     keyboard::Keyboard,
     layers::{self, Layers},
@@ -151,6 +152,8 @@ impl Compositor {
             pointer,
             cursor,
             clipboard,
+            dragging: Config::default().dragging,
+            carried: None,
             display: handle.clone(),
             inhibitors: KeyboardShortcutsInhibitState::new::<State>(&handle),
             starts: Vec::new(),
@@ -221,6 +224,7 @@ impl Compositor {
         self.state.windows.configure(config);
         self.state.configure_keyboard(config, now);
         self.state.configure_clipboard(config);
+        self.state.dragging = config.dragging;
         self.state.cursor.configure(&config.cursor);
         self.state.change_cursor();
     }
@@ -318,6 +322,7 @@ impl Compositor {
     pub(crate) fn run(&mut self, now: Duration) -> Result<(), DrawError> {
         self.state.elapse_clipboard(now);
         self.state.repeat_binds(now);
+        self.state.elapse_carrying(now);
         let has_moved = self.state.arrange_layers();
         let is_changed = self.settle(now) | has_moved;
         if is_changed {
@@ -380,6 +385,7 @@ impl Compositor {
             .chain(self.state.keyboard.deadline())
             .chain(self.state.cursor.deadline())
             .chain(self.state.clipboard.deadline())
+            .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
     }
 
@@ -469,7 +475,7 @@ fn surfaces<'a>(
 ) -> impl Iterator<Item = &'a WlSurface> + use<'a> {
     let mut location = cursor.location().into_iter();
     let has_pointer = location.any(|location| screen.bounds().contains(location));
-    let cursor = cursor.surface().filter(|_| has_pointer);
+    let cursor = cursor.surfaces().filter(move |_| has_pointer);
     let id = screen.id;
     let popups = popups.surfaces().filter_map(move |(popup, host)| {
         let is_here = hosts.is_on(host, id);
@@ -501,6 +507,9 @@ pub(crate) struct State {
     pub(crate) pointer: Pointer,
     pub(crate) cursor: Cursor,
     pub(crate) clipboard: Clipboard,
+    pub(crate) dragging: transom_config::Dragging,
+    /// What the pointer drags from one client to another.
+    pub(crate) carried: Option<Carried>,
     pub(crate) display: DisplayHandle,
     pub(crate) inhibitors: KeyboardShortcutsInhibitState,
     /// What binds want to be started.
@@ -729,8 +738,8 @@ impl CompositorHandler for State {
             self.layers.commit(surface);
             self.commit_popup(surface);
         }
-        cursor::committed(surface);
-        if self.cursor.surface() == Some(&root) {
+        self.cursor.committed(surface);
+        if self.cursor.surfaces().any(|surface| *surface == root) {
             self.change_cursor();
         }
         let host = self.popups.host_of(&root).cloned();

@@ -5,12 +5,14 @@
 //! pairs, and nothing here looks for a display, a session bus or a runtime
 //! directory.
 
+mod carry;
 mod client;
 mod clipboard;
 mod harness;
 mod keyboard;
 mod pointer;
 
+pub use carry::CarryEvent;
 pub use client::{
     Client, Configure, GpuBuffer, GpuMemory, Panel, PanelWish, Popup, Position, Sighting, Window,
 };

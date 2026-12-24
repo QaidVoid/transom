@@ -15,7 +15,7 @@ use smithay::{
         pointer::CursorImageStatus,
     },
     reexports::wayland_server::{Client, DisplayHandle, Resource, protocol::wl_surface::WlSurface},
-    utils::SERIAL_COUNTER,
+    utils::{IsAlive, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         keyboard_shortcuts_inhibit::{
@@ -247,12 +247,19 @@ impl State {
             true => KeyState::Pressed,
             false => KeyState::Released,
         };
+        let mut is_cancelled = false;
         let answer = handle.input_intercept(
             KeyboardSource::MAIN,
             self,
             code,
             state,
             |state, after, key| {
+                let is_escape = key.modified_sym() == Keysym::Escape;
+                if is_pressed && is_escape && state.carries() {
+                    state.keyboard.matcher.take(Held::Key(code.raw()));
+                    is_cancelled = true;
+                    return Answer::Take;
+                }
                 let modifiers = [&before, after].map(|it| modifiers(it, is_nested));
                 state.keyboard.decide(is_pressed, modifiers, &key, now)
             },
@@ -273,6 +280,7 @@ impl State {
                     self.change_cursor();
                 }
             }
+            Some((Answer::Take, _)) if is_cancelled => self.cancel_carrying(now),
             Some((Answer::Take, _)) => {}
             Some((Answer::Run(commands), _)) => self.run(&commands),
         }
@@ -350,13 +358,17 @@ impl State {
         }
     }
 
-    /// Gives the keyboard to the surface that should have it.
+    /// Gives the keyboard to the surface that should have it. While the pointer
+    /// carries something, the surface that has it keeps it. Some programs forget
+    /// what is dragged over them when they get the keyboard.
     pub(crate) fn focus_keyboard(&mut self) {
         self.layers.check_focus(&self.windows);
         self.check_grabs();
         let handle = &self.keyboard.handle;
         let owner = self.popups.focused().or(self.holder()).cloned();
-        if handle.current_focus() != owner {
+        let present = handle.current_focus();
+        let is_kept = self.carries() && present.as_ref().is_some_and(IsAlive::alive);
+        if present != owner && !is_kept {
             self.give_keyboard(owner);
         }
     }

@@ -585,6 +585,28 @@ fn a_theme_gives_the_cursor_that_a_client_asks_for_at_every_scale() {
 }
 
 #[test]
+fn the_cursor_shows_that_something_is_dragged() {
+    let themes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("themes-carry");
+    let theme = themes.join("default");
+    write_cursor(&theme, "default", &[(24, GREEN, 0)]);
+    write_cursor(&theme, "grabbing", &[(24, BLUE, 0)]);
+    let mut harness = Harness::new(OUTPUT);
+    harness.use_cursor_themes(themes);
+    let client = harness.connect();
+    let window = open(&mut harness, client, RED);
+    harness.show();
+    harness.point(40.0, 32.0);
+    harness.press_button(LEFT);
+    let contents = [("text/plain", "hello".into())];
+    harness[client].start_carrying(window, &contents, None);
+    harness.settle();
+    assert!(seen(&mut harness, BLUE).is_some());
+    harness.release_button(LEFT);
+    assert_eq!(seen(&mut harness, BLUE), None);
+    assert!(seen(&mut harness, GREEN).is_some());
+}
+
+#[test]
 fn an_animated_cursor_changes_in_its_time() {
     let themes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("themes-animated");
     let pictures = [(24, GREEN, 100), (24, BLUE, 200)];

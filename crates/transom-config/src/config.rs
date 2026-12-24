@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use transom_core::Settings;
 
-use crate::{binds::Binds, clipboard::Clipboard, cursor::Cursor, keyboard::Keyboard, rules::Rules};
+use crate::{
+    binds::Binds, clipboard::Clipboard, cursor::Cursor, dragging::Dragging, keyboard::Keyboard,
+    rules::Rules,
+};
 
 /// Everything that a user can configure.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +23,8 @@ pub struct Config {
     pub cursor: Cursor,
     /// How copying and pasting works.
     pub clipboard: Clipboard,
+    /// What happens while something is dragged out of a window.
+    pub dragging: Dragging,
     /// What the keys do.
     pub binds: Binds,
     /// What happens to some windows without being asked for.

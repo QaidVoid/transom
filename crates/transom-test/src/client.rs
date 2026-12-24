@@ -71,8 +71,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    KeyEvent, KeyModifiers, Place, PointerEvent, clipboard::Selections, keyboard::Keyboard,
-    pointer::Pointer,
+    KeyEvent, KeyModifiers, Place, PointerEvent, carry::Carries, clipboard::Selections,
+    keyboard::Keyboard, pointer::Pointer,
 };
 
 /// Identifies a window of a [`Client`].
@@ -532,6 +532,31 @@ impl Client {
 
     pub(crate) fn handle(&self) -> QueueHandle<State> {
         self.queue.handle()
+    }
+
+    pub(crate) fn carries(&mut self) -> &mut Carries {
+        &mut self.state.carries
+    }
+
+    /// The main surface of a window.
+    pub(crate) fn surface(&self, window: Window) -> &WlSurface {
+        &self.state.windows[window.0].surface
+    }
+
+    pub(crate) fn create_surface(&self) -> WlSurface {
+        let globals = &self.state.globals;
+        bound(&globals.compositor).create_surface(&self.queue.handle(), ())
+    }
+
+    /// Fills a surface with a square of one color, and moves its content.
+    pub(crate) fn fill(&self, surface: &WlSurface, side: i32, color: [u8; 3], by: (i32, i32)) {
+        let handle = self.queue.handle();
+        let mut picture = Pixels::new(side, side);
+        picture.fill((0, 0), (side, side), color);
+        let buffer = picture.buffer(bound(&self.state.globals.shm), &handle);
+        surface.attach(Some(&buffer), by.0, by.1);
+        surface.damage_buffer(0, 0, side, side);
+        surface.commit();
     }
 
     pub(crate) fn selections(&mut self) -> &mut Selections {
@@ -1002,12 +1027,10 @@ impl Client {
     /// Uses a square with one color as the cursor while the pointer is over
     /// this client. `hotspot` is the place in it that points.
     pub fn draw_cursor(&mut self, side: i32, color: [u8; 3], hotspot: (i32, i32)) {
-        let handle = self.queue.handle();
-        let globals = &self.state.globals;
-        let surface = bound(&globals.compositor).create_surface(&handle, ());
+        let surface = self.create_surface();
         let serial = self.state.pointer.serial;
         let (x, y) = hotspot;
-        bound(&globals.pointer).set_cursor(serial, Some(&surface), x, y);
+        bound(&self.state.globals.pointer).set_cursor(serial, Some(&surface), x, y);
         self.state.cursor = Some(surface);
         self.redraw_cursor(side, color, (0, 0));
     }
@@ -1017,16 +1040,10 @@ impl Client {
     /// # Panics
     ///
     /// Panics when there is no such surface.
-    pub fn redraw_cursor(&mut self, side: i32, color: [u8; 3], (x, y): (i32, i32)) {
-        let handle = self.queue.handle();
+    pub fn redraw_cursor(&mut self, side: i32, color: [u8; 3], by: (i32, i32)) {
         let surface = bound(&self.state.cursor);
-        let mut picture = Pixels::new(side, side);
-        picture.fill((0, 0), (side, side), color);
-        let buffer = picture.buffer(bound(&self.state.globals.shm), &handle);
-        surface.attach(Some(&buffer), x, y);
-        surface.damage_buffer(0, 0, side, side);
-        surface.frame(&handle, ());
-        surface.commit();
+        surface.frame(&self.queue.handle(), ());
+        self.fill(surface, side, color, by);
     }
 
     /// How often the surface that is used as the cursor was asked to draw
@@ -1117,6 +1134,7 @@ pub(crate) struct State {
     keyboard: Keyboard,
     pointer: Pointer,
     pub(crate) selections: Selections,
+    pub(crate) carries: Carries,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1144,7 +1162,7 @@ enum Shared {
 
 impl State {
     /// What a surface is.
-    fn place(&self, surface: &WlSurface) -> Option<Place> {
+    pub(crate) fn place(&self, surface: &WlSurface) -> Option<Place> {
         let mut popups = (0..).map(Popup).zip(&self.popups);
         let popup = popups.find(|(_, popup)| popup.surface == *surface);
         let mut windows = (0..).map(Window).zip(&self.windows);

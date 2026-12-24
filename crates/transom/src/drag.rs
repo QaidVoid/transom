@@ -48,7 +48,10 @@ impl State {
         };
         let at = pixel(location);
         let started = Input::DragStarted { window, kind, at };
-        if self.pointer.drag.is_some() || !self.windows.start_drag(window, started) {
+        if self.pointer.drag.is_some()
+            || self.carries()
+            || !self.windows.start_drag(window, started)
+        {
             return false;
         }
         self.dismiss_grabs();

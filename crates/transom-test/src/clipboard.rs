@@ -14,10 +14,10 @@ use wayland_client::{
     backend::ObjectId,
     delegate_noop, event_created_child,
     protocol::{
-        wl_data_device::{self, WlDataDevice},
+        wl_data_device::WlDataDevice,
         wl_data_device_manager::WlDataDeviceManager,
         wl_data_offer::{self, WlDataOffer},
-        wl_data_source::{self, WlDataSource},
+        wl_data_source::WlDataSource,
         wl_registry::WlRegistry,
         wl_seat::WlSeat,
     },
@@ -89,11 +89,11 @@ pub struct Pasted(usize);
 
 #[derive(Debug, Default)]
 pub(crate) struct Selections {
-    data: Option<WlDataDeviceManager>,
+    pub(crate) data: Option<WlDataDeviceManager>,
     primary: Option<ZwpPrimarySelectionDeviceManagerV1>,
     tools: Option<ExtDataControlManagerV1>,
     old_tools: Option<ZwlrDataControlManagerV1>,
-    data_device: Option<WlDataDevice>,
+    pub(crate) data_device: Option<WlDataDevice>,
     primary_device: Option<ZwpPrimarySelectionDeviceV1>,
     tool_device: Option<ExtDataControlDeviceV1>,
     old_tool_device: Option<ZwlrDataControlDeviceV1>,
@@ -105,7 +105,7 @@ pub(crate) struct Selections {
 }
 
 #[derive(Debug, Clone)]
-enum Offer {
+pub(crate) enum Offer {
     Data(WlDataOffer),
     Primary(ZwpPrimarySelectionOfferV1),
     Tool(ExtDataControlOfferV1),
@@ -113,7 +113,7 @@ enum Offer {
 }
 
 #[derive(Debug)]
-enum Object {
+pub(crate) enum Object {
     Data(WlDataSource),
     Primary(ZwpPrimarySelectionSourceV1),
     Tool(ExtDataControlSourceV1),
@@ -260,7 +260,37 @@ impl Selections {
         }
     }
 
-    fn found(&mut self, offer: ObjectId) {
+    /// The name of what is copied or dragged next.
+    pub(crate) fn next(&self) -> Copied {
+        Copied(self.sources.len())
+    }
+
+    /// Keeps something that others can have now.
+    pub(crate) fn add(&mut self, object: Object, contents: &[(&str, Written)]) {
+        let contents = contents.iter();
+        self.sources.push(SourceState {
+            object,
+            contents: contents
+                .map(|(mime, content)| ((*mime).to_owned(), content.clone()))
+                .collect(),
+            asked: Vec::new(),
+            is_cancelled: false,
+        });
+    }
+
+    /// Notes that nobody wants something any more.
+    pub(crate) fn cancel(&mut self, copied: Copied) {
+        self.sources[copied.0].is_cancelled = true;
+    }
+
+    /// The types of something that is offered.
+    pub(crate) fn types(&self, offer: &ObjectId) -> Option<&[String]> {
+        let mut types = self.types.iter();
+        let types = types.find(|(id, _)| id == offer);
+        types.map(|(_, types)| types.as_slice())
+    }
+
+    pub(crate) fn found(&mut self, offer: ObjectId) {
         self.types.push((offer, Vec::new()));
     }
 
@@ -272,14 +302,14 @@ impl Selections {
         types.push(mime);
     }
 
-    fn select(&mut self, board: Board, offer: Option<Offer>) {
+    pub(crate) fn select(&mut self, board: Board, offer: Option<Offer>) {
         match offer {
             Some(offer) => self.offers.insert(board, offer),
             None => self.offers.remove(&board),
         };
     }
 
-    fn write(&mut self, source: Copied, mime: String, pipe: OwnedFd) {
+    pub(crate) fn write(&mut self, source: Copied, mime: String, pipe: OwnedFd) {
         let source = &mut self.sources[source.0];
         let mut contents = source.contents.iter();
         let content = contents.find(|(known, _)| *known == mime);
@@ -304,7 +334,7 @@ impl Client {
         let handle = self.handle();
         let press = self.last_press().unwrap_or_default();
         let selections = self.selections();
-        let id = Copied(selections.sources.len());
+        let id = selections.next();
         let types = contents.iter().map(|(mime, _)| (*mime).to_owned());
         let object = match board {
             Board::Clipboard => {
@@ -348,15 +378,7 @@ impl Client {
                 Object::OldTool(source)
             }
         };
-        let contents = contents.iter();
-        selections.sources.push(SourceState {
-            object,
-            contents: contents
-                .map(|(mime, content)| ((*mime).to_owned(), content.clone()))
-                .collect(),
-            asked: Vec::new(),
-            is_cancelled: false,
-        });
+        selections.add(object, contents);
         id
     }
 
@@ -393,9 +415,7 @@ impl Client {
     pub fn offered(&mut self, board: Board) -> Option<&[String]> {
         let selections = self.selections();
         let id = selections.offers.get(&board)?.id();
-        let mut types = selections.types.iter();
-        let types = types.find(|(offer, _)| *offer == id);
-        types.map(|(_, types)| types.as_slice())
+        selections.types(&id)
     }
 
     /// Begins to paste what it can paste now.
@@ -420,6 +440,10 @@ impl Client {
         let selections = self.selections();
         let offer = selections.offers.get(&board);
         let offer = offer.expect("there is something to paste").clone();
+        self.receive(offer, mime, is_read)
+    }
+
+    pub(crate) fn receive(&mut self, offer: Offer, mime: &str, is_read: bool) -> Pasted {
         let (ours, theirs) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe can be created");
         fcntl_setfl(&ours, OFlags::NONBLOCK).expect("a pipe need not block");
         each!(Offer, offer, offer => offer.receive(mime.to_owned(), theirs.as_fd()));
@@ -513,7 +537,7 @@ macro_rules! sources {
                         state.selections.write(*copied, mime_type, fd);
                     }
                     $module::Event::Cancelled => {
-                        state.selections.sources[copied.0].is_cancelled = true;
+                        state.selections.cancel(*copied);
                     }
                     _ => {}
                 }
@@ -523,34 +547,9 @@ macro_rules! sources {
 }
 
 sources! {
-    WlDataSource, wl_data_source;
     ZwpPrimarySelectionSourceV1, zwp_primary_selection_source_v1;
     ExtDataControlSourceV1, ext_data_control_source_v1;
     ZwlrDataControlSourceV1, zwlr_data_control_source_v1;
-}
-
-impl Dispatch<WlDataDevice, ()> for State {
-    fn event(
-        state: &mut Self,
-        _: &WlDataDevice,
-        event: wl_data_device::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            wl_data_device::Event::DataOffer { id } => state.selections.found(id.id()),
-            wl_data_device::Event::Selection { id } => {
-                let offer = id.map(Offer::Data);
-                state.selections.select(Board::Clipboard, offer);
-            }
-            _ => {}
-        }
-    }
-
-    event_created_child!(State, WlDataDevice, [
-        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
-    ]);
 }
 
 impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for State {

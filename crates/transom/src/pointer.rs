@@ -35,10 +35,10 @@ const STEP_DISTANCE: f64 = 15.0;
 /// The pointer of the user, and what it does.
 #[derive(Debug)]
 pub(crate) struct Pointer {
-    handle: PointerHandle<State>,
+    pub(crate) handle: PointerHandle<State>,
     /// The surface that has the pointer, and where it begins among the
     /// outputs.
-    target: Option<Target>,
+    pub(crate) target: Option<Target>,
     /// The buttons whose press a client may know about.
     pub(crate) held: Vec<Held>,
     /// The button that holds a window which the user moves or resizes. Until it
@@ -165,6 +165,12 @@ impl Pointer {
         let held = held.find(|held| held.serial == serial)?;
         (holder.client().as_ref() == client).then_some(held.code)
     }
+
+    /// Forgets which surface has the pointer, because none has it any more.
+    pub(crate) fn let_go(&mut self) {
+        self.target = None;
+        self.roams = None;
+    }
 }
 
 impl State {
@@ -234,10 +240,18 @@ impl State {
     /// The surface that gets the pointer when `below` is under it. While a
     /// button is held, that is the one on which it was pressed, or none when
     /// that one is gone. While a menu is open, only its client gets it, and
-    /// while the user drags a window, nobody does.
+    /// while the user drags a window, nobody does. What the user carries can go
+    /// to every client that wants it.
     fn target(&self, below: Option<Target>) -> Option<Target> {
         if self.pointer.drag.is_some() {
             return None;
+        }
+        if let Some(carried) = &self.carried {
+            let is_for = |(surface, _): &Target| {
+                let client = surface.client();
+                client.is_some_and(|client| carried.is_for(&client))
+            };
+            return below.filter(is_for);
         }
         let is_held = !self.pointer.held.is_empty();
         let roams = self.pointer.roams.clone().filter(|_| is_held);
@@ -278,13 +292,18 @@ impl State {
     }
 
     /// Tells the clients where the pointer is.
-    fn point_at(&mut self, target: Option<Target>, location: Point<f64, Logical>, now: Duration) {
+    pub(crate) fn point_at(
+        &mut self,
+        target: Option<Target>,
+        location: Point<f64, Logical>,
+        now: Duration,
+    ) {
         let handle = self.pointer.handle.clone();
         let serial = SERIAL_COUNTER.next_serial();
         let time = input_time(now);
         let is_alive = |(surface, _): &Target| surface.is_alive();
         let had_it = self.pointer.target.as_ref().is_some_and(is_alive);
-        if target.is_none() && had_it && handle.is_grabbed() {
+        if target.is_none() && had_it && handle.is_grabbed() && !self.carries() {
             handle.unset_grab(self, serial, time);
         }
         self.pointer.target.clone_from(&target);
@@ -334,6 +353,7 @@ impl State {
             };
             handle.button(self, &event);
             handle.frame(self);
+            self.finish_carrying(now);
             self.aim(now);
         }
         self.focus_keyboard();
@@ -372,7 +392,7 @@ impl State {
             .keyboard
             .press(Press::Button(code), self.is_nested(), now)
         {
-            Answer::Pass if self.pointer.drag.is_some() => false,
+            Answer::Pass if self.pointer.drag.is_some() || self.carries() => false,
             Answer::Pass => {
                 if self.pointer.held.is_empty() {
                     self.click(now);

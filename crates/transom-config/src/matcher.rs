@@ -192,11 +192,18 @@ impl Matcher {
         };
         if answer != Answer::Pass
             && let Some(held) = press.held()
-            && !self.taken.contains(&held)
         {
-            self.taken.push(held);
+            self.take(held);
         }
         answer
+    }
+
+    /// Keeps something that was pressed from the window, although no bind wants
+    /// it.
+    pub fn take(&mut self, held: Held) {
+        if !self.taken.contains(&held) {
+            self.taken.push(held);
+        }
     }
 
     /// Handles a release. `modifiers` are those still held after it.

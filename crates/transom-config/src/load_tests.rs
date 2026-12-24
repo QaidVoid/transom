@@ -13,7 +13,7 @@ use transom_core::{
 
 use super::*;
 use crate::{
-    Clipboard, Cursor, LayoutChoice,
+    Clipboard, Cursor, Dragging, LayoutChoice,
     binds::{Bind, Binds, Command, Mode, Start},
     config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
@@ -105,6 +105,9 @@ fn every_setting_reaches_the_model() {
         startup = ["sound", "bar"]
         env { EDITOR = "vi" }
         clipboard { primary = false, keep = false }
+        dragging {
+          edge = 5, scroll_after_ms = 6, scroll_speed = 7, switch_after_ms = 800, raise_after_ms = 9,
+        }
         strict_protocols = true
         sandbox_grants = [
           { engine = "org.flatpak", app_id = "org.example.Recorder", protocols = [capture] },
@@ -159,6 +162,13 @@ fn every_setting_reaches_the_model() {
         clipboard: Clipboard {
             has_primary: false,
             keep: false,
+        },
+        dragging: Dragging {
+            edge: 5,
+            scroll_after: Duration::from_millis(6),
+            scroll_speed: 7,
+            switch_after: Duration::from_millis(800),
+            raise_after: Some(Duration::from_millis(9)),
         },
         binds: Binds {
             main: vec![

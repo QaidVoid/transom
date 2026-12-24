@@ -35,7 +35,7 @@ use smithay::{
     wayland::selection::{
         SelectionHandler, SelectionSource, SelectionTarget,
         data_device::{
-            DataDeviceHandler, DataDeviceState, SelectionRequestError, WaylandDndGrabHandler,
+            DataDeviceHandler, DataDeviceState, SelectionRequestError,
             request_data_device_client_selection, set_data_device_focus, set_data_device_selection,
         },
         ext_data_control,
@@ -539,8 +539,6 @@ impl DataDeviceHandler for State {
         &mut self.clipboard.data
     }
 }
-
-impl WaylandDndGrabHandler for State {}
 
 impl PrimarySelectionHandler for State {
     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
