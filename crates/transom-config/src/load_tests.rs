@@ -70,6 +70,7 @@ fn every_setting_reaches_the_model() {
         layout {
           usual = monocle
           gaps { inner = 4, outer = 6, none_when_alone = true }
+          border = 3
           scroller {
             default_width = px(900)
             preset_widths = [share(0.25), px(700)]
@@ -144,6 +145,7 @@ fn every_setting_reaches_the_model() {
                 new_is_master: true,
             },
         },
+        border: 3,
         binds: Binds {
             main: vec![
                 Bind {

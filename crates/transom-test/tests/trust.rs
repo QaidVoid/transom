@@ -9,7 +9,7 @@ use std::{
 };
 
 use transom_config::{Config, Program, Protocol, SandboxGrant};
-use transom_test::{ClientId, Harness, Origin, VirtualOutput};
+use transom_test::{ClientId, Harness, Source, VirtualOutput};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
     position: (0, 0),
@@ -43,12 +43,12 @@ fn program(protocols: &[Protocol]) -> Program {
     }
 }
 
-fn named(name: &str) -> Origin {
-    Origin::Program(name.to_owned())
+fn named(name: &str) -> Source {
+    Source::Program(name.to_owned())
 }
 
-fn sandbox(engine: Option<&str>, app_id: Option<&str>) -> Origin {
-    Origin::Sandbox {
+fn sandbox(engine: Option<&str>, app_id: Option<&str>) -> Source {
+    Source::Sandbox {
         engine: engine.map(str::to_owned),
         app_id: app_id.map(str::to_owned),
     }
@@ -77,8 +77,8 @@ fn strict() -> Config {
 }
 
 /// The privileged globals that a client from `origin` is offered.
-fn privileged(harness: &mut Harness, origin: Origin) -> BTreeSet<String> {
-    let client = harness.connect_from(origin);
+fn privileged(harness: &mut Harness, source: Source) -> BTreeSet<String> {
+    let client = harness.connect_from(source);
     let everyone = harness.connect_from(sandbox(None, None));
     let offers = harness[client].offers();
     let usual = harness[everyone].offers();
@@ -93,9 +93,9 @@ fn all_privileged() -> BTreeSet<String> {
 #[test]
 fn ordinary_programs_may_do_everything_unless_the_rules_are_strict() {
     let mut harness = Harness::new(OUTPUT);
-    assert_eq!(privileged(&mut harness, Origin::Ordinary), all_privileged());
+    assert_eq!(privileged(&mut harness, Source::Ordinary), all_privileged());
     harness.configure(&strict());
-    assert_eq!(privileged(&mut harness, Origin::Ordinary), BTreeSet::new());
+    assert_eq!(privileged(&mut harness, Source::Ordinary), BTreeSet::new());
 }
 
 #[test]

@@ -32,7 +32,7 @@ use crate::{
     programs::{self, Programs},
     render::DrawError,
     socket,
-    trust::{Origin, Trust},
+    trust::Source,
 };
 
 /// The output of a session without a display.
@@ -127,8 +127,8 @@ pub fn run(options: Options) -> Result<(), Error> {
         Show::Nowhere => {
             let memory = Memory::new(gl::renderer(&Device::software()?)?);
             let backend = Backend::Headless(Box::new(memory));
-            let mut compositor = Compositor::new(backend, handle.clone())?;
-            compositor.add_output(|number| VIRTUAL_OUTPUT.create(number));
+            let mut compositor = Compositor::new(backend, handle.clone(), now())?;
+            compositor.add_output(VIRTUAL_OUTPUT.create(1));
             compositor
         }
     };
@@ -136,7 +136,7 @@ pub fn run(options: Options) -> Result<(), Error> {
     let connections = Generic::new(socket, Interest::READ, Mode::Level);
     insert(&handle, connections, |_, socket, compositor| {
         while let Some(stream) = socket.accept()? {
-            if let Err(error) = compositor.connect(stream, Origin::Ordinary) {
+            if let Err(error) = compositor.connect(stream, Source::Ordinary) {
                 warn!(%error, "a client could not connect");
             }
         }
@@ -144,7 +144,7 @@ pub fn run(options: Options) -> Result<(), Error> {
     })?;
     let requests = Generic::new(compositor.requests()?, Interest::READ, Mode::Level);
     insert(&handle, requests, |_, _, compositor| {
-        compositor.dispatch()?;
+        compositor.dispatch(now())?;
         Ok(PostAction::Continue)
     })?;
     load_config(&handle, options.config, name, options.command)?;
@@ -197,8 +197,8 @@ fn open_window(
 ) -> Result<Compositor, Error> {
     let (nested, events) = Nested::open()?;
     let output = nested.output();
-    let mut compositor = Compositor::new(Backend::Nested(Box::new(nested)), handle.clone())?;
-    compositor.add_output(|_| output);
+    let mut compositor = Compositor::new(Backend::Nested(Box::new(nested)), handle.clone(), now())?;
+    compositor.add_output(output);
     insert(handle, events, move |event, (), compositor| match event {
         WinitEvent::Resized { size, scale_factor } => compositor.resize(size, scale_factor),
         WinitEvent::Redraw => compositor.refreshed(now()),
@@ -254,7 +254,7 @@ fn load_config(
         let (Event::Msg(config), Some(socket)) = (event, socket.take()) else {
             return;
         };
-        compositor.trust(Trust::from(&config));
+        compositor.configure(&config);
         start_programs(compositor, config, socket, &command, event_loop.clone());
     })?;
     match path.filter(|path| exists(path)) {

@@ -21,11 +21,12 @@ use smithay::{
     },
 };
 use tracing::{debug, warn};
+use transom_core::OutputId;
 
 use crate::{
     backend::Backend,
     feedback::Submitted,
-    render::{self, DrawError, Surfaces},
+    render::{self, DrawError, Element},
     schedule::{End, Schedule},
 };
 
@@ -34,10 +35,6 @@ const USUAL_REFRESH: Duration = Duration::from_nanos(16_666_667);
 
 /// How often a surface that nobody can see may draw.
 const HIDDEN_REFRESH: Duration = Duration::from_secs(1);
-
-/// Identifies an output for as long as the compositor runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutputId(pub(crate) u32);
 
 /// What became of the frames of an output since it appeared.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -121,7 +118,9 @@ impl Screen {
         deadlines.into_iter().flatten().min()
     }
 
-    /// Draws the surfaces and hands the frame to the display.
+    /// Draws the elements, which go from the topmost one to the lowest, and
+    /// hands the frame to the display. `surfaces` are those that want to know
+    /// about it, whether or not they can be seen.
     ///
     /// # Errors
     ///
@@ -130,18 +129,17 @@ impl Screen {
     pub(crate) fn draw<'a>(
         &mut self,
         backend: &mut Backend,
-        surfaces: impl Surfaces<'a>,
+        elements: &[Element],
+        surfaces: impl Iterator<Item = &'a WlSurface>,
         now: Duration,
     ) -> Result<(), DrawError> {
-        let scale = render::extent(&self.output).1;
-        let elements = render::elements(backend.renderer(), surfaces.clone(), scale);
         let (changes, seen) = self
             .changes
-            .damage_output(1, &elements)
+            .damage_output(1, elements)
             .expect("the size of the output is known");
         let is_changed = changes.is_some();
         self.seen = Some(seen);
-        self.collect(surfaces.clone(), now);
+        self.collect(surfaces, now);
         if !is_changed && !self.is_retry {
             self.counts.skipped += 1;
             self.schedule.rest(now);
@@ -149,7 +147,7 @@ impl Screen {
         }
         let time = (now, &self.schedule);
         let drawing = &mut self.drawing;
-        match backend.present(&self.output, drawing, &elements, self.is_retry, time) {
+        match backend.present(&self.output, drawing, elements, self.is_retry, time) {
             Ok(frame) => {
                 debug!(
                     pixels = frame.pixels,
@@ -177,7 +175,7 @@ impl Screen {
     }
 
     /// Takes what the visible surfaces want to know about this frame.
-    fn collect<'a>(&mut self, surfaces: impl Surfaces<'a>, now: Duration) {
+    fn collect<'a>(&mut self, surfaces: impl Iterator<Item = &'a WlSurface>, now: Duration) {
         let Self {
             seen,
             callbacks,
@@ -206,7 +204,7 @@ impl Screen {
     pub(crate) fn elapse<'a>(
         &mut self,
         backend: &mut Backend,
-        surfaces: impl Surfaces<'a>,
+        surfaces: impl Iterator<Item = &'a WlSurface>,
         now: Duration,
     ) {
         if let Some(end) = self.schedule.elapse(now) {
@@ -257,7 +255,7 @@ fn is_visible(seen: Option<&RenderElementStates>, surface: &WlSurface) -> bool {
 
 /// Visits the surfaces and everything that belongs to them.
 fn for_each_surface<'a>(
-    surfaces: impl Surfaces<'a>,
+    surfaces: impl Iterator<Item = &'a WlSurface>,
     mut action: impl FnMut(&WlSurface, &SurfaceData),
 ) {
     for surface in surfaces {

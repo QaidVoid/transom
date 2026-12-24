@@ -12,6 +12,8 @@ use crate::{binds::Binds, rules::Rules};
 pub struct Config {
     /// The settings of the workspaces and layouts.
     pub settings: Settings,
+    /// The width of the line around windows, in logical pixels.
+    pub border: i32,
     /// What the keys do.
     pub binds: Binds,
     /// What happens to some windows without being asked for.

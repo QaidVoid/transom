@@ -8,19 +8,21 @@ use smithay::{
     utils::Transform,
 };
 
+use transom_config::Config;
+use transom_core::{Action, Origin, OutputId};
+
 use crate::{
     backend::Backend,
     compositor::Compositor,
     gl::{self, CreateError, Device},
     memory::Memory,
-    render,
     screen::Screen,
-    trust::{Origin, Trust},
+    trust::Source,
 };
 
 pub use crate::{
     render::{DrawError, Picture},
-    screen::{Counts, OutputId},
+    screen::Counts,
 };
 
 /// The properties of a virtual output.
@@ -88,6 +90,7 @@ pub enum Error {
 pub struct Headless {
     event_loop: EventLoop<'static, Compositor>,
     compositor: Compositor,
+    outputs: u32,
 }
 
 impl Headless {
@@ -100,16 +103,20 @@ impl Headless {
         let event_loop = EventLoop::try_new()?;
         let memory = Memory::new(gl::renderer(device)?);
         let backend = Backend::Headless(Box::new(memory));
-        let compositor = Compositor::new(backend, event_loop.handle())?;
+        let compositor = Compositor::new(backend, event_loop.handle(), Duration::ZERO)?;
         Ok(Self {
             event_loop,
             compositor,
+            outputs: 0,
         })
     }
 
     /// Adds an output.
     pub fn add_output(&mut self, output: VirtualOutput) -> OutputId {
-        self.compositor.add_output(|number| output.create(number))
+        self.outputs += 1;
+        self.compositor
+            .add_output(output.create(self.outputs))
+            .expect("every virtual output has another number")
     }
 
     /// Takes an output away at the time `now`.
@@ -117,19 +124,23 @@ impl Headless {
         self.compositor.remove_output(output, now);
     }
 
-    /// Adds the client at the other end of `stream`, which comes from `origin`.
+    /// Adds the client at the other end of `stream`, which comes from `source`.
     ///
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect(&mut self, stream: UnixStream, origin: Origin) -> Result<(), Error> {
-        Ok(self.compositor.connect(stream, origin)?)
+    pub fn connect(&mut self, stream: UnixStream, source: Source) -> Result<(), Error> {
+        Ok(self.compositor.connect(stream, source)?)
     }
 
-    /// Changes who may use privileged protocols. Until this is called for the
-    /// first time, nobody may.
-    pub fn trust(&mut self, trust: Trust) {
-        self.compositor.trust(trust);
+    /// Uses another configuration.
+    pub fn configure(&mut self, config: &Config) {
+        self.compositor.configure(config);
+    }
+
+    /// Does what somebody asked for.
+    pub fn act(&mut self, action: Action, origin: Origin) {
+        self.compositor.act(action, origin);
     }
 
     /// Does everything there is to do at the time `now`. Returns the number of
@@ -142,7 +153,7 @@ impl Headless {
     pub fn dispatch(&mut self, now: Duration) -> Result<usize, Error> {
         self.event_loop
             .dispatch(Duration::ZERO, &mut self.compositor)?;
-        let requests = self.compositor.dispatch()?;
+        let requests = self.compositor.dispatch(now)?;
         self.compositor.run(now)?;
         self.compositor.flush()?;
         Ok(requests)
@@ -160,14 +171,14 @@ impl Headless {
 
     /// Lets an output refuse the next frames.
     pub fn refuse(&mut self, output: OutputId, frames: u32) {
-        if let Some((Backend::Headless(memory), output, _)) = self.compositor.scene(output) {
+        if let Some((Backend::Headless(memory), output)) = self.compositor.display(output) {
             memory.refuse(output, frames);
         }
     }
 
     /// Lets the next frame of an output come this many refreshes too late.
     pub fn delay(&mut self, output: OutputId, refreshes: u32) {
-        if let Some((Backend::Headless(memory), output, _)) = self.compositor.scene(output) {
+        if let Some((Backend::Headless(memory), output)) = self.compositor.display(output) {
             memory.delay(output, refreshes);
         }
     }
@@ -186,8 +197,8 @@ impl Headless {
     ///
     /// Fails when a GL operation fails.
     pub fn picture(&mut self, output: OutputId) -> Result<Option<Picture>, Error> {
-        match self.compositor.scene(output) {
-            Some((Backend::Headless(memory), output, _)) => Ok(memory.picture(output)?),
+        match self.compositor.display(output) {
+            Some((Backend::Headless(memory), output)) => Ok(memory.picture(output)?),
             _ => Ok(None),
         }
     }
@@ -199,10 +210,6 @@ impl Headless {
     ///
     /// Fails when a GL operation fails.
     pub fn full_redraw(&mut self, output: OutputId) -> Result<Option<Picture>, Error> {
-        let Some((backend, output, surfaces)) = self.compositor.scene(output) else {
-            return Ok(None);
-        };
-        let picture = render::picture(backend.renderer(), output, surfaces)?;
-        Ok(Some(picture))
+        Ok(self.compositor.picture(output).transpose()?)
     }
 }

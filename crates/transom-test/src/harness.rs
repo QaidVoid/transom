@@ -6,10 +6,11 @@ use std::{
 
 use transom::{
     gl::Device,
-    headless::{Counts, Headless, OutputId, Picture, VirtualOutput},
-    trust::{Origin, Trust},
+    headless::{Counts, Headless, Picture, VirtualOutput},
+    trust::Source,
 };
 use transom_config::Config;
+use transom_core::{Action, Origin, OutputId};
 
 use crate::Client;
 
@@ -50,7 +51,7 @@ impl Harness {
     pub fn on_device(output: VirtualOutput, device: &Device) -> Self {
         let mut compositor = Headless::new(device)
             .unwrap_or_else(|error| panic!("the compositor did not start: {error}"));
-        compositor.trust(Trust::from(&Config::default()));
+        compositor.configure(&Config::default());
         Self {
             output: compositor.add_output(output),
             compositor,
@@ -95,7 +96,14 @@ impl Harness {
 
     /// Uses another configuration than the built-in one.
     pub fn configure(&mut self, config: &Config) {
-        self.compositor.trust(Trust::from(config));
+        self.compositor.configure(config);
+    }
+
+    /// Does what the user asked for with a key.
+    pub fn act(&mut self, action: Action) {
+        self.settle();
+        self.compositor.act(action, Origin::User);
+        self.settle();
     }
 
     /// Connects a new client, which is an ordinary program.
@@ -104,20 +112,34 @@ impl Harness {
     ///
     /// Panics when the client cannot connect.
     pub fn connect(&mut self) -> ClientId {
-        self.connect_from(Origin::Ordinary)
+        self.connect_from(Source::Ordinary)
     }
 
-    /// Connects a new client that comes from `origin`.
+    /// Connects a new client that comes from `source`.
     ///
     /// # Panics
     ///
     /// Panics when the client cannot connect.
-    pub fn connect_from(&mut self, origin: Origin) -> ClientId {
+    pub fn connect_from(&mut self, source: Source) -> ClientId {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
         self.compositor
-            .connect(theirs, origin)
+            .connect(theirs, source)
             .expect("the compositor accepts a client");
         self.add(ours)
+    }
+
+    /// Connects a new client that knows the window protocol only up to this
+    /// version.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the client cannot connect.
+    pub fn connect_old(&mut self, version: u32) -> ClientId {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
+        self.compositor
+            .connect(theirs, Source::Ordinary)
+            .expect("the compositor accepts a client");
+        self.join(Client::new(ours, version))
     }
 
     /// Adds a client that has connected by itself.
@@ -126,7 +148,11 @@ impl Harness {
     ///
     /// Panics when the client is disconnected.
     pub fn add(&mut self, stream: UnixStream) -> ClientId {
-        self.clients.push(Client::new(stream));
+        self.join(Client::new(stream, u32::MAX))
+    }
+
+    fn join(&mut self, client: Client) -> ClientId {
+        self.clients.push(client);
         self.settle();
         ClientId(self.clients.len() - 1)
     }

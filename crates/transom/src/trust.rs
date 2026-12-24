@@ -11,7 +11,7 @@ use transom_config::{Config, Protocol, SandboxGrant};
 /// Where a client comes from. The compositor finds that out by itself and
 /// never asks the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Origin {
+pub enum Source {
     /// The compositor started it, over a connection of its own, because the
     /// configuration lists its protocols under this name.
     Program(String),
@@ -69,13 +69,13 @@ impl Trust {
         }
     }
 
-    fn allows(&self, origin: &Origin, protocol: Protocol) -> bool {
-        match origin {
-            Origin::Program(name) => self
+    fn allows(&self, source: &Source, protocol: Protocol) -> bool {
+        match source {
+            Source::Program(name) => self
                 .programs
                 .get(name)
                 .is_some_and(|protocols| protocols.contains(&protocol)),
-            Origin::Sandbox {
+            Source::Sandbox {
                 engine: Some(engine),
                 app_id: Some(app_id),
             } => {
@@ -87,8 +87,8 @@ impl Trust {
                             && grant.protocols.contains(&protocol)
                     })
             }
-            Origin::Sandbox { .. } => false,
-            Origin::Ordinary => !self.is_strict,
+            Source::Sandbox { .. } => false,
+            Source::Ordinary => !self.is_strict,
         }
     }
 }
@@ -119,9 +119,9 @@ impl Rules {
         *self.0.write().unwrap_or_else(|error| error.into_inner()) = trust;
     }
 
-    pub(crate) fn pass(&self, origin: Origin) -> Pass {
+    pub(crate) fn pass(&self, source: Source) -> Pass {
         Pass {
-            origin,
+            source,
             rules: self.clone(),
         }
     }
@@ -130,7 +130,7 @@ impl Rules {
 /// What a client carries with it to be let in or not.
 #[derive(Debug)]
 pub(crate) struct Pass {
-    origin: Origin,
+    source: Source,
     rules: Rules,
 }
 
@@ -141,7 +141,7 @@ impl Pass {
             Some(Access::Everyone) => true,
             Some(Access::Privileged(protocol)) => {
                 let rules = self.rules.0.read();
-                rules.is_ok_and(|trust| trust.allows(&self.origin, protocol))
+                rules.is_ok_and(|trust| trust.allows(&self.source, protocol))
             }
             None => false,
         }

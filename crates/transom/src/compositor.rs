@@ -24,7 +24,9 @@ use smithay::{
         wayland_server::{
             Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
             backend::{ClientData, ClientId, GlobalId},
-            protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
         },
     },
     utils::{Physical, Serial, Size},
@@ -47,7 +49,8 @@ use smithay::{
             SecurityContextState,
         },
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler,
+            XdgShellState,
         },
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
@@ -55,19 +58,28 @@ use smithay::{
     },
 };
 use tracing::{debug, info, warn};
+use transom_config::Config;
+use transom_core::{Action, Input, NewOutput, Origin, OutputId, OutputIdentity, WindowState};
 
 use crate::{
     backend::Backend,
     feedback,
-    render::{self, DrawError, Surfaces},
-    screen::{OutputId, Screen},
-    trust::{self, Origin, Pass, Trust},
+    render::{self, DrawError, Picture},
+    screen::Screen,
+    trust::{self, Pass, Source, Trust},
+    windows::Windows,
 };
 
 /// How long an output is still known to clients that did not notice that it is
 /// gone. Without this, a client that binds it at the wrong moment would be
 /// disconnected.
 const GRACE: Duration = Duration::from_secs(10);
+
+/// What clients may offer to the user because it works.
+const CAPABILITIES: [xdg_toplevel::WmCapabilities; 2] = [
+    xdg_toplevel::WmCapabilities::Maximize,
+    xdg_toplevel::WmCapabilities::Fullscreen,
+];
 
 /// The clock that clients use to tell when their content was seen.
 const MONOTONIC: u32 = 1;
@@ -86,6 +98,7 @@ impl Compositor {
     pub(crate) fn new(
         mut backend: Backend,
         event_loop: LoopHandle<'static, Self>,
+        now: Duration,
     ) -> io::Result<Self> {
         let display = Display::new().map_err(io::Error::other)?;
         let handle = display.handle();
@@ -95,26 +108,29 @@ impl Compositor {
         SecurityContextState::new::<State, _>(&handle, |_| true);
         let state = State {
             compositor: CompositorState::new::<State>(&handle),
-            shell: XdgShellState::new::<State>(&handle),
+            shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
             shm: ShmState::new::<State>(&handle, Vec::new()),
             dmabuf: offer_dmabuf(backend.renderer(), &handle),
             backend,
             event_loop,
             screens: Vec::new(),
-            next_output: 1,
             trust: trust::Rules::new(),
             leaving: Vec::new(),
-            windows: Vec::new(),
+            windows: Windows::new(now),
         };
         Ok(Self { display, state })
     }
 
-    /// Starts to show an output, which `create` makes from its number.
-    pub(crate) fn add_output(&mut self, create: impl FnOnce(u32) -> Output) -> OutputId {
+    /// Starts to show an output. Returns nothing when there is one with this
+    /// name.
+    pub(crate) fn add_output(&mut self, output: Output) -> Option<OutputId> {
         let state = &mut self.state;
-        let id = OutputId(state.next_output);
-        state.next_output += 1;
-        let output = create(id.0);
+        let input = Input::OutputAdded(NewOutput {
+            identity: OutputIdentity(output.name()),
+            area: render::area(&output),
+            is_virtual: false,
+        });
+        let id = state.windows.tell(input).new_output?;
         let global = output.create_global::<State>(&self.display.handle());
         if let Backend::Headless(memory) = &mut state.backend {
             memory.add(output.clone());
@@ -123,11 +139,10 @@ impl Compositor {
         state
             .screens
             .push(Screen::new(id, output, global, transform));
-        state.move_windows(None, Some(id));
-        id
+        Some(id)
     }
 
-    /// Stops showing an output. Its windows go to another one.
+    /// Stops showing an output. Its workspaces go to another one.
     pub(crate) fn remove_output(&mut self, id: OutputId, now: Duration) {
         let state = &mut self.state;
         let Some(index) = state.screens.iter().position(|screen| screen.id == id) else {
@@ -141,19 +156,18 @@ impl Compositor {
             .handle()
             .disable_global::<State>(screen.global.clone());
         state.leaving.push((now + GRACE, screen.global.clone()));
-        let next = state.screens.first().map(|screen| screen.id);
-        state.move_windows(Some(id), next);
+        state.windows.tell(Input::OutputRemoved(id));
     }
 
-    /// Adds the client at the other end of `stream`, which comes from `origin`.
+    /// Adds the client at the other end of `stream`, which comes from `source`.
     ///
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect(&mut self, stream: UnixStream, origin: Origin) -> io::Result<()> {
+    pub fn connect(&mut self, stream: UnixStream, source: Source) -> io::Result<()> {
         let client = ClientState {
             compositor: CompositorClientState::default(),
-            pass: self.state.trust.pass(origin),
+            pass: self.state.trust.pass(source),
         };
         self.display
             .handle()
@@ -161,10 +175,17 @@ impl Compositor {
         Ok(())
     }
 
-    /// Changes who may use privileged protocols. Until this is called for the
-    /// first time, nobody may.
-    pub fn trust(&mut self, trust: Trust) {
-        self.state.trust.set(trust);
+    /// Uses another configuration. Until this is called for the first time,
+    /// nobody may use a privileged protocol.
+    pub fn configure(&mut self, config: &Config) {
+        self.state.trust.set(Trust::from(config));
+        self.state.windows.configure(config);
+    }
+
+    /// Does what somebody asked for. Something that cannot be done changes
+    /// nothing.
+    pub fn act(&mut self, action: Action, origin: Origin) {
+        self.state.windows.act(action, origin);
     }
 
     /// Something that can be read when requests have arrived.
@@ -172,13 +193,15 @@ impl Compositor {
         self.display.as_fd().try_clone_to_owned()
     }
 
-    /// Handles every request that has arrived and returns their number.
+    /// Handles every request that has arrived by the time `now` and returns
+    /// their number.
     ///
     /// # Errors
     ///
     /// Fails when the connection to the clients as a whole breaks. A client
     /// that misbehaves is disconnected and does not cause an error.
-    pub fn dispatch(&mut self) -> io::Result<usize> {
+    pub fn dispatch(&mut self, now: Duration) -> io::Result<usize> {
+        self.state.windows.elapse(now);
         self.display.dispatch_clients(&mut self.state)
     }
 
@@ -206,11 +229,18 @@ impl Compositor {
             leaving,
             ..
         } = &mut self.state;
+        windows.elapse(now);
+        let is_changed = windows.refresh();
         for screen in screens {
-            let surfaces = surfaces(windows, screen.id);
+            if is_changed {
+                screen.change();
+            }
+            let surfaces = windows.surfaces(screen.id);
             screen.elapse(backend, surfaces.clone(), now);
             if screen.is_due() && backend.is_ready() {
-                screen.draw(backend, surfaces, now)?;
+                let scale = render::extent(&screen.output).1;
+                let elements = windows.elements(backend.renderer(), screen.id, scale);
+                screen.draw(backend, &elements, surfaces, now)?;
             }
         }
         leaving.retain(|(until, global)| {
@@ -229,6 +259,7 @@ impl Compositor {
         let screens = self.state.screens.iter().filter_map(Screen::deadline);
         screens
             .chain(self.state.leaving.iter().map(|(until, _)| *until))
+            .chain(self.state.windows.deadline())
             .min()
     }
 
@@ -253,10 +284,13 @@ impl Compositor {
                 nested.fit(&screen.output, size, scale);
             }
             screen.fit(transform);
-        }
-        for window in &self.state.windows {
-            self.state.fill_output(window);
-            window.toplevel.send_pending_configure();
+            let area = render::area(&screen.output);
+            let input = Input::OutputChanged {
+                output: screen.id,
+                area,
+                usable: area,
+            };
+            state.windows.tell(input);
         }
     }
 
@@ -264,36 +298,26 @@ impl Compositor {
         &self.state.screens
     }
 
-    /// The backend, an output, and the surfaces of its windows. Returns nothing
-    /// when the output is gone.
-    pub(crate) fn scene(
-        &mut self,
-        id: OutputId,
-    ) -> Option<(&mut Backend, &Output, impl Surfaces<'_>)> {
+    /// The backend and an output. Returns nothing when the output is gone.
+    pub(crate) fn display(&mut self, id: OutputId) -> Option<(&mut Backend, &Output)> {
+        let mut screens = self.state.screens.iter();
+        let screen = screens.find(|screen| screen.id == id)?;
+        Some((&mut self.state.backend, &screen.output))
+    }
+
+    /// Draws an output from nothing. Returns nothing when the output is gone.
+    pub(crate) fn picture(&mut self, id: OutputId) -> Option<Result<Picture, DrawError>> {
         let State {
             backend,
             screens,
             windows,
             ..
         } = &mut self.state;
-        let screen = screens.iter().find(|screen| screen.id == id)?;
-        Some((backend, &screen.output, surfaces(windows, id)))
+        let output = &screens.iter().find(|screen| screen.id == id)?.output;
+        let renderer = backend.renderer();
+        let elements = windows.elements(renderer, id, render::extent(output).1);
+        Some(render::picture(renderer, output, &elements))
     }
-}
-
-/// A window and the output that shows it.
-#[derive(Debug)]
-struct Window {
-    toplevel: ToplevelSurface,
-    output: Option<OutputId>,
-}
-
-fn surfaces(windows: &[Window], output: OutputId) -> impl Surfaces<'_> {
-    windows
-        .iter()
-        .rev()
-        .filter(move |window| window.output == Some(output))
-        .map(|window| window.toplevel.wl_surface())
 }
 
 #[derive(Debug)]
@@ -305,10 +329,9 @@ struct State {
     backend: Backend,
     event_loop: LoopHandle<'static, Compositor>,
     screens: Vec<Screen>,
-    next_output: u32,
     trust: trust::Rules,
     leaving: Vec<(Duration, GlobalId)>,
-    windows: Vec<Window>,
+    windows: Windows,
 }
 
 /// Lets clients share GPU buffers, when a GPU does the drawing and can read
@@ -349,40 +372,6 @@ impl State {
         if let Some(screen) = screens.find(|screen| Some(screen.id) == output) {
             screen.change();
         }
-    }
-
-    /// Gives all windows of one output to another.
-    fn move_windows(&mut self, from: Option<OutputId>, to: Option<OutputId>) {
-        for window in self.windows.iter_mut().filter(|it| it.output == from) {
-            window.output = to;
-        }
-        for window in self.windows.iter().filter(|it| it.output == to) {
-            self.fill_output(window);
-            if window.toplevel.is_initial_configure_sent() {
-                window.toplevel.send_pending_configure();
-            }
-        }
-        self.change(to);
-    }
-
-    /// The output with the fewest windows.
-    fn emptiest_output(&self) -> Option<OutputId> {
-        let ids = self.screens.iter().map(|screen| screen.id);
-        ids.min_by_key(|id| surfaces(&self.windows, *id).count())
-    }
-
-    /// Asks a window to take the size of its output.
-    fn fill_output(&self, window: &Window) {
-        let mut screens = self.screens.iter();
-        let Some(screen) = screens.find(|screen| Some(screen.id) == window.output) else {
-            return;
-        };
-        let (size, scale) = render::extent(&screen.output);
-        let size = size.to_f64().to_logical(scale).to_i32_round();
-        window.toplevel.with_pending_state(|state| {
-            state.size = Some(size);
-            state.states.set(xdg_toplevel::State::Activated);
-        });
     }
 
     /// Holds a commit back until the GPU of the client has finished its
@@ -459,14 +448,10 @@ impl CompositorHandler for State {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        let mut windows = self.windows.iter();
-        let Some(window) = windows.find(|window| *window.toplevel.wl_surface() == root) else {
-            return;
-        };
-        if root == *surface && !window.toplevel.is_initial_configure_sent() {
-            window.toplevel.send_configure();
+        if root == *surface {
+            self.windows.commit(surface);
         }
-        self.change(window.output);
+        self.change(self.windows.output_of(&root));
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
@@ -513,20 +498,55 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let window = Window {
-            toplevel: surface,
-            output: self.emptiest_output(),
-        };
-        self.fill_output(&window);
-        self.windows.push(window);
+        self.windows.add(surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let mut windows = self.windows.iter();
-        if let Some(index) = windows.position(|window| window.toplevel == surface) {
-            let window = self.windows.remove(index);
-            self.change(window.output);
-        }
+        self.windows.remove(&surface);
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.windows.renamed(&surface);
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.windows.renamed(&surface);
+    }
+
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        self.windows.adopted(&surface);
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        let state = WindowState::Maximized;
+        self.windows.requested(&surface, state, true, None);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        let state = WindowState::Maximized;
+        self.windows.requested(&surface, state, false, None);
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
+        let state = WindowState::Fullscreen;
+        let output = output.as_ref().and_then(Output::from_resource);
+        let mut screens = self.screens.iter();
+        let screen = screens.find(|screen| Some(&screen.output) == output.as_ref());
+        let output = screen.map(|screen| screen.id);
+        self.windows.requested(&surface, state, true, output);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        let state = WindowState::Fullscreen;
+        self.windows.requested(&surface, state, false, None);
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.windows.answered(&client);
+    }
+
+    fn client_destroyed(&mut self, client: ShellClient) {
+        self.windows.answered(&client);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -545,20 +565,24 @@ impl XdgShellHandler for State {
 }
 
 impl SecurityContextHandler for State {
-    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
-        let origin = Origin::Sandbox {
+    fn context_created(
+        &mut self,
+        listener: SecurityContextListenerSource,
+        context: SecurityContext,
+    ) {
+        let source = Source::Sandbox {
             engine: context.sandbox_engine,
             app_id: context.app_id,
         };
-        info!(?origin, "a sandbox can connect programs");
-        let source = self
+        info!(?source, "a sandbox can connect programs");
+        let result = self
             .event_loop
-            .insert_source(source, move |stream, (), compositor| {
-                if let Err(error) = compositor.connect(stream, origin.clone()) {
+            .insert_source(listener, move |stream, (), compositor| {
+                if let Err(error) = compositor.connect(stream, source.clone()) {
                     warn!(%error, "a program in a sandbox could not connect");
                 }
             });
-        if let Err(error) = source {
+        if let Err(error) = result {
             warn!(%error, "a sandbox cannot connect programs");
         }
     }

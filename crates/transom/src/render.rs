@@ -9,6 +9,7 @@ use smithay::{
             damage::{self, OutputDamageTracker},
             element::{
                 Kind,
+                solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             },
             gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
@@ -16,8 +17,9 @@ use smithay::{
     },
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Physical, Rectangle, Size, Transform},
+    utils::{Physical, Point, Rectangle, Size, Transform},
 };
+use transom_core::Rect;
 
 /// What is seen where there is no window.
 pub(crate) const BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -72,32 +74,35 @@ pub(crate) fn extent(output: &Output) -> (Size<i32, Physical>, f64) {
     (mode.size, output.current_scale().fractional_scale())
 }
 
-/// The surfaces of windows, from the topmost one to the lowest. What belongs to
-/// a surface comes with it.
-pub(crate) trait Surfaces<'a>: Iterator<Item = &'a WlSurface> + Clone {}
+/// The place of an output among the others, in logical pixels.
+pub(crate) fn area(output: &Output) -> Rect {
+    let (size, scale) = extent(output);
+    let size = size.to_f64().to_logical(scale).to_i32_round::<i32>();
+    let at = output.current_location();
+    Rect::new(at.x, at.y, size.w, size.h)
+}
 
-impl<'a, T: Iterator<Item = &'a WlSurface> + Clone> Surfaces<'a> for T {}
+smithay::render_elements! {
+    /// Something that is drawn.
+    pub(crate) Element<=GlesRenderer>;
+    /// A picture of a client.
+    Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+    /// An area with one color.
+    Solid = SolidColorRenderElement,
+}
 
-/// Everything that is drawn, from the topmost element to the lowest.
-pub(crate) type Elements = [WaylandSurfaceRenderElement<GlesRenderer>];
-
-/// Turns the surfaces and everything that belongs to them into something that
-/// can be drawn.
-pub(crate) fn elements<'a>(
+/// Adds a surface and everything that belongs to it.
+pub(crate) fn surface(
     renderer: &mut GlesRenderer,
-    surfaces: impl Surfaces<'a>,
+    surface: &WlSurface,
+    at: Point<i32, Physical>,
     scale: f64,
-) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
-    let mut elements = Vec::new();
-    for surface in surfaces {
-        elements.extend(render_elements_from_surface_tree::<
-            _,
-            WaylandSurfaceRenderElement<GlesRenderer>,
-        >(
-            renderer, surface, (0, 0), scale, 1.0, Kind::Unspecified
-        ));
-    }
-    elements
+    elements: &mut Vec<Element>,
+) {
+    let kind = Kind::Unspecified;
+    elements.extend(render_elements_from_surface_tree::<_, Element>(
+        renderer, surface, at, scale, 1.0, kind,
+    ));
 }
 
 /// The number of pixels in a list of areas.
@@ -109,21 +114,20 @@ pub(crate) fn pixels(areas: Option<&Vec<Rectangle<i32, Physical>>>) -> u64 {
 }
 
 /// Draws an output from nothing.
-pub(crate) fn picture<'a>(
+pub(crate) fn picture(
     renderer: &mut GlesRenderer,
     output: &Output,
-    surfaces: impl Surfaces<'a>,
+    elements: &[Element],
 ) -> Result<Picture, DrawError> {
     let (size, scale) = extent(output);
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
-    let elements = elements(renderer, surfaces, scale);
     let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, buffer_size)?;
     let mut target = renderer.bind(&mut texture)?;
     OutputDamageTracker::new(size, scale, Transform::Normal).render_output(
         renderer,
         &mut target,
         0,
-        &elements,
+        elements,
         BACKGROUND,
     )?;
     read(renderer, &target, size)

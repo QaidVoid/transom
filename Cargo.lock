@@ -1648,6 +1648,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transom-config",
+ "transom-core",
  "wayland-client",
 ]
 
@@ -1686,6 +1687,7 @@ dependencies = [
  "smithay",
  "transom",
  "transom-config",
+ "transom-core",
  "wayland-client",
  "wayland-protocols",
 ]

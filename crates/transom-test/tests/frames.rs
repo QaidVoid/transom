@@ -3,6 +3,8 @@
 use std::time::Duration;
 
 use arbtest::arbitrary::{Result, Unstructured};
+use transom_config::Config;
+use transom_core::{Action, LayoutKind, OutputRef, Settings, WorkspaceRef};
 use transom_test::{ClientId, Harness, Sighting, VirtualOutput, Window};
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -19,6 +21,20 @@ const OUTPUT: VirtualOutput = VirtualOutput {
     refresh: 100_000,
 };
 
+/// Every window fills the output, and the last one lies above the others.
+fn plain() -> Harness {
+    let mut harness = Harness::new(OUTPUT);
+    harness.configure(&Config {
+        settings: Settings {
+            layout: LayoutKind::Monocle,
+            ..Settings::default()
+        },
+        border: 0,
+        ..Config::default()
+    });
+    harness
+}
+
 fn open(harness: &mut Harness, client: ClientId) -> Window {
     let window = harness[client].open_window();
     harness.settle();
@@ -28,7 +44,7 @@ fn open(harness: &mut Harness, client: ClientId) -> Window {
 
 /// A client with a red window that fills the output, once everything rests.
 fn red_window() -> (Harness, ClientId, Window) {
-    let mut harness = Harness::new(OUTPUT);
+    let mut harness = plain();
     let client = harness.connect();
     let window = open(&mut harness, client);
     harness[client].draw(window, 64, 48, RED);
@@ -207,7 +223,7 @@ fn a_hidden_window_draws_about_once_a_second() {
 
 #[test]
 fn every_output_refreshes_at_its_own_rate() {
-    let mut harness = Harness::new(OUTPUT);
+    let mut harness = plain();
     let fast = harness.add_output(VirtualOutput {
         position: (64, 0),
         refresh: 250_000,
@@ -218,6 +234,12 @@ fn every_output_refreshes_at_its_own_rate() {
     let fast_window = open(&mut harness, fast_client);
     harness[slow_client].draw(slow_window, 64, 48, RED);
     harness[fast_client].draw(fast_window, 64, 48, RED);
+    harness.act(Action::SendToWorkspace {
+        window: None,
+        whole_group: false,
+        workspace: WorkspaceRef::On(OutputRef::Id(fast)),
+        follow: false,
+    });
     harness.show();
     let slow = harness.first_output();
     let before = [slow, fast].map(|output| harness.counts(output).drawn);
@@ -241,7 +263,7 @@ fn every_output_refreshes_at_its_own_rate() {
 
 #[test]
 fn the_windows_of_a_lost_output_go_to_another() {
-    let mut harness = Harness::new(OUTPUT);
+    let mut harness = plain();
     let client = harness.connect();
     let window = open(&mut harness, client);
     harness[client].draw(window, 64, 48, RED);

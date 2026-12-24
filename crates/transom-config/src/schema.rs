@@ -53,6 +53,7 @@ struct SourceWorkspace {
 struct SourceLayout {
     usual: SourceLayoutName,
     gaps: SourceGaps,
+    border: i32,
     scroller: SourceScroller,
     tile: SourceTile,
 }
@@ -148,6 +149,7 @@ impl Source {
         let SourceLayout {
             usual,
             gaps,
+            border,
             scroller,
             tile,
         } = source.layout;
@@ -161,6 +163,7 @@ impl Source {
                 scroller: scroller.into(),
                 tile: tile.into(),
             },
+            border,
             binds,
             rules,
             programs: source.programs,

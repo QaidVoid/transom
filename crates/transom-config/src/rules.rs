@@ -120,6 +120,9 @@ pub struct Opening {
 pub struct Live {
     /// What happens when its program asks for the focus.
     pub focus_requests: Option<FocusRequests>,
+    /// Whether it is told that its edges touch others.
+    #[serde(rename = "tiled_edges")]
+    pub has_tiled_edges: Option<bool>,
 }
 
 /// What to do when a program asks for the focus.
@@ -195,8 +198,12 @@ impl Rules {
         let mut live = Live::default();
         for rule in self.get(matching) {
             if rule.when.fits(situation) {
-                let Live { focus_requests } = &rule.live;
+                let Live {
+                    focus_requests,
+                    has_tiled_edges,
+                } = &rule.live;
                 replace(&mut live.focus_requests, focus_requests);
+                replace(&mut live.has_tiled_edges, has_tiled_edges);
             }
         }
         live

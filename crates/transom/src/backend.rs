@@ -11,7 +11,7 @@ use smithay::{
 use crate::{
     memory::Memory,
     nested::Nested,
-    render::{DrawError, Elements},
+    render::{DrawError, Element},
     schedule::Schedule,
 };
 
@@ -64,7 +64,7 @@ impl Backend {
         &mut self,
         output: &Output,
         damage: &mut OutputDamageTracker,
-        elements: &Elements,
+        elements: &[Element],
         is_complete: bool,
         (now, schedule): (Duration, &Schedule),
     ) -> Result<Accepted, DrawError> {

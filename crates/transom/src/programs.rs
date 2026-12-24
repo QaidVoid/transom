@@ -20,7 +20,7 @@ use rustix::{
 use tracing::{info, warn};
 use transom_config::Program;
 
-use crate::{compositor::Compositor, trust::Origin};
+use crate::{compositor::Compositor, trust::Source};
 
 /// What every program that the compositor starts has in common.
 #[derive(Debug)]
@@ -122,7 +122,7 @@ impl Programs {
 /// end of the program.
 fn connection(compositor: &mut Compositor, name: &str) -> io::Result<UnixStream> {
     let (ours, theirs) = UnixStream::pair()?;
-    compositor.connect(ours, Origin::Program(name.to_owned()))?;
+    compositor.connect(ours, Source::Program(name.to_owned()))?;
     Ok(theirs)
 }
 

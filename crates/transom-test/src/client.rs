@@ -51,13 +51,21 @@ use wayland_protocols::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window(usize);
 
-/// The size the compositor asked a window to take.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the compositor asked a window to be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Configure {
     /// Width in logical pixels, or zero when the client may choose.
     pub width: i32,
     /// Height in logical pixels, or zero when the client may choose.
     pub height: i32,
+    /// Whether the window should look like the one with the focus.
+    pub is_active: bool,
+    /// Whether it is maximized.
+    pub is_maximized: bool,
+    /// Whether it is fullscreen.
+    pub is_fullscreen: bool,
+    /// Whether all its edges touch others.
+    pub has_tiled_edges: bool,
     serial: u32,
 }
 
@@ -101,7 +109,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub(crate) fn new(stream: UnixStream) -> Self {
+    pub(crate) fn new(stream: UnixStream, shell_version: u32) -> Self {
         let connection = Connection::from_socket(stream).expect("the socket is connected");
         let queue = connection.new_event_queue();
         let registry = connection.display().get_registry(&queue.handle(), ());
@@ -110,6 +118,7 @@ impl Client {
             queue,
             state: State {
                 registry: Some(registry),
+                shell_version,
                 ..State::default()
             },
         }
@@ -158,19 +167,33 @@ impl Client {
     ///
     /// Panics when the compositor does not offer windows.
     pub fn open_window(&mut self) -> Window {
+        let window = self.create_window();
+        self.commit(window);
+        window
+    }
+
+    /// Creates a window without asking for its first configure, so that it
+    /// can be described before [`commit`](Self::commit).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer windows.
+    pub fn create_window(&mut self) -> Window {
         let handle = self.queue.handle();
         let window = Window(self.state.windows.len());
         let globals = &self.state.globals;
         let surface = bound(&globals.compositor).create_surface(&handle, ());
         let role = bound(&globals.shell).get_xdg_surface(&surface, &handle, window);
         let toplevel = role.get_toplevel(&handle, window);
-        surface.commit();
         self.state.windows.push(WindowState {
             surface,
             role,
             toplevel,
-            size: (0, 0),
-            configure: None,
+            next: Configure::default(),
+            configures: Vec::new(),
+            acknowledged: None,
+            capabilities: Vec::new(),
+            is_asked_to_close: false,
             frames: Vec::new(),
             sightings: Vec::new(),
             picture: Pixels::new(0, 0),
@@ -178,22 +201,114 @@ impl Client {
         window
     }
 
-    /// The latest configure of a window, whether or not it was acknowledged.
-    pub fn configure(&self, window: Window) -> Option<Configure> {
-        self.state.windows[window.0].configure
+    /// Hands over what was said about a window since the last time.
+    pub fn commit(&mut self, window: Window) {
+        self.state.windows[window.0].surface.commit();
     }
 
-    /// Accepts the latest configure. It takes effect with the next drawing.
+    /// Names the application of a window.
+    pub fn set_app_id(&mut self, window: Window, app_id: &str) {
+        let toplevel = &self.state.windows[window.0].toplevel;
+        toplevel.set_app_id(app_id.to_owned());
+    }
+
+    /// Gives a window a title.
+    pub fn set_title(&mut self, window: Window, title: &str) {
+        let toplevel = &self.state.windows[window.0].toplevel;
+        toplevel.set_title(title.to_owned());
+    }
+
+    /// Lets a window belong to another one.
+    pub fn set_parent(&mut self, window: Window, parent: Option<Window>) {
+        let parent = parent.map(|parent| &self.state.windows[parent.0].toplevel);
+        self.state.windows[window.0].toplevel.set_parent(parent);
+    }
+
+    /// Sets the smallest and the largest size that a window accepts, with
+    /// zero for no limit.
+    pub fn set_limits(&mut self, window: Window, min: (i32, i32), max: (i32, i32)) {
+        let toplevel = &self.state.windows[window.0].toplevel;
+        toplevel.set_min_size(min.0, min.1);
+        toplevel.set_max_size(max.0, max.1);
+    }
+
+    /// Says which part of the picture is the window. The rest is its shadow.
+    pub fn set_geometry(&mut self, window: Window, at: (i32, i32), size: (i32, i32)) {
+        let role = &self.state.windows[window.0].role;
+        role.set_window_geometry(at.0, at.1, size.0, size.1);
+    }
+
+    /// Asks for a window to be maximized, or not any more.
+    pub fn maximize(&mut self, window: Window, is_on: bool) {
+        let toplevel = &self.state.windows[window.0].toplevel;
+        if is_on {
+            toplevel.set_maximized();
+        } else {
+            toplevel.unset_maximized();
+        }
+    }
+
+    /// Asks for a window to be fullscreen, or not any more.
+    pub fn fullscreen(&mut self, window: Window, is_on: bool) {
+        let toplevel = &self.state.windows[window.0].toplevel;
+        if is_on {
+            toplevel.set_fullscreen(None);
+        } else {
+            toplevel.unset_fullscreen();
+        }
+    }
+
+    /// Takes the picture of a window away, which closes it. It can open again
+    /// like a new one.
+    pub fn unmap(&mut self, window: Window) {
+        let window = &mut self.state.windows[window.0];
+        window.configures.clear();
+        window.surface.attach(None, 0, 0);
+        window.surface.commit();
+    }
+
+    /// Whether the compositor asked a window to close.
+    pub fn is_asked_to_close(&self, window: Window) -> bool {
+        self.state.windows[window.0].is_asked_to_close
+    }
+
+    /// Stops answering whether this client is still there.
+    pub fn freeze(&mut self) {
+        self.state.is_frozen = true;
+        self.state.may_be_lost = true;
+    }
+
+    /// What the compositor says a user can do with a window.
+    pub fn capabilities(&self, window: Window) -> &[u32] {
+        &self.state.windows[window.0].capabilities
+    }
+
+    /// Every configure of a window since it opened, whether or not it was
+    /// acknowledged.
+    pub fn configures(&self, window: Window) -> &[Configure] {
+        &self.state.windows[window.0].configures
+    }
+
+    /// The latest configure of a window, whether or not it was acknowledged.
+    pub fn configure(&self, window: Window) -> Option<Configure> {
+        self.configures(window).last().copied()
+    }
+
+    /// Accepts the latest configure, unless that happened already. It takes
+    /// effect with the next drawing.
     ///
     /// # Panics
     ///
     /// Panics when the compositor has not sent a configure.
     pub fn acknowledge(&mut self, window: Window) {
-        let window = &self.state.windows[window.0];
+        let window = &mut self.state.windows[window.0];
         let configure = window
-            .configure
+            .configures
+            .last()
             .expect("the window has received a configure");
-        window.role.ack_configure(configure.serial);
+        if window.acknowledged.replace(configure.serial) != Some(configure.serial) {
+            window.role.ack_configure(configure.serial);
+        }
     }
 
     /// Fills a window with one opaque color, given as red, green and blue. Asks
@@ -393,6 +508,9 @@ struct State {
     buffers: Vec<Shared>,
     registry: Option<WlRegistry>,
     offers: Vec<Offer>,
+    /// The newest version of the window protocol that this client knows.
+    shell_version: u32,
+    is_frozen: bool,
     may_be_lost: bool,
     is_lost: bool,
 }
@@ -427,8 +545,12 @@ struct WindowState {
     surface: WlSurface,
     role: XdgSurface,
     toplevel: XdgToplevel,
-    size: (i32, i32),
-    configure: Option<Configure>,
+    /// What was said since the last configure.
+    next: Configure,
+    configures: Vec<Configure>,
+    acknowledged: Option<u32>,
+    capabilities: Vec<u32>,
+    is_asked_to_close: bool,
     frames: Vec<u32>,
     sightings: Vec<Option<Sighting>>,
     picture: Pixels,
@@ -476,6 +598,20 @@ impl Pixels {
     }
 }
 
+/// The edges of a window that can touch others.
+const EDGES: [xdg_toplevel::State; 4] = [
+    xdg_toplevel::State::TiledLeft,
+    xdg_toplevel::State::TiledRight,
+    xdg_toplevel::State::TiledTop,
+    xdg_toplevel::State::TiledBottom,
+];
+
+/// The numbers in an array of the protocol.
+fn numbers(bytes: &[u8]) -> impl Iterator<Item = u32> {
+    let numbers = bytes.as_chunks::<4>().0.iter();
+    numbers.map(|number| u32::from_ne_bytes(*number))
+}
+
 fn index(value: i32) -> usize {
     usize::try_from(value).expect("a picture has no negative places")
 }
@@ -490,7 +626,9 @@ impl Dispatch<WlRegistry, ()> for State {
         handle: &QueueHandle<Self>,
     ) {
         let wl_registry::Event::Global {
-            name, interface, ..
+            name,
+            interface,
+            version,
         } = event
         else {
             return;
@@ -501,7 +639,8 @@ impl Dispatch<WlRegistry, ()> for State {
         } else if interface == WlShm::interface().name {
             globals.shm = Some(registry.bind(name, 1, handle, ()));
         } else if interface == XdgWmBase::interface().name {
-            globals.shell = Some(registry.bind(name, 1, handle, ()));
+            let version = version.min(state.shell_version);
+            globals.shell = Some(registry.bind(name, version, handle, ()));
         } else if interface == ZwpLinuxDmabufV1::interface().name {
             globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
         } else if interface == WpPresentation::interface().name {
@@ -515,15 +654,16 @@ impl Dispatch<WlRegistry, ()> for State {
 
 impl Dispatch<XdgWmBase, ()> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         shell: &XdgWmBase,
         event: xdg_wm_base::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_wm_base::Event::Ping { serial } = event {
-            shell.pong(serial);
+        match event {
+            xdg_wm_base::Event::Ping { serial } if !state.is_frozen => shell.pong(serial),
+            _ => {}
         }
     }
 }
@@ -537,8 +677,32 @@ impl Dispatch<XdgToplevel, Window> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
-            state.windows[window.0].size = (width, height);
+        let window = &mut state.windows[window.0];
+        match event {
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
+                let states: Vec<_> = numbers(&states)
+                    .filter_map(|state| xdg_toplevel::State::try_from(state).ok())
+                    .collect();
+                window.next = Configure {
+                    width,
+                    height,
+                    is_active: states.contains(&xdg_toplevel::State::Activated),
+                    is_maximized: states.contains(&xdg_toplevel::State::Maximized),
+                    is_fullscreen: states.contains(&xdg_toplevel::State::Fullscreen),
+                    has_tiled_edges: EDGES.iter().all(|edge| states.contains(edge)),
+                    serial: 0,
+                };
+            }
+            xdg_toplevel::Event::WmCapabilities { capabilities } => {
+                window.capabilities = numbers(&capabilities).collect();
+                window.capabilities.sort_unstable();
+            }
+            xdg_toplevel::Event::Close => window.is_asked_to_close = true,
+            _ => {}
         }
     }
 }
@@ -554,11 +718,9 @@ impl Dispatch<XdgSurface, Window> for State {
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             let window = &mut state.windows[window.0];
-            let (width, height) = window.size;
-            window.configure = Some(Configure {
-                width,
-                height,
+            window.configures.push(Configure {
                 serial,
+                ..window.next
             });
         }
     }

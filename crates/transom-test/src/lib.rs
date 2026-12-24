@@ -11,5 +11,6 @@ mod harness;
 pub use client::{Client, Configure, GpuBuffer, GpuMemory, Sighting, Window};
 pub use harness::{ClientId, Harness};
 pub use transom::gl::Device;
-pub use transom::headless::{Counts, OutputId, Picture, VirtualOutput};
-pub use transom::trust::Origin;
+pub use transom::headless::{Counts, Picture, VirtualOutput};
+pub use transom::trust::Source;
+pub use transom_core::OutputId;

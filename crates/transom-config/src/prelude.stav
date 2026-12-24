@@ -130,6 +130,9 @@ type WorkspaceName =
 struct Living {
   ## What happens when its program asks for the focus.
   focus_requests: Option<FocusRequests>
+  ## Whether the window is told that its edges touch others, so that it draws
+  ## square corners and no shadow. Without a choice, that is so for tiled ones.
+  tiled_edges:    Option<Bool>
 }
 
 ## With `allow` the program gets the focus, with `urgent` the window is marked,
@@ -202,6 +205,9 @@ struct Layout {
   ## The layout of a workspace for which nobody chose another one.
   usual:    LayoutName = scroller
   gaps:     Gaps = {}
+  ## The width of the line around every window that does not fill the screen, in
+  ## logical pixels.
+  border:   Int where 0..=100 = 2
   scroller: Scroller = {}
   tile:     Tile = {}
 }

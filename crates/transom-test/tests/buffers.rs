@@ -20,6 +20,8 @@ use smithay::{
     },
     utils::{Rectangle, Transform},
 };
+use transom_config::Config;
+use transom_core::Settings;
 use transom_test::{Device, GpuMemory, Harness, VirtualOutput};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
@@ -106,6 +108,11 @@ fn a_gpu_buffer_shows_what_the_gpu_drew_and_a_wrong_one_is_refused() {
     };
 
     let mut harness = Harness::on_device(OUTPUT, &device);
+    harness.configure(&Config {
+        settings: Settings::default(),
+        border: 0,
+        ..Config::default()
+    });
     let client = harness.connect();
     let window = harness[client].open_window();
     let buffer = harness[client].share(&memory);

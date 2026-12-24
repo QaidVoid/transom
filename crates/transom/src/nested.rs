@@ -10,7 +10,7 @@ use smithay::{
     utils::{Physical, Size, Transform},
 };
 
-use crate::render::{self, DrawError, Elements};
+use crate::render::{self, DrawError, Element};
 
 /// The refresh rate in thousandths of a hertz when the other session does not
 /// say one.
@@ -100,7 +100,7 @@ impl Nested {
         &mut self,
         output: &Output,
         damage: &mut OutputDamageTracker,
-        elements: &Elements,
+        elements: &[Element],
         is_complete: bool,
     ) -> Result<u64, DrawError> {
         let age = self.buffer_age(render::extent(output).0)?;
