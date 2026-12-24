@@ -26,12 +26,12 @@ Transom is a Wayland compositor and window manager written in Rust. These rules 
 - Dependencies come from crates.io. The only exception is Smithay, pinned to one git revision in the root manifest.
 - Bump the Smithay revision in a commit of its own, after reading its changelog, and never as part of other work.
 - Declare every dependency once in `[workspace.dependencies]`, with the smallest feature set that works.
-- Before adding one, check that it is needed, maintained, permissively licensed, free of build-time downloads, and adds no duplicate major version. State the result in the commit body.
+- Before adding one, check that it is needed, maintained, permissively licensed, free of build-time downloads, and adds no duplicate major version.
 
 ## Code
 
 - Keep it simple. Do not add abstractions, traits, feature flags or settings for cases nothing uses yet. If a change seems to need that, stop and ask first.
-- Optimize only with a measurement in hand, and state it in the commit body.
+- Optimize only with a measurement in hand.
 - Avoid allocation in paths that run for every frame or input event. Reuse buffers.
 - Nothing a client, a configuration or another process sends may cause a panic or a hang.
 - Use `expect` only for internal invariants, and write the message as the invariant that was broken.
