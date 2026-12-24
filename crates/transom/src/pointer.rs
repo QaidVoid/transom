@@ -51,6 +51,12 @@ pub(crate) struct Pointer {
     over: Option<(OutputId, Option<WindowId>)>,
     /// How far the wheel turned towards the next step, for each axis.
     turned: [i32; 2],
+    /// The number of the last event with which a surface got the pointer.
+    pub(crate) entered: Option<Serial>,
+    /// The last place that a device gave which knows places and no distances.
+    pub(crate) given: Option<Point<f64, Logical>>,
+    /// The surface from which the user took the pointer back.
+    pub(crate) freed: Option<WlSurface>,
 }
 
 type Target = (WlSurface, Point<f64, Logical>);
@@ -154,6 +160,9 @@ impl Pointer {
             roams: None,
             over: None,
             turned: [0; 2],
+            entered: None,
+            given: None,
+            freed: None,
         }
     }
 
@@ -174,9 +183,9 @@ impl Pointer {
 }
 
 impl State {
-    /// Moves the pointer to a place among the outputs, or to the nearest one
-    /// that an output shows.
-    pub(crate) fn move_pointer(&mut self, location: Point<f64, Logical>, now: Duration) {
+    /// Puts the pointer at a place among the outputs, or at the nearest one that
+    /// an output shows, and tells everybody who has to know.
+    pub(crate) fn place_pointer(&mut self, location: Point<f64, Logical>, now: Duration) {
         let location = self.nearest(location);
         let old = self.cursor.location();
         self.wake_cursor(now);
@@ -208,7 +217,7 @@ impl State {
     }
 
     /// The nearest place that an output shows.
-    fn nearest(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
+    pub(crate) fn nearest(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
         let places = self.screens.iter().map(|screen| {
             let mut area = screen.bounds();
             let pixel = 1.0 / screen.scale();
@@ -253,7 +262,7 @@ impl State {
             };
             return below.filter(is_for);
         }
-        let is_held = !self.pointer.held.is_empty();
+        let is_held = !self.pointer.held.is_empty() || self.is_locked();
         let roams = self.pointer.roams.clone().filter(|_| is_held);
         if roams.is_some() || !is_held {
             let owner = roams.or_else(|| self.popups.owner());
@@ -264,11 +273,16 @@ impl State {
         if !targets::can_be_seen(&holder) {
             return None;
         }
-        let present = self.screens.iter().find_map(|screen| {
-            let origin = screen.targets().origin_of(&holder)?;
-            Some(origin + screen.bounds().loc)
-        });
+        let present = self.origin_of(&holder);
         Some((holder, present.unwrap_or(origin)))
+    }
+
+    /// Where a surface that can be seen begins among the outputs.
+    pub(crate) fn origin_of(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {
+        self.screens.iter().find_map(|screen| {
+            let origin = screen.targets().origin_of(surface)?;
+            Some(origin + screen.bounds().loc)
+        })
     }
 
     /// Finds out again what the pointer is over, because the outputs changed.
@@ -278,7 +292,12 @@ impl State {
         };
         let (_, hit) = self.hit(location);
         let target = self.target(hit.surface);
-        if target != self.pointer.target {
+        if target == self.pointer.target {
+            return;
+        }
+        if self.is_locked() && target.is_some() {
+            self.pointer.target = target;
+        } else {
             self.point_at(target, location, now);
         }
     }
@@ -305,6 +324,10 @@ impl State {
         let had_it = self.pointer.target.as_ref().is_some_and(is_alive);
         if target.is_none() && had_it && handle.is_grabbed() && !self.carries() {
             handle.unset_grab(self, serial, time);
+        }
+        let surface = |target: &Option<Target>| target.as_ref().map(|(it, _)| it.id());
+        if surface(&target) != surface(&self.pointer.target) {
+            self.pointer.entered = Some(serial);
         }
         self.pointer.target.clone_from(&target);
         let event = MotionEvent {
@@ -394,9 +417,10 @@ impl State {
         {
             Answer::Pass if self.pointer.drag.is_some() || self.carries() => false,
             Answer::Pass => {
-                if self.pointer.held.is_empty() {
+                if self.pointer.held.is_empty() && !self.is_locked() {
                     self.click(now);
                 }
+                self.pointer.freed = None;
                 self.pointer.roams = None;
                 self.pointer.held.push(Held { code, serial });
                 true

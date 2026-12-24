@@ -50,7 +50,10 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
+        pointer_constraints::PointerConstraintsState,
+        pointer_warp::PointerWarpManager,
         presentation::PresentationState,
+        relative_pointer::RelativePointerManagerState,
         security_context::{
             SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
             SecurityContextState,
@@ -138,6 +141,9 @@ impl Compositor {
         let mut keyboard = Keyboard::new(&mut seats, &handle, config)?;
         let pointer = Pointer::new(&mut keyboard.seat);
         CursorShapeManagerState::new::<State>(&handle);
+        PointerConstraintsState::new::<State>(&handle);
+        RelativePointerManagerState::new::<State>(&handle);
+        PointerWarpManager::new::<State>(&handle);
         let clipboard = Clipboard::new(&handle, &Config::default())?;
         XdgDecorationState::new::<State>(&handle);
         FractionalScaleManagerState::new::<State>(&handle);
@@ -266,6 +272,17 @@ impl Compositor {
         self.state.move_pointer(location, now);
     }
 
+    /// Moves the pointer by a distance in logical pixels. `raw` is the distance
+    /// without acceleration.
+    pub(crate) fn push_pointer(
+        &mut self,
+        distance: Point<f64, Logical>,
+        raw: Point<f64, Logical>,
+        now: Duration,
+    ) {
+        self.state.push_pointer(distance, raw, now);
+    }
+
     /// Moves the pointer to a place on the first output, where `(0, 0)` is its
     /// start and `(1, 1)` its end.
     pub(crate) fn move_pointer_within(&mut self, (x, y): (f64, f64), now: Duration) {
@@ -354,7 +371,9 @@ impl Compositor {
         self.state.check_drag();
         self.state.focus_keyboard();
         self.state.elapse(is_changed, now);
+        self.state.check_hold(now);
         self.state.aim(now);
+        self.state.check_hold(now);
         self.state.tell_cursor();
         self.state.draw(now)?;
         self.state.leaving.retain(|(until, global)| {
@@ -705,7 +724,7 @@ impl State {
 }
 
 /// The surface that a surface belongs to in the end.
-fn root(surface: &WlSurface) -> WlSurface {
+pub(crate) fn root(surface: &WlSurface) -> WlSurface {
     let mut root = surface.clone();
     while let Some(parent) = get_parent(&root) {
         root = parent;

@@ -553,6 +553,7 @@ fn every_action_can_be_bound() {
             Command::UseLayout(LayoutChoice::Named("us".into())),
         ),
         ("toggle_inhibit", Command::ToggleInhibit),
+        ("free_pointer", Command::FreePointer),
     ];
     let table: Vec<_> = model.chain(others).collect();
     let mut text =

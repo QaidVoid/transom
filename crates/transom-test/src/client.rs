@@ -78,7 +78,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
-    clipboard::Selections, keyboard::Keyboard, outputs::Outputs, pointer::Pointer,
+    clipboard::Selections, constraints::Holds, keyboard::Keyboard, outputs::Outputs,
+    pointer::Pointer,
 };
 
 /// Identifies a window of a [`Client`].
@@ -653,6 +654,19 @@ impl Client {
         &mut self.state.activation
     }
 
+    pub(crate) fn state_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+
+    pub(crate) fn mouse(&self) -> &WlPointer {
+        bound(&self.state.globals.pointer)
+    }
+
+    pub(crate) fn create_region(&self) -> WlRegion {
+        let compositor = bound(&self.state.globals.compositor);
+        compositor.create_region(&self.queue.handle(), ())
+    }
+
     pub(crate) fn seat(&self) -> &WlSeat {
         bound(&self.state.globals.seat)
     }
@@ -1150,6 +1164,11 @@ impl Client {
         self.state.cursor_frames
     }
 
+    /// The number with which a surface of this client got the pointer last.
+    pub fn last_enter(&self) -> u32 {
+        self.state.pointer.serial
+    }
+
     /// The surface that has the keyboard, if it is one of this client.
     pub fn keyboard_focus(&self) -> Option<Place> {
         self.state.keyboard.focus
@@ -1235,6 +1254,7 @@ pub(crate) struct State {
     pub(crate) carries: Carries,
     pub(crate) outputs: Outputs,
     pub(crate) activation: Activation,
+    pub(crate) holds: Holds,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1465,6 +1485,7 @@ impl Dispatch<WlRegistry, ()> for State {
         state.selections.bind(registry, (name, &interface), handle);
         state.outputs.bind(registry, (name, &interface), handle);
         state.activation.bind(registry, (name, &interface), handle);
+        state.holds.bind(registry, (name, &interface), handle);
         if let Some(seat) = &state.globals.seat {
             state.selections.listen(seat, handle);
         }

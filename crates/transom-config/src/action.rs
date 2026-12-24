@@ -139,6 +139,7 @@ pub(crate) enum Source {
         layout: Layout,
     },
     ToggleInhibit,
+    FreePointer,
     DragToMove,
     DragToResize,
 }
@@ -258,6 +259,7 @@ impl From<Source> for Command {
             Source::LeaveMode => return Self::LeaveMode,
             Source::UseKeyboardLayout { layout } => return Self::UseLayout(layout.into()),
             Source::ToggleInhibit => return Self::ToggleInhibit,
+            Source::FreePointer => return Self::FreePointer,
             Source::DragToMove => return Self::Drag(DragKind::Move),
             Source::DragToResize => return Self::Drag(DragKind::Resize(None)),
             Source::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.into()),

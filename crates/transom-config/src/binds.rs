@@ -70,6 +70,9 @@ pub enum Command {
     /// Lets the window have the keys of the binds that it asked for, or takes
     /// them back. Its own keys always work.
     ToggleInhibit,
+    /// Takes the pointer back from the program that locked it or keeps it inside
+    /// of a region.
+    FreePointer,
     /// Makes the mode with this name active. It exists.
     EnterMode(String),
     /// Goes back to the main binds.
@@ -92,6 +95,11 @@ pub enum Start {
 }
 
 impl Command {
+    /// Whether this takes something back from a window that wants to have it all.
+    fn is_way_out(&self) -> bool {
+        matches!(self, Self::ToggleInhibit | Self::FreePointer)
+    }
+
     /// Whether holding a key should do this again and again when the user
     /// says nothing about it. That suits small steps.
     fn is_step(&self) -> bool {
@@ -347,7 +355,7 @@ impl SourceBind {
                 .unwrap_or_else(|| !commands.is_empty() && commands.iter().all(Command::is_step)),
             cooldown: Duration::from_millis(self.cooldown_ms),
             when_locked: self.when_locked,
-            inhibitable: self.inhibitable && !commands.contains(&Command::ToggleInhibit),
+            inhibitable: self.inhibitable && !commands.iter().any(Command::is_way_out),
             title: self.title,
             commands,
         }

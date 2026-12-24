@@ -506,3 +506,6 @@ type Action =
   ## Takes the keys of the binds back from a window that asked for them, or lets
   ## it have them again. The window never gets the keys of this bind.
   | toggle_inhibit
+  ## Takes the pointer back from a window that locked it or keeps it inside. The
+  ## window can have it again after a click. It never gets the keys of this bind.
+  | free_pointer

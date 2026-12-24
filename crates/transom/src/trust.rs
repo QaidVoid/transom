@@ -45,6 +45,7 @@ fn access(interface: &str) -> Option<Access> {
         | "wl_subcompositor"
         | "wp_cursor_shape_manager_v1"
         | "wp_fractional_scale_manager_v1"
+        | "wp_pointer_warp_v1"
         | "wp_presentation"
         | "wp_single_pixel_buffer_manager_v1"
         | "wp_viewporter"
@@ -52,7 +53,9 @@ fn access(interface: &str) -> Option<Access> {
         | "xdg_wm_base"
         | "zwp_keyboard_shortcuts_inhibit_manager_v1"
         | "zwp_linux_dmabuf_v1"
+        | "zwp_pointer_constraints_v1"
         | "zwp_primary_selection_device_manager_v1"
+        | "zwp_relative_pointer_manager_v1"
         | "zxdg_decoration_manager_v1"
         | "zxdg_output_manager_v1" => Access::Everyone,
         "ext_data_control_manager_v1" | "zwlr_data_control_manager_v1" => {

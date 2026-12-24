@@ -5,6 +5,7 @@ mod backend;
 mod carry;
 mod clipboard;
 pub mod compositor;
+mod constraints;
 mod cursor;
 mod cursor_theme;
 mod drag;

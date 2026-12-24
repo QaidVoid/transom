@@ -9,6 +9,7 @@ mod activation;
 mod carry;
 mod client;
 mod clipboard;
+mod constraints;
 mod harness;
 mod keyboard;
 mod outputs;
@@ -19,6 +20,7 @@ pub use client::{
     Client, Configure, GpuBuffer, GpuMemory, Panel, PanelWish, Popup, Position, Sighting, Window,
 };
 pub use clipboard::{Board, Copied, Pasted, Written};
+pub use constraints::{Hold, HoldKind, Movement};
 pub use harness::{ClientId, Harness};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};

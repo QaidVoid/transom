@@ -22,7 +22,6 @@ use smithay::{
             KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
             KeyboardShortcutsInhibitor, KeyboardShortcutsInhibitorSeat,
         },
-        pointer_constraints::PointerConstraintsHandler,
     },
 };
 use tracing::warn;
@@ -324,6 +323,7 @@ impl State {
                 Command::Start(start) => self.starts.push(start.clone()),
                 Command::UseLayout(choice) => self.choose_layout(choice),
                 Command::ToggleInhibit => self.toggle_inhibit(),
+                Command::FreePointer => self.free_pointer(self.windows.now()),
                 Command::EnterMode(_) | Command::LeaveMode | Command::Drag(_) => {}
             }
         }
@@ -455,8 +455,6 @@ impl SeatHandler for State {
         }
     }
 }
-
-impl PointerConstraintsHandler for State {}
 
 impl KeyboardShortcutsInhibitHandler for State {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {

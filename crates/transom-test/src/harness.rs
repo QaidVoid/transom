@@ -138,6 +138,15 @@ impl Harness {
         self.settle();
     }
 
+    /// Moves the pointer by a distance in logical pixels, as a mouse does. Without
+    /// acceleration, it would be half as far.
+    pub fn push(&mut self, x: f64, y: f64) {
+        self.settle();
+        let raw = (x / 2.0, y / 2.0);
+        self.compositor.push_pointer((x, y), raw, self.now);
+        self.settle();
+    }
+
     /// Lets a button of the mouse go down. `code` is that of the kernel.
     pub fn press_button(&mut self, code: u32) {
         self.settle();

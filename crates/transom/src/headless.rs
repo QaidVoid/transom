@@ -154,6 +154,13 @@ impl Headless {
         self.compositor.move_pointer((x, y).into(), now);
     }
 
+    /// Moves the pointer by a distance in logical pixels at the time `now`, as a
+    /// mouse does. `raw` is the distance without acceleration.
+    pub fn push_pointer(&mut self, distance: (f64, f64), raw: (f64, f64), now: Duration) {
+        self.compositor
+            .push_pointer(distance.into(), raw.into(), now);
+    }
+
     /// Lets a button of the mouse go down or up at the time `now`. `code` is
     /// that of the kernel.
     pub fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {

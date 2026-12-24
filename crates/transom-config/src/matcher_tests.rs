@@ -256,15 +256,17 @@ fn a_window_does_not_see_the_release_of_a_key_that_was_taken_before_a_reload() {
 
 #[test]
 fn the_way_out_cannot_be_given_to_a_window() {
-    let config = valid("bind \"Mod+Escape\" { run = [toggle_inhibit], inhibitable = true }");
-    let mut matcher = matcher_of(config.binds);
-    assert!(matcher.has_way_out());
-    let escape = Press::Key {
-        code: 9,
-        symbols: &[Keysym::Escape],
-    };
-    let answer = matcher.press(escape, LOGO, true, at(0));
-    assert!(matches!(answer, Answer::Run(_)));
+    for action in ["toggle_inhibit", "free_pointer"] {
+        let bind = format!("bind \"Mod+Escape\" {{ run = [{action}], inhibitable = true }}");
+        let mut matcher = matcher_of(valid(&bind).binds);
+        assert_eq!(matcher.has_way_out(), action == "toggle_inhibit");
+        let escape = Press::Key {
+            code: 9,
+            symbols: &[Keysym::Escape],
+        };
+        let answer = matcher.press(escape, LOGO, true, at(0));
+        assert!(matches!(answer, Answer::Run(_)), "{action}");
+    }
 }
 
 #[test]
