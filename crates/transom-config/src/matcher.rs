@@ -144,6 +144,12 @@ impl Matcher {
         !self.chord.is_empty()
     }
 
+    /// Whether a press would belong to a bind or to a chord that waits. Nothing
+    /// changes by asking.
+    pub fn wants(&self, press: Press<'_>, modifiers: Modifiers, inhibited: bool) -> bool {
+        self.is_waiting() || self.find(press, modifiers, inhibited).is_some()
+    }
+
     /// Handles a press. `modifiers` are those held at that moment, without
     /// the pressed key itself. `inhibited` says that the focused window gets
     /// the keys of binds. The binds of a mode work even then, because the user

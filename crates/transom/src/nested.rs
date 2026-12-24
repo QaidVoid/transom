@@ -30,6 +30,7 @@ impl Nested {
             .with_title("Transom")
             .with_surface_size(LogicalSize::new(1280.0, 800.0));
         let (window, events) = winit::init_from_attributes(attributes)?;
+        window.window().set_cursor_visible(false);
         let nested = Self {
             window,
             is_ready: false,

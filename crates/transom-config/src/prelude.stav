@@ -10,6 +10,8 @@ struct Config {
   layout:                Layout = {}
   ## The layouts of the keyboard and how it repeats keys.
   keyboard:              Keyboard = {}
+  ## How the pointer looks and when it hides.
+  cursor:                Cursor = {}
   ## What `Mod` stands for in the names of keys.
   mod_key:               ModKey = super
   ## What the keys do, such as `binds { "Mod+Q" = close_window }`.
@@ -157,6 +159,19 @@ struct Keyboard {
   num_lock:        Bool = false
 
   check len(self.layouts) <= 4 : "XKB cannot use more than four layouts at once"
+}
+
+## How the pointer looks and when it hides.
+struct Cursor {
+  ## The name of a cursor theme. Without one, it is that of `XCURSOR_THEME`.
+  theme:            Option<Str>
+  ## The size in logical pixels. Without one, it is that of `XCURSOR_SIZE`, or
+  ## 24. A theme that does not have this size takes the nearest one.
+  size:             Option<Int where 8..=256>
+  ## Whether the pointer hides while you type into a window.
+  hide_when_typing: Bool = false
+  ## How long the pointer stays visible without being used, in milliseconds.
+  hide_after_ms:    Option<Int where 100..=3600000>
 }
 
 ## Another layout of the keyboard.

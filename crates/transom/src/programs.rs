@@ -45,9 +45,17 @@ impl Programs {
     }
 
     /// Uses the programs of a configuration. Its environment is added to the
-    /// variables that the compositor itself was started with.
-    pub(crate) fn configure(&mut self, config: &Config) {
-        self.environment.clone_from(&config.env);
+    /// variables that the compositor itself was started with, and to the name
+    /// and the size of the cursor theme.
+    pub(crate) fn configure(&mut self, config: &Config, (theme, size): (&str, u16)) {
+        self.environment.clear();
+        let theme = [
+            ("XCURSOR_THEME", theme.to_owned()),
+            ("XCURSOR_SIZE", size.to_string()),
+        ];
+        let theme = theme.map(|(name, value)| (name.to_owned(), value));
+        self.environment.extend(theme);
+        self.environment.extend(config.env.clone());
         self.named.clone_from(&config.programs);
     }
 

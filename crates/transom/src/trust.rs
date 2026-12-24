@@ -42,6 +42,7 @@ fn access(interface: &str) -> Option<Access> {
         | "wl_seat"
         | "wl_shm"
         | "wl_subcompositor"
+        | "wp_cursor_shape_manager_v1"
         | "wp_presentation"
         | "wp_single_pixel_buffer_manager_v1"
         | "wp_viewporter"

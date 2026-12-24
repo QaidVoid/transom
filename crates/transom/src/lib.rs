@@ -2,6 +2,8 @@
 
 mod backend;
 pub mod compositor;
+mod cursor;
+mod cursor_theme;
 mod feedback;
 pub mod gl;
 pub mod headless;
@@ -9,6 +11,7 @@ mod keyboard;
 pub mod log;
 mod memory;
 mod nested;
+mod pointer;
 mod programs;
 mod render;
 mod scene;
@@ -16,6 +19,7 @@ mod schedule;
 mod screen;
 pub mod session;
 mod socket;
+mod targets;
 mod transaction;
 pub mod trust;
 mod windows;

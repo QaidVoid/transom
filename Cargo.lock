@@ -1641,6 +1641,7 @@ dependencies = [
 name = "transom"
 version = "0.1.0"
 dependencies = [
+ "arbtest",
  "calloop",
  "rustix 1.1.7",
  "smithay",

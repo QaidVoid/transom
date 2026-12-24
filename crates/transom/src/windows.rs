@@ -5,7 +5,9 @@ use std::{collections::BTreeSet, time::Duration};
 
 use smithay::{
     backend::renderer::{
-        element::utils::CropRenderElement, gles::GlesRenderer, utils::with_renderer_surface_state,
+        element::{Kind, utils::CropRenderElement},
+        gles::GlesRenderer,
+        utils::with_renderer_surface_state,
     },
     desktop::utils::bbox_from_surface_tree,
     reexports::{
@@ -31,6 +33,7 @@ use transom_core::{
 use crate::{
     render::{self, Element},
     scene::{Frame, Ghost, Scene, Shown, Space},
+    targets::Targets,
     transaction::Transactions,
 };
 
@@ -683,7 +686,7 @@ impl Windows {
                 window: id,
                 surface: surface.clone(),
                 space,
-                picture: render::surface(renderer, surface, at, scale),
+                picture: render::surface(renderer, surface, at, scale, Kind::Unspecified),
             });
         }
     }
@@ -794,22 +797,16 @@ impl Windows {
         (space, at.to_i32_round())
     }
 
-    /// Everything that an output shows, from the topmost element to the lowest.
-    pub(crate) fn elements(
-        &self,
-        renderer: &mut GlesRenderer,
-        id: OutputId,
-        scale: f64,
-    ) -> Vec<Element<'_>> {
-        let mut elements = Vec::new();
+    /// Notes what the pointer can hit on an output, in the order of
+    /// [`elements`](Self::elements).
+    pub(crate) fn aim(&self, id: OutputId, scale: f64, targets: &mut Targets) {
         let Some(output) = self.model.output(id) else {
-            return elements;
+            return;
         };
         for shown in self.scene.on(id).iter().rev() {
             let id = shown.placement.window;
             if let Some(ghost) = self.ghosts.iter().find(|ghost| ghost.window == id) {
-                elements.extend(ghost.picture.iter().map(Element::from));
-                shown.frame.draw(ghost.space, &mut elements);
+                targets.add_area(None, ghost.space.outside);
                 continue;
             }
             let mut windows = self.list.iter();
@@ -817,7 +814,41 @@ impl Windows {
                 continue;
             };
             let (space, at) = self.space(window, shown, output, scale);
-            let picture = render::surface(renderer, window.toplevel.wl_surface(), at, scale);
+            let part = window.is_late.then_some(space.inside);
+            targets.add_surface(id, window.toplevel.wl_surface(), at, part);
+            match window.is_late {
+                true => targets.add_area(Some(id), space.outside),
+                false => targets.add_line(id, space),
+            }
+        }
+    }
+
+    /// Adds everything that an output shows, from the topmost element to the
+    /// lowest.
+    pub(crate) fn elements<'a>(
+        &'a self,
+        renderer: &mut GlesRenderer,
+        id: OutputId,
+        scale: f64,
+        elements: &mut Vec<Element<'a>>,
+    ) {
+        let Some(output) = self.model.output(id) else {
+            return;
+        };
+        for shown in self.scene.on(id).iter().rev() {
+            let id = shown.placement.window;
+            if let Some(ghost) = self.ghosts.iter().find(|ghost| ghost.window == id) {
+                elements.extend(ghost.picture.iter().map(Element::from));
+                shown.frame.draw(ghost.space, elements);
+                continue;
+            }
+            let mut windows = self.list.iter();
+            let Some(window) = windows.find(|window| window.id == Some(id)) else {
+                continue;
+            };
+            let (space, at) = self.space(window, shown, output, scale);
+            let surface = window.toplevel.wl_surface();
+            let picture = render::surface(renderer, surface, at, scale, Kind::Unspecified);
             if window.is_late {
                 let parts = picture.into_iter().filter_map(|surface| {
                     CropRenderElement::from_element(surface, scale, space.inside)
@@ -831,10 +862,9 @@ impl Windows {
                 elements.extend(picture.into_iter().map(Element::from));
             }
             if shown.border > 0 {
-                shown.frame.draw(space, &mut elements);
+                shown.frame.draw(space, elements);
             }
         }
-        elements
     }
 
     /// Follows a client that agrees to a configure. When it was late, its

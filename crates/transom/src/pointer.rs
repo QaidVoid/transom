@@ -1,0 +1,433 @@
+//! The way of the pointer: to binds, or to what is below it.
+
+use std::time::Duration;
+
+use smithay::{
+    backend::input::{
+        Axis, AxisRelativeDirection, AxisSource, ButtonState, InputBackend, PointerAxisEvent,
+    },
+    input::{
+        Seat,
+        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
+        tablet::TabletSeatHandler,
+    },
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    utils::{Logical, Point, SERIAL_COUNTER},
+};
+use transom_config::{Answer, Press};
+use transom_core::{Direction, Input, OutputId, WindowId};
+
+use crate::{
+    compositor::State,
+    keyboard::input_time,
+    targets::{self, Hit},
+};
+
+/// One step of a wheel, in the units of the kernel.
+const STEP: i32 = 120;
+
+/// The most steps that count at once.
+const MOST_STEPS: i32 = 10;
+
+/// How far a window scrolls for one step of a wheel.
+const STEP_DISTANCE: f64 = 15.0;
+
+/// The pointer of the user, and what it does.
+#[derive(Debug)]
+pub(crate) struct Pointer {
+    handle: PointerHandle<State>,
+    /// The surface that has the pointer, and where it begins among the
+    /// outputs.
+    target: Option<Target>,
+    /// The buttons whose press a client may know about.
+    held: Vec<u32>,
+    /// What the model believes that the pointer is over.
+    over: Option<(OutputId, Option<WindowId>)>,
+    /// How far the wheel turned towards the next step, for each axis.
+    turned: [i32; 2],
+}
+
+type Target = (WlSurface, Point<f64, Logical>);
+
+/// A movement of a wheel, or of fingers on a touchpad.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Scroll {
+    /// What moved.
+    pub source: ScrollSource,
+    /// The movement to the right.
+    pub x: ScrollAxis,
+    /// The movement downwards.
+    pub y: ScrollAxis,
+}
+
+/// What a user scrolls with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScrollSource {
+    /// A wheel, which turns in steps.
+    #[default]
+    Wheel,
+    /// A wheel that is tilted to the side.
+    WheelTilt,
+    /// Fingers on a touchpad.
+    Finger,
+    /// Something else that has no steps.
+    Continuous,
+}
+
+/// A movement along one axis.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ScrollAxis {
+    /// The distance in logical pixels.
+    pub distance: f64,
+    /// How far a wheel turned, where 120 is one step.
+    pub turned: i32,
+    /// Whether the content moves against the movement of the hand.
+    pub is_inverted: bool,
+    /// Whether the fingers were lifted.
+    pub is_over: bool,
+}
+
+impl Scroll {
+    /// A wheel that turned by this many steps to the right and downwards.
+    pub fn steps(x: i32, y: i32) -> Self {
+        let axis = |steps: i32| ScrollAxis {
+            distance: f64::from(steps) * STEP_DISTANCE,
+            turned: steps * STEP,
+            ..ScrollAxis::default()
+        };
+        Self {
+            source: ScrollSource::Wheel,
+            x: axis(x),
+            y: axis(y),
+        }
+    }
+
+    pub(crate) fn from_event<B: InputBackend>(event: &impl PointerAxisEvent<B>) -> Self {
+        let source = match event.source() {
+            AxisSource::Wheel => ScrollSource::Wheel,
+            AxisSource::WheelTilt => ScrollSource::WheelTilt,
+            AxisSource::Finger => ScrollSource::Finger,
+            AxisSource::Continuous => ScrollSource::Continuous,
+        };
+        let axis = |axis| {
+            let distance = event.amount(axis);
+            let turned = event.amount_v120(axis).unwrap_or(0.0);
+            let most = f64::from(STEP * MOST_STEPS);
+            #[expect(clippy::cast_possible_truncation, reason = "the number is small")]
+            let steps = turned.round().clamp(-most, most) as i32;
+            ScrollAxis {
+                distance: distance.unwrap_or(turned / f64::from(STEP) * STEP_DISTANCE),
+                turned: steps,
+                is_inverted: event.relative_direction(axis) == AxisRelativeDirection::Inverted,
+                is_over: source == ScrollSource::Finger && distance == Some(0.0),
+            }
+        };
+        Self {
+            source,
+            x: axis(Axis::Horizontal),
+            y: axis(Axis::Vertical),
+        }
+    }
+}
+
+impl Pointer {
+    /// Offers a pointer.
+    pub(crate) fn new(seat: &mut Seat<State>) -> Self {
+        Self {
+            handle: seat.add_pointer(),
+            target: None,
+            held: Vec::new(),
+            over: None,
+            turned: [0; 2],
+        }
+    }
+}
+
+impl State {
+    /// Moves the pointer to a place among the outputs, or to the nearest one
+    /// that an output shows.
+    pub(crate) fn move_pointer(&mut self, location: Point<f64, Logical>, now: Duration) {
+        let location = self.nearest(location);
+        let old = self.cursor.location();
+        self.wake_cursor(now);
+        self.cursor.move_to(location);
+        for screen in &mut self.screens {
+            let is_near = |location| self.cursor.touches(screen.bounds(), location);
+            if is_near(location) || old.is_some_and(is_near) {
+                screen.change();
+            }
+        }
+        let (output, hit) = self.hit(location);
+        let is_free = self.pointer.held.is_empty();
+        let over = output.map(|output| (output, hit.window));
+        let target = self.target(hit.surface);
+        self.point_at(target, location, now);
+        if is_free && self.pointer.over != over {
+            self.pointer.over = over;
+            if let Some((output, window)) = over {
+                self.windows.tell(Input::Pointer {
+                    output,
+                    window,
+                    is_pressed: false,
+                });
+            }
+        }
+    }
+
+    /// The nearest place that an output shows.
+    fn nearest(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
+        let places = self.screens.iter().map(|screen| {
+            let mut area = screen.bounds();
+            let pixel = 1.0 / screen.scale();
+            area.size.w -= pixel;
+            area.size.h -= pixel;
+            let place = location.constrain(area);
+            let distance = place - location;
+            (place, distance.x.hypot(distance.y))
+        });
+        let nearest = places.min_by(|(_, a), (_, b)| a.total_cmp(b));
+        nearest.map_or(location, |(place, _)| place)
+    }
+
+    /// What lies at a place in the frames that can be seen at this moment.
+    fn hit(&self, location: Point<f64, Logical>) -> (Option<OutputId>, Hit) {
+        let mut screens = self.screens.iter();
+        let screen = screens.find(|screen| screen.bounds().contains(location));
+        let Some(screen) = screen else {
+            return (None, Hit::default());
+        };
+        let start = screen.bounds().loc;
+        let mut hit = screen.targets().hit(location - start);
+        if let Some((_, origin)) = &mut hit.surface {
+            *origin += start;
+        }
+        (Some(screen.id), hit)
+    }
+
+    /// The surface that gets the pointer when `below` is under it. While a
+    /// button is held, that is the one on which it was pressed, or none when
+    /// that one is gone.
+    fn target(&mut self, below: Option<Target>) -> Option<Target> {
+        if self.pointer.held.is_empty() {
+            return below;
+        }
+        let (holder, origin) = self.pointer.target.clone()?;
+        if !targets::can_be_seen(&holder) {
+            return None;
+        }
+        let present = self.screens.iter().find_map(|screen| {
+            let origin = screen.targets().origin_of(&holder)?;
+            Some(origin + screen.bounds().loc)
+        });
+        Some((holder, present.unwrap_or(origin)))
+    }
+
+    /// Finds out again what the pointer is over, because the outputs changed.
+    pub(crate) fn aim(&mut self, now: Duration) {
+        let Some(location) = self.cursor.location() else {
+            return;
+        };
+        let (_, hit) = self.hit(location);
+        let target = self.target(hit.surface);
+        if target != self.pointer.target {
+            self.point_at(target, location, now);
+        }
+    }
+
+    /// Puts the pointer back on an output, because they changed their places.
+    pub(crate) fn keep_pointer(&mut self) {
+        if let Some(location) = self.cursor.location() {
+            self.cursor.move_to(self.nearest(location));
+            self.change_cursor();
+        }
+    }
+
+    /// Tells the clients where the pointer is.
+    fn point_at(&mut self, target: Option<Target>, location: Point<f64, Logical>, now: Duration) {
+        let handle = self.pointer.handle.clone();
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = input_time(now);
+        let is_alive = |(surface, _): &Target| surface.is_alive();
+        if target.is_none() && self.pointer.target.as_ref().is_some_and(is_alive) {
+            handle.unset_grab(self, serial, time);
+        }
+        self.pointer.target.clone_from(&target);
+        let event = MotionEvent {
+            location,
+            serial,
+            time,
+        };
+        handle.motion(self, target, &event);
+        handle.frame(self);
+    }
+
+    /// Handles a button that goes down or up. `code` is that of the kernel.
+    pub(crate) fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {
+        self.focus_keyboard();
+        self.repeat_binds(now);
+        self.wake_cursor(now);
+        self.aim(now);
+        if self.passes(code, is_pressed, now) {
+            let state = match is_pressed {
+                true => ButtonState::Pressed,
+                false => ButtonState::Released,
+            };
+            let handle = self.pointer.handle.clone();
+            let event = ButtonEvent {
+                serial: SERIAL_COUNTER.next_serial(),
+                time: input_time(now),
+                button: code,
+                state,
+            };
+            handle.button(self, &event);
+            handle.frame(self);
+            self.aim(now);
+        }
+        self.focus_keyboard();
+        self.tell_modifiers();
+    }
+
+    /// Whether a button goes to a client and not to a bind. The first one that
+    /// does also picks the window.
+    fn passes(&mut self, code: u32, is_pressed: bool, now: Duration) -> bool {
+        if !is_pressed {
+            let held = &mut self.pointer.held;
+            let is_known = held.contains(&code);
+            held.retain(|it| *it != code);
+            return self.keyboard.release_button(code, self.is_nested()) && is_known;
+        }
+        if self.pointer.held.contains(&code) {
+            return false;
+        }
+        match self
+            .keyboard
+            .press(Press::Button(code), self.is_nested(), now)
+        {
+            Answer::Pass => {
+                if self.pointer.held.is_empty() {
+                    self.click();
+                }
+                self.pointer.held.push(code);
+                true
+            }
+            Answer::Take => false,
+            Answer::Run(commands) => {
+                self.run(&commands);
+                false
+            }
+        }
+    }
+
+    /// Picks the window below the pointer.
+    fn click(&mut self) {
+        let hit = self.cursor.location().map(|location| self.hit(location));
+        if let Some((Some(output), hit)) = hit {
+            self.windows.tell(Input::Pointer {
+                output,
+                window: hit.window,
+                is_pressed: true,
+            });
+            self.focus_keyboard();
+        }
+    }
+
+    /// Handles a wheel or fingers on a touchpad.
+    pub(crate) fn scroll(&mut self, scroll: Scroll, now: Duration) {
+        self.focus_keyboard();
+        self.repeat_binds(now);
+        self.wake_cursor(now);
+        self.aim(now);
+        let source = match scroll.source {
+            ScrollSource::Wheel => AxisSource::Wheel,
+            ScrollSource::WheelTilt => AxisSource::WheelTilt,
+            ScrollSource::Finger => AxisSource::Finger,
+            ScrollSource::Continuous => AxisSource::Continuous,
+        };
+        let mut frame = AxisFrame::new(input_time(now)).source(source);
+        let mut is_empty = true;
+        for (index, axis, part) in [
+            (0, Axis::Horizontal, scroll.x),
+            (1, Axis::Vertical, scroll.y),
+        ] {
+            if part.turned != 0 && self.turn(index, part.turned, now) {
+                continue;
+            }
+            if part.is_over {
+                frame = frame.stop(axis);
+            } else if part.turned == 0 && part.distance == 0.0 {
+                continue;
+            }
+            if part.turned != 0 {
+                frame = frame.v120(axis, part.turned);
+            }
+            let direction = match part.is_inverted {
+                true => AxisRelativeDirection::Inverted,
+                false => AxisRelativeDirection::Identical,
+            };
+            frame = frame
+                .value(axis, part.distance)
+                .relative_direction(axis, direction);
+            is_empty = false;
+        }
+        if !is_empty {
+            let handle = self.pointer.handle.clone();
+            handle.axis(self, frame);
+            handle.frame(self);
+        }
+        self.focus_keyboard();
+        self.tell_modifiers();
+    }
+
+    /// Runs the binds for a wheel that turned. Returns whether there is one,
+    /// even when the wheel has not turned by a whole step yet.
+    fn turn(&mut self, axis: usize, turned: i32, now: Duration) -> bool {
+        let direction = match (axis, turned > 0) {
+            (0, false) => Direction::Left,
+            (0, true) => Direction::Right,
+            (_, false) => Direction::Up,
+            (_, true) => Direction::Down,
+        };
+        let press = Press::Scroll(direction);
+        let is_nested = self.is_nested();
+        let sum = &mut self.pointer.turned[axis];
+        if !self.keyboard.wants(press, is_nested) {
+            *sum = 0;
+            return false;
+        }
+        if sum.signum() != turned.signum() {
+            *sum = 0;
+        }
+        *sum += turned;
+        let steps = (*sum / STEP).unsigned_abs();
+        *sum %= STEP;
+        for _ in 0..steps {
+            if let Answer::Run(commands) = self.keyboard.press(press, is_nested, now) {
+                self.run(&commands);
+            }
+        }
+        true
+    }
+
+    /// Shows a hidden cursor again.
+    fn wake_cursor(&mut self, now: Duration) {
+        if self.cursor.elapse(now) | self.cursor.wake() {
+            self.change_cursor();
+        }
+    }
+
+    /// Lets every output draw that may show the cursor.
+    pub(crate) fn change_cursor(&mut self) {
+        let Some(location) = self.cursor.location() else {
+            return;
+        };
+        for screen in &mut self.screens {
+            if self.cursor.touches(screen.bounds(), location) {
+                screen.change();
+            }
+        }
+    }
+}
+
+impl TabletSeatHandler for State {
+    type ToolFocus = WlSurface;
+}

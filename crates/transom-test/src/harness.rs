@@ -1,12 +1,13 @@
 use std::{
     ops::{Index, IndexMut},
     os::unix::net::UnixStream,
+    path::PathBuf,
     time::Duration,
 };
 
 use transom::{
     gl::Device,
-    headless::{Counts, Headless, Picture, VirtualOutput},
+    headless::{Counts, Headless, Picture, Scroll, VirtualOutput},
     trust::Source,
 };
 use transom_config::{Config, Start};
@@ -128,6 +129,40 @@ impl Harness {
         for code in codes.iter().rev() {
             self.release(*code);
         }
+    }
+
+    /// Moves the pointer to a place among the outputs, in logical pixels.
+    pub fn point(&mut self, x: f64, y: f64) {
+        self.settle();
+        self.compositor.move_pointer(x, y, self.now);
+        self.settle();
+    }
+
+    /// Lets a button of the mouse go down. `code` is that of the kernel.
+    pub fn press_button(&mut self, code: u32) {
+        self.settle();
+        self.compositor.button(code, true, self.now);
+        self.settle();
+    }
+
+    /// Lets a button of the mouse go up. `code` is that of the kernel.
+    pub fn release_button(&mut self, code: u32) {
+        self.settle();
+        self.compositor.button(code, false, self.now);
+        self.settle();
+    }
+
+    /// Turns a wheel, or moves fingers on a touchpad.
+    pub fn scroll(&mut self, scroll: Scroll) {
+        self.settle();
+        self.compositor.scroll(scroll, self.now);
+        self.settle();
+    }
+
+    /// Takes cursor themes from a directory instead of using the built-in
+    /// cursor.
+    pub fn use_cursor_themes(&mut self, directory: PathBuf) {
+        self.compositor.use_cursor_themes(directory);
     }
 
     /// What binds wanted to be started since the last call.

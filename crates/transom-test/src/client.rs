@@ -21,15 +21,23 @@ use wayland_client::{
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
+        wl_pointer::{self, WlPointer},
+        wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
         wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
 };
 use wayland_protocols::{
     wp::{
+        cursor_shape::v1::client::{
+            wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+            wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+        },
         keyboard_shortcuts_inhibit::zv1::client::{
             zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
             zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
@@ -54,7 +62,7 @@ use wayland_protocols::{
     },
 };
 
-use crate::{KeyEvent, KeyModifiers, keyboard::Keyboard};
+use crate::{KeyEvent, KeyModifiers, Place, PointerEvent, keyboard::Keyboard, pointer::Pointer};
 
 /// Identifies a window of a [`Client`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +219,7 @@ impl Client {
             frames: Vec::new(),
             sightings: Vec::new(),
             picture: Pixels::new(0, 0),
+            child: None,
         });
         window
     }
@@ -543,7 +552,116 @@ impl Client {
     pub fn destroy(&mut self, window: Window) {
         self.close(window);
         self.state.keyboard.forget(window);
+        self.state.pointer.forget(Place::Main(window));
         self.state.windows[window.0].surface.destroy();
+    }
+
+    /// Lets only a part of a window take input, or all of it. This counts from
+    /// the next commit on.
+    pub fn set_input(&mut self, window: Window, part: Option<((i32, i32), (i32, i32))>) {
+        let handle = self.queue.handle();
+        let surface = &self.state.windows[window.0].surface;
+        let region = part.map(|((x, y), (width, height))| {
+            let region = bound(&self.state.globals.compositor).create_region(&handle, ());
+            region.add(x, y, width, height);
+            region
+        });
+        surface.set_input_region(region.as_ref());
+        if let Some(region) = region {
+            region.destroy();
+        }
+    }
+
+    /// Adds a surface with one color that belongs to a window and lies above
+    /// it. It is there from the next commit of the window on.
+    pub fn add_child(
+        &mut self,
+        window: Window,
+        at: (i32, i32),
+        (width, height): (i32, i32),
+        color: [u8; 3],
+    ) {
+        let handle = self.queue.handle();
+        let globals = &self.state.globals;
+        let surface = bound(&globals.compositor).create_surface(&handle, ());
+        let parent = &mut self.state.windows[window.0];
+        let subcompositor = bound(&globals.subcompositor);
+        let role = subcompositor.get_subsurface(&surface, &parent.surface, &handle, ());
+        role.set_position(at.0, at.1);
+        let mut picture = Pixels::new(width, height);
+        picture.fill((0, 0), (width, height), color);
+        surface.attach(Some(&picture.buffer(bound(&globals.shm), &handle)), 0, 0);
+        surface.damage_buffer(0, 0, width, height);
+        surface.commit();
+        parent.child = Some((surface, role));
+    }
+
+    /// The surface that has the pointer, if it is one of this client, and the
+    /// position in it.
+    pub fn pointer(&self) -> Option<(Place, (f64, f64))> {
+        let pointer = &self.state.pointer;
+        Some((pointer.focus?, pointer.position))
+    }
+
+    /// The codes of the buttons that this client believes to be held.
+    pub fn held_buttons(&self) -> &BTreeSet<u32> {
+        &self.state.pointer.held
+    }
+
+    /// What the compositor said about the pointer since the last call.
+    pub fn take_pointer_events(&mut self) -> Vec<PointerEvent> {
+        std::mem::take(&mut self.state.pointer.events)
+    }
+
+    /// Hides the pointer while it is over this client.
+    pub fn hide_cursor(&mut self) {
+        let serial = self.state.pointer.serial;
+        bound(&self.state.globals.pointer).set_cursor(serial, None, 0, 0);
+    }
+
+    /// Asks for a cursor of the theme while the pointer is over this client.
+    pub fn choose_cursor(&mut self, shape: Shape) {
+        let handle = self.queue.handle();
+        let globals = &self.state.globals;
+        let device = bound(&globals.shapes).get_pointer(bound(&globals.pointer), &handle, ());
+        device.set_shape(self.state.pointer.serial, shape);
+        device.destroy();
+    }
+
+    /// Uses a square with one color as the cursor while the pointer is over
+    /// this client. `hotspot` is the place in it that points.
+    pub fn draw_cursor(&mut self, side: i32, color: [u8; 3], hotspot: (i32, i32)) {
+        let handle = self.queue.handle();
+        let globals = &self.state.globals;
+        let surface = bound(&globals.compositor).create_surface(&handle, ());
+        let serial = self.state.pointer.serial;
+        let (x, y) = hotspot;
+        bound(&globals.pointer).set_cursor(serial, Some(&surface), x, y);
+        self.state.cursor = Some(surface);
+        self.redraw_cursor(side, color, (0, 0));
+    }
+
+    /// Changes the surface that is used as the cursor, and moves its content.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no such surface.
+    pub fn redraw_cursor(&mut self, side: i32, color: [u8; 3], (x, y): (i32, i32)) {
+        let handle = self.queue.handle();
+        let surface = bound(&self.state.cursor);
+        let mut picture = Pixels::new(side, side);
+        picture.fill((0, 0), (side, side), color);
+        let buffer = picture.buffer(bound(&self.state.globals.shm), &handle);
+        surface.attach(Some(&buffer), x, y);
+        surface.damage_buffer(0, 0, side, side);
+        surface.frame(&handle, ());
+        surface.commit();
+    }
+
+    /// How often the surface that is used as the cursor was asked to draw
+    /// again.
+    pub fn cursor_frames(&self) -> usize {
+        self.state.cursor_frames
     }
 
     /// The window that has the keyboard, if it is one of this client.
@@ -624,6 +742,9 @@ struct State {
     registry: Option<WlRegistry>,
     offers: Vec<Offer>,
     keyboard: Keyboard,
+    pointer: Pointer,
+    cursor: Option<WlSurface>,
+    cursor_frames: usize,
     /// The newest version of the window protocol that this client knows.
     shell_version: u32,
     is_frozen: bool,
@@ -656,6 +777,9 @@ struct Globals {
     sandboxes: Option<WpSecurityContextManagerV1>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
+    pointer: Option<WlPointer>,
+    shapes: Option<WpCursorShapeManagerV1>,
+    subcompositor: Option<WlSubcompositor>,
     inhibitors: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
 }
 
@@ -675,6 +799,7 @@ struct WindowState {
     frames: Vec<u32>,
     sightings: Vec<Option<Sighting>>,
     picture: Pixels,
+    child: Option<(WlSurface, WlSubsurface)>,
 }
 
 /// A picture in the memory of a client.
@@ -772,9 +897,14 @@ impl Dispatch<WlRegistry, ()> for State {
             let version = version.min(WlSeat::interface().version);
             let seat: WlSeat = registry.bind(name, version, handle, ());
             globals.keyboard = Some(seat.get_keyboard(handle, ()));
+            globals.pointer = Some(seat.get_pointer(handle, ()));
             globals.seat = Some(seat);
         } else if interface == ZwpKeyboardShortcutsInhibitManagerV1::interface().name {
             globals.inhibitors = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == WpCursorShapeManagerV1::interface().name {
+            globals.shapes = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == WlSubcompositor::interface().name {
+            globals.subcompositor = Some(registry.bind(name, 1, handle, ()));
         }
         state.offers.push(Offer { name, interface });
     }
@@ -949,7 +1079,52 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, Window> for State {
     }
 }
 
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let place = match &event {
+            wl_pointer::Event::Enter { surface, .. } => {
+                let mut windows = (0..).map(Window).zip(&state.windows);
+                windows.find_map(|(id, window)| {
+                    let child = window.child.as_ref().map(|(child, _)| child);
+                    if window.surface == *surface {
+                        Some(Place::Main(id))
+                    } else {
+                        (child == Some(surface)).then_some(Place::Child(id))
+                    }
+                })
+            }
+            _ => None,
+        };
+        state.pointer.follow(event, place);
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.cursor_frames += 1;
+    }
+}
+
 delegate_noop!(State: WlCompositor);
+delegate_noop!(State: WlRegion);
+delegate_noop!(State: WlSubcompositor);
+delegate_noop!(State: WlSubsurface);
+delegate_noop!(State: WpCursorShapeDeviceV1);
+delegate_noop!(State: WpCursorShapeManagerV1);
 delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: WpSecurityContextManagerV1);

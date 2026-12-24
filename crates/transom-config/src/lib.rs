@@ -7,6 +7,7 @@
 mod action;
 mod binds;
 mod config;
+mod cursor;
 mod keyboard;
 mod keys;
 mod load;
@@ -16,6 +17,7 @@ mod schema;
 
 pub use binds::{Bind, Binds, Command, Mode, Start};
 pub use config::{Config, Program, Protocol, SandboxGrant};
+pub use cursor::Cursor;
 pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};
 pub use load::{Invalid, load, load_in_background};

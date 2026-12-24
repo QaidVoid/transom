@@ -15,7 +15,7 @@ use smithay::{
         backend::GlobalId,
         protocol::{wl_callback::WlCallback, wl_surface::WlSurface},
     },
-    utils::Transform,
+    utils::{Logical, Rectangle, Transform},
     wayland::compositor::{
         SurfaceAttributes, SurfaceData, TraversalAction, with_surface_tree_downward,
     },
@@ -28,6 +28,7 @@ use crate::{
     feedback::Submitted,
     render::{self, DrawError, Element},
     schedule::{End, Schedule},
+    targets::Targets,
 };
 
 /// The time between two frames of an output that does not say it.
@@ -65,6 +66,11 @@ pub(crate) struct Screen {
     callbacks: Vec<WlCallback>,
     feedback: Vec<Submitted>,
     hidden_until: Option<Duration>,
+    /// What the pointer can hit in the frame that is visible.
+    targets: Targets,
+    /// The same for the frame that comes next.
+    coming: Targets,
+    is_coming: bool,
 }
 
 impl Screen {
@@ -88,6 +94,9 @@ impl Screen {
             callbacks: Vec::new(),
             feedback: Vec::new(),
             hidden_until: None,
+            targets: Targets::default(),
+            coming: Targets::default(),
+            is_coming: false,
         }
     }
 
@@ -98,6 +107,28 @@ impl Screen {
         self.drawing = OutputDamageTracker::new(size, scale, transform);
         self.schedule.set_refresh(refresh(&self.output));
         self.schedule.change();
+    }
+
+    /// The place among the other outputs, in logical pixels.
+    pub(crate) fn bounds(&self) -> Rectangle<f64, Logical> {
+        render::bounds(&self.output)
+    }
+
+    pub(crate) fn scale(&self) -> f64 {
+        render::extent(&self.output).1
+    }
+
+    /// What the pointer can hit in the frame that is visible.
+    pub(crate) fn targets(&self) -> &Targets {
+        &self.targets
+    }
+
+    /// What the pointer can hit in the next frame. This has to be filled
+    /// before every call of [`draw`](Self::draw).
+    pub(crate) fn coming_targets(&mut self) -> &mut Targets {
+        self.is_coming = true;
+        self.coming.start(render::extent(&self.output).1);
+        &mut self.coming
     }
 
     pub(crate) fn change(&mut self) {
@@ -232,6 +263,9 @@ impl Screen {
             End::Rested { .. } if self.is_retry => return,
             End::Rested { at } => at,
         };
+        if std::mem::take(&mut self.is_coming) {
+            std::mem::swap(&mut self.targets, &mut self.coming);
+        }
         let refresh = refresh(&self.output);
         for feedback in self.feedback.drain(..) {
             feedback.shown(&self.output, at, refresh);

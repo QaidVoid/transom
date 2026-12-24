@@ -13,7 +13,7 @@ use transom_core::{
 
 use super::*;
 use crate::{
-    LayoutChoice,
+    Cursor, LayoutChoice,
     binds::{Bind, Binds, Command, Mode, Start},
     config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
@@ -154,6 +154,7 @@ fn every_setting_reaches_the_model() {
         },
         border: 3,
         keyboard: Config::default().keyboard,
+        cursor: Config::default().cursor,
         binds: Binds {
             main: vec![
                 Bind {
@@ -820,6 +821,25 @@ fn the_settings_of_the_keyboard_are_read() {
     assert_eq!(repeat.delay, Duration::from_millis(300));
     assert_eq!(repeat.interval, Duration::from_millis(20));
     assert!(keyboard.num_lock);
+}
+
+#[test]
+fn the_settings_of_the_cursor_are_read() {
+    let cursor = valid(
+        r#"cursor { theme = "Paper", size = 32, hide_when_typing = true, hide_after_ms = 5000 }"#,
+    )
+    .cursor;
+    assert_eq!(
+        cursor,
+        Cursor {
+            theme: Some("Paper".to_owned()),
+            size: Some(32),
+            hide_when_typing: true,
+            hide_after: Some(Duration::from_secs(5)),
+        }
+    );
+    let text = error("cursor.size = 5");
+    assert!(text.contains("5 is not in 8..=256"), "{text}");
 }
 
 #[test]

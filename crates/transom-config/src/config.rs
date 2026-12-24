@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use transom_core::Settings;
 
-use crate::{binds::Binds, keyboard::Keyboard, rules::Rules};
+use crate::{binds::Binds, cursor::Cursor, keyboard::Keyboard, rules::Rules};
 
 /// Everything that a user can configure.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +16,8 @@ pub struct Config {
     pub border: i32,
     /// The layouts of the keyboard and how it repeats keys.
     pub keyboard: Keyboard,
+    /// How the pointer looks and when it hides.
+    pub cursor: Cursor,
     /// What the keys do.
     pub binds: Binds,
     /// What happens to some windows without being asked for.

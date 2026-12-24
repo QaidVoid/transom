@@ -9,16 +9,17 @@ use smithay::{
             damage::{self, OutputDamageTracker},
             element::{
                 Kind,
+                memory::MemoryRenderBufferRenderElement,
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-                utils::CropRenderElement,
+                utils::{CropRenderElement, RescaleRenderElement},
             },
             gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
         },
     },
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Physical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 use transom_core::Rect;
 
@@ -75,7 +76,15 @@ pub(crate) fn extent(output: &Output) -> (Size<i32, Physical>, f64) {
     (mode.size, output.current_scale().fractional_scale())
 }
 
-/// The place of an output among the others, in logical pixels.
+/// The place of an output among the others, in logical pixels. This has the
+/// exact size, also when that is not a whole number.
+pub(crate) fn bounds(output: &Output) -> Rectangle<f64, Logical> {
+    let (size, scale) = extent(output);
+    let at = output.current_location().to_f64();
+    Rectangle::new(at, size.to_f64().to_logical(scale))
+}
+
+/// The place of an output among the others, in whole logical pixels.
 pub(crate) fn area(output: &Output) -> Rect {
     let (size, scale) = extent(output);
     let size = size.to_f64().to_logical(scale).to_i32_round::<i32>();
@@ -92,6 +101,8 @@ smithay::render_elements! {
     Part = CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     /// The last picture of a client that is gone.
     Kept = &'a WaylandSurfaceRenderElement<GlesRenderer>,
+    /// The cursor of a theme.
+    Pointer = RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     /// An area with one color.
     Solid = SolidColorRenderElement,
 }
@@ -102,8 +113,9 @@ pub(crate) fn surface(
     surface: &WlSurface,
     at: Point<i32, Physical>,
     scale: f64,
+    kind: Kind,
 ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
-    render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, Kind::Unspecified)
+    render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, kind)
 }
 
 /// The number of pixels in a list of areas.

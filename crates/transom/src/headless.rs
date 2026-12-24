@@ -1,6 +1,6 @@
 //! A compositor without a display. It draws into memory.
 
-use std::{io, os::unix::net::UnixStream, time::Duration};
+use std::{io, os::unix::net::UnixStream, path::PathBuf, time::Duration};
 
 use calloop::EventLoop;
 use smithay::{
@@ -15,6 +15,7 @@ use transom_core::{Action, Origin, OutputId};
 use crate::{
     backend::Backend,
     compositor::Compositor,
+    cursor::Defaults,
     gl::{self, CreateError, Device},
     keyboard::XKB_OFFSET,
     memory::Memory,
@@ -22,6 +23,7 @@ use crate::{
 };
 
 pub use crate::{
+    pointer::{Scroll, ScrollAxis, ScrollSource},
     render::{DrawError, Picture},
     screen::Counts,
 };
@@ -144,6 +146,33 @@ impl Headless {
     pub fn key(&mut self, code: u32, is_pressed: bool, now: Duration) {
         let code = Keycode::new(code.saturating_add(XKB_OFFSET));
         self.compositor.key(code, is_pressed, now);
+    }
+
+    /// Moves the pointer at the time `now`, to a place among the outputs in
+    /// logical pixels.
+    pub fn move_pointer(&mut self, x: f64, y: f64, now: Duration) {
+        self.compositor.move_pointer((x, y).into(), now);
+    }
+
+    /// Lets a button of the mouse go down or up at the time `now`. `code` is
+    /// that of the kernel.
+    pub fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {
+        self.compositor.button(code, is_pressed, now);
+    }
+
+    /// Turns a wheel, or moves fingers on a touchpad, at the time `now`.
+    pub fn scroll(&mut self, scroll: Scroll, now: Duration) {
+        self.compositor.scroll(scroll, now);
+    }
+
+    /// Takes cursor themes from a directory. The one with the name `default` is
+    /// used when the configuration names none. Without this call, there is only
+    /// the built-in cursor.
+    pub fn use_cursor_themes(&mut self, directory: PathBuf) {
+        self.compositor.set_cursor_defaults(Defaults {
+            directories: vec![directory],
+            ..Defaults::none()
+        });
     }
 
     /// What binds wanted to be started since the last call. Nothing starts by

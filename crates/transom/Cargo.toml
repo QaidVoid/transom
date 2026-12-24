@@ -18,6 +18,7 @@ transom-config.workspace = true
 transom-core.workspace = true
 
 [dev-dependencies]
+arbtest.workspace = true
 wayland-client.workspace = true
 
 [lints]

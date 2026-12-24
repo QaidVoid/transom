@@ -12,6 +12,7 @@ use smithay::{
             KeyboardHandle, KeyboardSource, Keycode, Keysym, KeysymHandle, Layout, ModifiersState,
             XkbConfig, xkb,
         },
+        pointer::CursorImageStatus,
     },
     reexports::wayland_server::{Client, DisplayHandle, Resource, protocol::wl_surface::WlSurface},
     utils::SERIAL_COUNTER,
@@ -28,7 +29,7 @@ use tracing::warn;
 use transom_config::{Answer, Command, Config, Held, LayoutChoice, Matcher, Modifiers, Press};
 use transom_core::Origin;
 
-use crate::{backend::Backend, compositor::State};
+use crate::compositor::State;
 
 /// The distance between the codes of the kernel and those of XKB.
 pub(crate) const XKB_OFFSET: u32 = 8;
@@ -36,7 +37,7 @@ pub(crate) const XKB_OFFSET: u32 = 8;
 /// The keyboard of the user, and what the binds do with it.
 #[derive(Debug)]
 pub(crate) struct Keyboard {
-    seat: Seat<State>,
+    pub(crate) seat: Seat<State>,
     handle: KeyboardHandle<State>,
     matcher: Matcher,
     settings: transom_config::Keyboard,
@@ -102,6 +103,25 @@ impl Keyboard {
     fn is_inhibited(&self) -> bool {
         let inhibitor = self.inhibitor();
         inhibitor.is_some_and(|it| it.is_active()) && self.matcher.has_way_out()
+    }
+
+    /// Finds out what to do about a button or a step of a wheel.
+    pub(crate) fn press(&mut self, press: Press<'_>, is_nested: bool, now: Duration) -> Answer {
+        let modifiers = modifiers(&self.handle.modifier_state(), is_nested);
+        let is_inhibited = self.is_inhibited();
+        self.matcher.press(press, modifiers, is_inhibited, now)
+    }
+
+    /// Whether a window may see that a button goes up.
+    pub(crate) fn release_button(&mut self, code: u32, is_nested: bool) -> bool {
+        let modifiers = modifiers(&self.handle.modifier_state(), is_nested);
+        self.matcher.release(Held::Button(code), modifiers)
+    }
+
+    /// Whether a button or a step of a wheel would belong to a bind.
+    pub(crate) fn wants(&self, press: Press<'_>, is_nested: bool) -> bool {
+        let modifiers = modifiers(&self.handle.modifier_state(), is_nested);
+        self.matcher.wants(press, modifiers, self.is_inhibited())
     }
 
     /// Finds out what to do about a key. `before` are the modifiers without
@@ -220,7 +240,7 @@ impl State {
         }
         self.focus_keyboard();
         self.repeat_binds(now);
-        let is_nested = matches!(self.backend, Backend::Nested(_));
+        let is_nested = self.is_nested();
         let handle = self.keyboard.handle.clone();
         let before = handle.modifier_state();
         let state = match is_pressed {
@@ -240,11 +260,16 @@ impl State {
         match answer {
             None => return,
             Some((Answer::Pass, is_changed)) => {
-                let time = InputTime::from_micros(u64::try_from(now.as_micros()).unwrap_or(0));
+                let time = input_time(now);
                 let serial = SERIAL_COUNTER.next_serial();
                 handle.input_forward(self, code, state, serial, time, is_changed);
                 if is_changed {
                     self.keyboard.told = handle.modifier_state();
+                }
+                let mut symbols = self.keyboard.symbols.iter();
+                let is_modifier = symbols.any(|symbol| symbol.is_modifier_key());
+                if is_pressed && !is_modifier && self.cursor.typed() {
+                    self.change_cursor();
                 }
             }
             Some((Answer::Take, _)) => {}
@@ -273,7 +298,7 @@ impl State {
     }
 
     /// Does what a bind says. The matcher has changed the mode already.
-    fn run(&mut self, commands: &[Command]) {
+    pub(crate) fn run(&mut self, commands: &[Command]) {
         for command in commands {
             match command {
                 Command::Model(action) => self.windows.act(action.clone(), Origin::User),
@@ -335,7 +360,7 @@ impl State {
 
     /// Tells the focused window about modifiers that changed with a key that
     /// it did not see. While a chord waits, it learns nothing.
-    fn tell_modifiers(&mut self) {
+    pub(crate) fn tell_modifiers(&mut self) {
         let handle = self.keyboard.handle.clone();
         let modifiers = handle.modifier_state();
         if modifiers.serialized != self.keyboard.told.serialized
@@ -358,6 +383,11 @@ impl State {
             self.give_keyboard(focus);
         }
     }
+}
+
+/// The time as clients learn it.
+pub(crate) fn input_time(now: Duration) -> InputTime {
+    InputTime::from_micros(u64::try_from(now.as_micros()).unwrap_or(0))
 }
 
 /// The modifiers as binds see them. In a window of another session, Super
@@ -383,6 +413,11 @@ impl SeatHandler for State {
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seats
+    }
+
+    fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor.set_image(image);
+        self.change_cursor();
     }
 }
 

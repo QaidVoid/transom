@@ -17,7 +17,10 @@ use calloop::{
 };
 use smithay::{
     backend::{
-        input::{InputEvent, KeyState, KeyboardKeyEvent},
+        input::{
+            AbsolutePositionEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent,
+            PointerButtonEvent,
+        },
         winit::{self, WinitEvent},
     },
     reexports::wayland_server::BindError,
@@ -34,6 +37,7 @@ use crate::{
     log,
     memory::Memory,
     nested::Nested,
+    pointer::Scroll,
     programs::{self, Programs},
     render::DrawError,
     socket,
@@ -209,6 +213,17 @@ fn open_window(
     let mut compositor = Compositor::new(Backend::Nested(Box::new(nested)), handle.clone(), now())?;
     compositor.add_output(output);
     insert(handle, events, move |event, (), compositor| match event {
+        WinitEvent::Input(InputEvent::PointerMotionAbsolute { event }) => {
+            let place = (event.x_transformed(1), event.y_transformed(1));
+            compositor.move_pointer_within(place, now());
+        }
+        WinitEvent::Input(InputEvent::PointerButton { event }) => {
+            let is_pressed = event.state() == ButtonState::Pressed;
+            compositor.button(event.button_code(), is_pressed, now());
+        }
+        WinitEvent::Input(InputEvent::PointerAxis { event }) => {
+            compositor.scroll(Scroll::from_event(&event), now());
+        }
         WinitEvent::Resized { size, scale_factor } => compositor.resize(size, scale_factor),
         WinitEvent::Redraw => compositor.refreshed(now()),
         WinitEvent::CloseRequested => stop.stop(),
@@ -267,7 +282,8 @@ fn load_config(
             return;
         };
         compositor.configure(&config, now());
-        programs.borrow_mut().configure(&config);
+        let theme = compositor.cursor_theme();
+        programs.borrow_mut().configure(&config, theme);
         let programs = programs.borrow();
         for name in &config.startup {
             programs.start_named(compositor, name);

@@ -30,7 +30,7 @@ use smithay::{
             },
         },
     },
-    utils::{Physical, Serial, Size},
+    utils::{Logical, Physical, Point, Serial, Size},
     wayland::{
         Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
@@ -39,6 +39,7 @@ use smithay::{
             SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent,
             is_sync_subsurface, with_states, with_surface_tree_downward,
         },
+        cursor_shape::CursorShapeManagerState,
         dmabuf::{
             DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
             get_dmabuf,
@@ -65,9 +66,11 @@ use transom_core::{Action, Input, NewOutput, Origin, OutputId, OutputIdentity, W
 
 use crate::{
     backend::Backend,
+    cursor::{self, Cursor, Defaults},
     feedback,
     keyboard::Keyboard,
-    render::{self, DrawError, Picture},
+    pointer::{Pointer, Scroll},
+    render::{self, DrawError, Element, Picture},
     screen::Screen,
     trust::{self, Pass, Source, Trust},
     windows::Windows,
@@ -112,7 +115,13 @@ impl Compositor {
         let config = Config::default();
         let mut seats = SeatState::new();
         let windows = Windows::new(now, &config);
-        let keyboard = Keyboard::new(&mut seats, &handle, config)?;
+        let cursor = Cursor::new(match backend {
+            Backend::Headless(_) => Defaults::none(),
+            Backend::Nested(_) => Defaults::from_environment(),
+        });
+        let mut keyboard = Keyboard::new(&mut seats, &handle, config)?;
+        let pointer = Pointer::new(&mut keyboard.seat);
+        CursorShapeManagerState::new::<State>(&handle);
         let state = State {
             compositor: CompositorState::new::<State>(&handle),
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
@@ -126,6 +135,8 @@ impl Compositor {
             windows,
             seats,
             keyboard,
+            pointer,
+            cursor,
             inhibitors: KeyboardShortcutsInhibitState::new::<State>(&handle),
             starts: Vec::new(),
         };
@@ -168,6 +179,7 @@ impl Compositor {
             .disable_global::<State>(screen.global.clone());
         state.leaving.push((now + GRACE, screen.global.clone()));
         state.windows.tell(Input::OutputRemoved(id));
+        state.keep_pointer();
     }
 
     /// Adds the client at the other end of `stream`, which comes from `source`.
@@ -192,6 +204,43 @@ impl Compositor {
         self.state.trust.set(Trust::from(config));
         self.state.windows.configure(config);
         self.state.configure_keyboard(config, now);
+        self.state.cursor.configure(&config.cursor);
+        self.state.change_cursor();
+    }
+
+    /// Uses other cursor themes than those of the environment.
+    pub(crate) fn set_cursor_defaults(&mut self, defaults: Defaults) {
+        self.state.cursor = Cursor::new(defaults);
+    }
+
+    /// The name of the cursor theme and the size that programs should use.
+    pub(crate) fn cursor_theme(&self) -> (&str, u16) {
+        self.state.cursor.theme()
+    }
+
+    /// Moves the pointer to a place among the outputs, in logical pixels.
+    pub(crate) fn move_pointer(&mut self, location: Point<f64, Logical>, now: Duration) {
+        self.state.move_pointer(location, now);
+    }
+
+    /// Moves the pointer to a place on the first output, where `(0, 0)` is its
+    /// start and `(1, 1)` its end.
+    pub(crate) fn move_pointer_within(&mut self, (x, y): (f64, f64), now: Duration) {
+        if let Some(screen) = self.state.screens.first() {
+            let area = screen.bounds();
+            let place = Point::from((area.size.w * x, area.size.h * y));
+            self.state.move_pointer(area.loc + place, now);
+        }
+    }
+
+    /// Handles a button that goes down or up. `code` is that of the kernel.
+    pub(crate) fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {
+        self.state.button(code, is_pressed, now);
+    }
+
+    /// Handles a wheel or fingers on a touchpad.
+    pub(crate) fn scroll(&mut self, scroll: Scroll, now: Duration) {
+        self.state.scroll(scroll, now);
     }
 
     /// Does what somebody asked for. Something that cannot be done changes
@@ -253,26 +302,10 @@ impl Compositor {
         self.state.repeat_binds(now);
         let is_changed = self.settle(now);
         self.state.focus_keyboard();
-        let State {
-            screens,
-            backend,
-            windows,
-            leaving,
-            ..
-        } = &mut self.state;
-        for screen in screens {
-            if is_changed {
-                screen.change();
-            }
-            let surfaces = windows.surfaces(screen.id);
-            screen.elapse(backend, surfaces.clone(), now);
-            if screen.is_due() && backend.is_ready() {
-                let scale = render::extent(&screen.output).1;
-                let elements = windows.elements(backend.renderer(), screen.id, scale);
-                screen.draw(backend, &elements, surfaces, now)?;
-            }
-        }
-        leaving.retain(|(until, global)| {
+        self.state.elapse(is_changed, now);
+        self.state.aim(now);
+        self.state.draw(now)?;
+        self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
             if is_over {
                 self.display.handle().remove_global::<State>(global.clone());
@@ -322,6 +355,7 @@ impl Compositor {
             .chain(self.state.leaving.iter().map(|(until, _)| *until))
             .chain(self.state.windows.deadline())
             .chain(self.state.keyboard.deadline())
+            .chain(self.state.cursor.deadline())
             .min()
     }
 
@@ -354,6 +388,7 @@ impl Compositor {
             };
             state.windows.tell(input);
         }
+        state.keep_pointer();
     }
 
     pub(crate) fn screens(&self) -> &[Screen] {
@@ -373,13 +408,39 @@ impl Compositor {
             backend,
             screens,
             windows,
+            cursor,
             ..
         } = &mut self.state;
-        let output = &screens.iter().find(|screen| screen.id == id)?.output;
-        let renderer = backend.renderer();
-        let elements = windows.elements(renderer, id, render::extent(output).1);
-        Some(render::picture(renderer, output, &elements))
+        let screen = screens.iter().find(|screen| screen.id == id)?;
+        let elements = elements(backend.renderer(), screen, windows, cursor);
+        let picture = render::picture(backend.renderer(), &screen.output, &elements);
+        Some(picture)
     }
+}
+
+/// Everything that an output shows, from the topmost element to the lowest.
+fn elements<'a>(
+    renderer: &mut GlesRenderer,
+    screen: &Screen,
+    windows: &'a Windows,
+    cursor: &mut Cursor,
+) -> Vec<Element<'a>> {
+    let mut elements = Vec::new();
+    cursor.elements(renderer, screen.bounds(), screen.scale(), &mut elements);
+    windows.elements(renderer, screen.id, screen.scale(), &mut elements);
+    elements
+}
+
+/// The surfaces that want to know about the frames of an output.
+fn surfaces<'a>(
+    screen: &Screen,
+    windows: &'a Windows,
+    cursor: &'a Cursor,
+) -> impl Iterator<Item = &'a WlSurface> + use<'a> {
+    let mut location = cursor.location().into_iter();
+    let has_pointer = location.any(|location| screen.bounds().contains(location));
+    let cursor = cursor.surface().filter(|_| has_pointer);
+    windows.surfaces(screen.id).chain(cursor)
 }
 
 /// Everything that requests of clients and input can change.
@@ -391,12 +452,14 @@ pub(crate) struct State {
     dmabuf: DmabufState,
     pub(crate) backend: Backend,
     event_loop: LoopHandle<'static, Compositor>,
-    screens: Vec<Screen>,
+    pub(crate) screens: Vec<Screen>,
     trust: trust::Rules,
     leaving: Vec<(Duration, GlobalId)>,
     pub(crate) windows: Windows,
     pub(crate) seats: SeatState<Self>,
     pub(crate) keyboard: Keyboard,
+    pub(crate) pointer: Pointer,
+    pub(crate) cursor: Cursor,
     pub(crate) inhibitors: KeyboardShortcutsInhibitState,
     /// What binds want to be started.
     pub(crate) starts: Vec<Start>,
@@ -434,6 +497,53 @@ fn offer_dmabuf(renderer: &GlesRenderer, handle: &DisplayHandle) -> DmabufState 
 }
 
 impl State {
+    pub(crate) fn is_nested(&self) -> bool {
+        matches!(self.backend, Backend::Nested(_))
+    }
+
+    /// Lets the frames become visible whose time has come. `is_changed` says
+    /// that the outputs look different now.
+    fn elapse(&mut self, is_changed: bool, now: Duration) {
+        if self.cursor.elapse(now) {
+            self.change_cursor();
+        }
+        let State {
+            screens,
+            backend,
+            windows,
+            cursor,
+            ..
+        } = self;
+        for screen in screens {
+            if is_changed {
+                screen.change();
+            }
+            let surfaces = surfaces(screen, windows, cursor);
+            screen.elapse(backend, surfaces, now);
+        }
+    }
+
+    /// Draws the outputs that changed and can take a frame.
+    fn draw(&mut self, now: Duration) -> Result<(), DrawError> {
+        let State {
+            screens,
+            backend,
+            windows,
+            cursor,
+            ..
+        } = self;
+        for screen in screens {
+            if screen.is_due() && backend.is_ready() {
+                let (id, scale) = (screen.id, screen.scale());
+                windows.aim(id, scale, screen.coming_targets());
+                let elements = elements(backend.renderer(), screen, windows, cursor);
+                let surfaces = surfaces(screen, windows, cursor);
+                screen.draw(backend, &elements, surfaces, now)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Lets an output draw again.
     fn change(&mut self, output: Option<OutputId>) {
         let mut screens = self.screens.iter_mut();
@@ -558,10 +668,15 @@ impl CompositorHandler for State {
         if root == *surface {
             self.windows.commit(surface);
         }
+        cursor::committed(surface);
+        if self.cursor.surface() == Some(&root) {
+            self.change_cursor();
+        }
         self.change(self.windows.output_of(&root));
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.change_cursor();
         self.keep(surface);
         feedback::forget(surface);
     }
