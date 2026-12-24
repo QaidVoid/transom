@@ -9,10 +9,12 @@ publish.workspace = true
 
 [dependencies]
 rustix.workspace = true
-smithay.workspace = true
 transom.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+
+[dev-dependencies]
+smithay.workspace = true
 
 [lints]
 workspace = true

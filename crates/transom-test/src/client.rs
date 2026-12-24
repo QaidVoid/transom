@@ -1,14 +1,17 @@
 use std::{
     fs::File,
     io::{self, Write},
-    os::{fd::AsFd, unix::net::UnixStream},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::net::UnixStream,
+    },
 };
 
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::WaylandError,
-    delegate_noop,
+    delegate_noop, event_created_child,
     protocol::{
         wl_buffer::WlBuffer,
         wl_callback::{self, WlCallback},
@@ -19,10 +22,16 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
 };
-use wayland_protocols::xdg::shell::client::{
-    xdg_surface::{self, XdgSurface},
-    xdg_toplevel::{self, XdgToplevel},
-    xdg_wm_base::{self, XdgWmBase},
+use wayland_protocols::{
+    wp::linux_dmabuf::zv1::client::{
+        zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
+        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    },
+    xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::{self, XdgToplevel},
+        xdg_wm_base::{self, XdgWmBase},
+    },
 };
 
 /// Identifies a window of a [`Client`].
@@ -37,6 +46,25 @@ pub struct Configure {
     /// Height in logical pixels, or zero when the client may choose.
     pub height: i32,
     serial: u32,
+}
+
+/// Identifies a GPU buffer that a [`Client`] wants to share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuBuffer(usize);
+
+/// Memory of a GPU that holds a picture.
+#[derive(Debug)]
+pub struct GpuMemory {
+    /// Width in pixels.
+    pub width: i32,
+    /// Height in pixels.
+    pub height: i32,
+    /// The DRM code of the pixel format.
+    pub format: u32,
+    /// The DRM code of the way in which the pixels are laid out.
+    pub modifier: u64,
+    /// The memory of each plane, with its offset and stride in bytes.
+    pub planes: Vec<(OwnedFd, u32, u32)>,
 }
 
 /// A Wayland client that does only what the test tells it to do.
@@ -163,6 +191,56 @@ impl Client {
         surface.commit();
     }
 
+    /// Whether the compositor offers to accept memory of a GPU.
+    pub fn can_share(&self) -> bool {
+        self.state.globals.dmabuf.is_some()
+    }
+
+    /// Asks the compositor to accept memory of a GPU as a buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer that.
+    pub fn share(&mut self, memory: &GpuMemory) -> GpuBuffer {
+        let handle = self.queue.handle();
+        let buffer = GpuBuffer(self.state.buffers.len());
+        self.state.buffers.push(Shared::Asked);
+        let high = u32::try_from(memory.modifier >> 32).expect("32 bits are left");
+        let low = u32::try_from(memory.modifier & u64::from(u32::MAX)).expect("32 bits are left");
+        let parameters = bound(&self.state.globals.dmabuf).create_params(&handle, buffer);
+        for (index, (plane, offset, stride)) in (0..).zip(&memory.planes) {
+            parameters.add(plane.as_fd(), index, *offset, *stride, high, low);
+        }
+        let format = memory.format;
+        parameters.create(memory.width, memory.height, format, Flags::empty());
+        buffer
+    }
+
+    /// Whether the compositor accepted a shared buffer, or `None` when it has
+    /// not answered yet.
+    pub fn is_accepted(&self, buffer: GpuBuffer) -> Option<bool> {
+        match self.state.buffers[buffer.0] {
+            Shared::Asked => None,
+            Shared::Refused => Some(false),
+            Shared::Accepted(_) => Some(true),
+        }
+    }
+
+    /// Fills a window with a shared buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor has not accepted the buffer.
+    pub fn show(&mut self, window: Window, buffer: GpuBuffer) {
+        let Shared::Accepted(buffer) = &self.state.buffers[buffer.0] else {
+            panic!("the compositor has not accepted the buffer");
+        };
+        let surface = &self.state.windows[window.0].surface;
+        surface.attach(Some(buffer), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        surface.commit();
+    }
+
     /// The times in milliseconds at which the compositor asked the window to
     /// draw again.
     pub fn frames(&self, window: Window) -> &[u32] {
@@ -188,6 +266,15 @@ fn bound<T>(global: &Option<T>) -> &T {
 struct State {
     globals: Globals,
     windows: Vec<WindowState>,
+    buffers: Vec<Shared>,
+}
+
+/// What the compositor said about a shared buffer.
+#[derive(Debug)]
+enum Shared {
+    Asked,
+    Refused,
+    Accepted(WlBuffer),
 }
 
 #[derive(Debug, Default)]
@@ -195,6 +282,7 @@ struct Globals {
     compositor: Option<WlCompositor>,
     shm: Option<WlShm>,
     shell: Option<XdgWmBase>,
+    dmabuf: Option<ZwpLinuxDmabufV1>,
 }
 
 #[derive(Debug)]
@@ -229,6 +317,8 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.shm = Some(registry.bind(name, 1, handle, ()));
         } else if interface == XdgWmBase::interface().name {
             globals.shell = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == ZwpLinuxDmabufV1::interface().name {
+            globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
         }
     }
 }
@@ -299,8 +389,30 @@ impl Dispatch<WlCallback, Window> for State {
     }
 }
 
+impl Dispatch<ZwpLinuxBufferParamsV1, GpuBuffer> for State {
+    fn event(
+        state: &mut Self,
+        parameters: &ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        buffer: &GpuBuffer,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.buffers[buffer.0] = match event {
+            zwp_linux_buffer_params_v1::Event::Created { buffer } => Shared::Accepted(buffer),
+            _ => Shared::Refused,
+        };
+        parameters.destroy();
+    }
+
+    event_created_child!(State, ZwpLinuxBufferParamsV1, [
+        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE => (WlBuffer, ()),
+    ]);
+}
+
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlSurface);
+delegate_noop!(State: ignore ZwpLinuxDmabufV1);

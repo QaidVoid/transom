@@ -18,8 +18,9 @@ publish = false
 [workspace.dependencies]
 arbitrary = { version = "1.5", default-features = false }
 arbtest = "0.3"
+calloop = { version = "0.14", features = ["signals"] }
 regex = { version = "1.13", default-features = false, features = ["perf", "std", "unicode"] }
-rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12", default-features = false, features = [
   "backend_drm",
@@ -38,7 +39,10 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62
 stav = "=0.6.0"
 stav-caps = "=0.6.0"
 thiserror = "2.0"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 transom = { path = "crates/transom" }
+transom-config = { path = "crates/transom-config" }
 transom-core = { path = "crates/transom-core" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }

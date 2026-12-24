@@ -1,0 +1,140 @@
+//! What happens with buffers that clients share from a GPU.
+
+use std::{
+    fs::File,
+    os::fd::OwnedFd,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
+use smithay::{
+    backend::{
+        allocator::{
+            Allocator, Buffer, Fourcc, Modifier,
+            dmabuf::{AsDmabuf, Dmabuf},
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        renderer::{Bind, Color32F, Frame, Renderer, gles::GlesRenderer},
+    },
+    utils::{Rectangle, Transform},
+};
+use transom_test::{Device, GpuMemory, Harness, VirtualOutput};
+
+const OUTPUT: VirtualOutput = VirtualOutput {
+    width: 64,
+    height: 48,
+    scale: 1.0,
+    refresh: 60_000,
+};
+const SIZE: (i32, i32) = (64, 48);
+
+/// Memory that no GPU knows.
+fn ordinary_memory() -> OwnedFd {
+    let memory = memfd_create("transom-test", MemfdFlags::CLOEXEC).expect("there is memory");
+    ftruncate(&memory, 256 * 48).expect("it can grow");
+    memory
+}
+
+#[test]
+fn a_renderer_without_a_gpu_offers_no_gpu_buffers() {
+    let mut harness = Harness::new(OUTPUT);
+    let client = harness.connect();
+    assert!(!harness[client].can_share());
+}
+
+/// Allocates memory on the GPU behind `node`, and lets the GPU draw into it
+/// for a while. It ends up blue on the left and green on the right. Returns
+/// nothing when the GPU cannot give memory to other programs.
+fn draw_on_gpu(node: &Path, renderer: &mut GlesRenderer) -> Option<Dmabuf> {
+    let file = File::options().read(true).write(true).open(node);
+    let device = GbmDevice::new(file.ok()?).ok()?;
+    let mut allocator = GbmAllocator::new(device, GbmBufferFlags::RENDERING);
+    let (width, height) = (64, 48);
+    let mut memory = allocator
+        .create_buffer(width, height, Fourcc::Argb8888, &[Modifier::Linear])
+        .ok()?
+        .export()
+        .ok()?;
+    let mut target = renderer.bind(&mut memory).expect("it can be drawn to");
+    let mut frame = renderer
+        .render(&mut target, SIZE.into(), Transform::Normal)
+        .expect("a frame can be drawn");
+    let all = Rectangle::from_size(SIZE.into());
+    let right = Rectangle::new((32, 0).into(), (32, 48).into());
+    for _ in 0..500 {
+        frame
+            .clear(Color32F::new(1.0, 0.0, 0.0, 1.0), &[all])
+            .expect("it can be cleared");
+    }
+    for (color, area) in [([0.0, 0.0, 1.0, 1.0], all), ([0.0, 1.0, 0.0, 1.0], right)] {
+        frame
+            .clear(color.into(), &[area])
+            .expect("it can be cleared");
+    }
+    let _still_drawing = frame.finish().expect("the frame can be finished");
+    drop(target);
+    Some(memory)
+}
+
+#[test]
+fn a_gpu_buffer_shows_what_the_gpu_drew_and_a_wrong_one_is_refused() {
+    let gpus = Device::gpus().unwrap_or_default().into_iter();
+    let mut usable = gpus.filter_map(|(node, device)| {
+        let mut renderer = transom::gl::renderer(&device).ok()?;
+        let memory = draw_on_gpu(&node, &mut renderer)?;
+        Some((node, device, renderer, memory))
+    });
+    let Some((node, device, _renderer, memory)) = usable.next() else {
+        eprintln!("NOT CHECKED: this machine has no GPU that Mesa can use");
+        return;
+    };
+    let planes = memory.handles().zip(memory.offsets().zip(memory.strides()));
+    let memory = GpuMemory {
+        width: SIZE.0,
+        height: SIZE.1,
+        format: memory.format().code as u32,
+        modifier: memory.format().modifier.into(),
+        planes: planes
+            .map(|(plane, (offset, stride))| {
+                let plane = plane.try_clone_to_owned();
+                (plane.expect("the memory can be shared"), offset, stride)
+            })
+            .collect(),
+    };
+
+    let mut harness = Harness::on_device(OUTPUT, &device);
+    let client = harness.connect();
+    let window = harness[client].open_window();
+    let buffer = harness[client].share(&memory);
+    let wrong = harness[client].share(&GpuMemory {
+        planes: vec![(ordinary_memory(), 0, 256)],
+        ..memory
+    });
+    harness.settle();
+    assert_eq!(harness[client].is_accepted(wrong), Some(false));
+    assert_eq!(harness[client].is_accepted(buffer), Some(true));
+    harness[client].acknowledge(window);
+    harness[client].show(window, buffer);
+
+    let start = Instant::now();
+    while harness.picture().pixel(5, 5) == [0, 0, 0, 255] {
+        assert!(start.elapsed() < Duration::from_secs(10), "nothing came");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let picture = harness.picture();
+    for (x, y) in [(0, 0), (31, 47), (32, 0), (63, 47)] {
+        let color = if x < 32 {
+            [0, 0, 255, 255]
+        } else {
+            [0, 255, 0, 255]
+        };
+        assert_eq!(
+            picture.pixel(x, y),
+            color,
+            "({x}, {y}) on {}",
+            node.display()
+        );
+    }
+}

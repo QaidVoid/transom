@@ -1,3 +1,100 @@
 //! The Transom compositor.
 
-fn main() {}
+use std::{env, error::Error, ffi::OsString, io, io::Write, path::PathBuf, process::ExitCode};
+
+use transom::session::{self, Options, Show};
+
+const HELP: &str = "\
+Usage: transom [OPTIONS] [-- PROGRAM [ARGUMENTS]]
+
+Runs a Wayland session in a window of the present one, and PROGRAM in it.
+
+Options:
+  -c, --config FILE  Reads the configuration from FILE
+      --headless     Shows nothing, for tests and remote machines
+  -h, --help         Prints this text
+  -V, --version      Prints the version
+";
+
+fn main() -> ExitCode {
+    match start(env::args_os().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("transom: {error}");
+            let mut source = error.source();
+            while let Some(error) = source {
+                eprintln!("  {error}");
+                source = error.source();
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let mut show = Show::InWindow;
+    let mut config = None;
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("-c" | "--config") => {
+                let path = arguments.next().ok_or("`--config` needs a file")?;
+                config = Some(PathBuf::from(path));
+            }
+            Some("--headless") => show = Show::Nowhere,
+            Some("-h" | "--help") => {
+                return Ok(io::stdout().write_all(HELP.as_bytes())?);
+            }
+            Some("-V" | "--version") => {
+                let version = env!("CARGO_PKG_VERSION");
+                return Ok(writeln!(io::stdout(), "transom {version}")?);
+            }
+            Some("--") => break,
+            _ => return Err(format!("unknown argument {argument:?}, see `transom --help`").into()),
+        }
+    }
+    let command = arguments
+        .map(|argument| argument.into_string())
+        .collect::<Result<_, _>>()
+        .map_err(|argument| format!("{argument:?} is not valid text"))?;
+    if let Some(path) = config.as_ref().filter(|path| !path.exists()) {
+        return Err(format!("there is no file {}", path.display()).into());
+    }
+    if show == Show::InWindow && !has_display() {
+        return Err("Transom cannot use a display on its own yet, \
+                    so start it in a graphical session"
+            .into());
+    }
+    session::run(Options {
+        show,
+        runtime: directory("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?,
+        state: user_directory("XDG_STATE_HOME", ".local/state")?.join("transom"),
+        config: match config {
+            Some(path) => Some(path),
+            None => {
+                Some(user_directory("XDG_CONFIG_HOME", ".config")?.join("transom/transom.stav"))
+            }
+        },
+        command,
+    })?;
+    Ok(())
+}
+
+fn has_display() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// The absolute path in a variable of the environment. A relative one does not
+/// count.
+fn directory(variable: &str) -> Option<PathBuf> {
+    env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+fn user_directory(variable: &str, usual: &str) -> Result<PathBuf, String> {
+    directory(variable)
+        .or_else(|| Some(directory("HOME")?.join(usual)))
+        .ok_or_else(|| format!("neither {variable} nor HOME is set"))
+}

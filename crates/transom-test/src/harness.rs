@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
-use transom::headless::{Headless, Picture, VirtualOutput};
+use transom::{
+    gl::Device,
+    headless::{Headless, Picture, VirtualOutput},
+};
 
 use crate::Client;
 
@@ -33,9 +36,20 @@ impl Harness {
     ///
     /// Panics when software GL is not installed.
     pub fn new(output: VirtualOutput) -> Self {
+        let device = Device::software().unwrap_or_else(|error| panic!("{error}"));
+        Self::on_device(output, &device)
+    }
+
+    /// Starts a compositor with one output that draws with a device of the
+    /// test's choice.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the device cannot be used.
+    pub fn on_device(output: VirtualOutput, device: &Device) -> Self {
         let frame_time = Duration::from_secs(1000) / output.refresh;
         Self {
-            compositor: Headless::new(output)
+            compositor: Headless::new(output, device)
                 .unwrap_or_else(|error| panic!("the compositor did not start: {error}")),
             clients: Vec::new(),
             frame_time,

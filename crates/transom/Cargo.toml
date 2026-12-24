@@ -8,8 +8,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+calloop.workspace = true
+rustix.workspace = true
 smithay.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+transom-config.workspace = true
+
+[dev-dependencies]
+wayland-client.workspace = true
 
 [lints]
 workspace = true

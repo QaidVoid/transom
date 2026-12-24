@@ -5,7 +5,7 @@ Your desktop as stained glass: Transom is a Wayland compositor with a different 
 The compositor draws the screen, passes input to your apps and decides where their windows go.
 
 ::: warning Not ready to use
-Transom is in early development. It cannot run a session yet. These pages describe only what works today, and they grow with the project.
+Transom is in early development. It can run in a window of another session, but it cannot use a display on its own, accept input or arrange windows yet. These pages describe only what works today, and they grow with the project.
 :::
 
 ## The name

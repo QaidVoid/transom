@@ -1,6 +1,6 @@
 # Building from source
 
-There is no release yet, and the binary does not do anything useful so far. Build it only if you want to work on Transom.
+There is no release yet. Transom can run in a window of your present session, but it does not accept input or arrange windows so far. Build it only if you want to work on it.
 
 ## The compositor
 
@@ -18,6 +18,18 @@ Most distributions ship them in packages whose names end in `-dev` or `-devel`.
 ```sh
 cargo build --release
 ```
+
+## Run it in a window
+
+```sh
+target/release/transom -- weston-simple-egl
+```
+
+This opens a window and starts the program inside it. Each program fills the whole window, and the newest one is on top. Close the window to end the session. Without a program after `--`, only the programs of the configuration start.
+
+- The configuration is read from `~/.config/transom/transom.stav`, or from another file with `--config FILE`. So far, a session uses only its `programs`, `startup` and `env`. A file with a mistake is not used at all, and the log says what is wrong.
+- The log is in `~/.local/state/transom/`, in a file with the name of the session's socket. `TRANSOM_LOG=debug` writes more.
+- With `--headless`, there is no window and nothing is shown. That is meant for tests.
 
 ## The checks
 
