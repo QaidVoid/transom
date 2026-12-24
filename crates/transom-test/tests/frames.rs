@@ -297,7 +297,7 @@ fn disorder(harness: &mut Harness, input: &mut Unstructured<'_>) -> Result<()> {
     let mut windows = Vec::new();
     for _ in 0..input.int_in_range(1..=40)? {
         let color = [input.arbitrary()?, input.arbitrary()?, input.arbitrary()?];
-        match input.int_in_range(0..=9)? {
+        match input.int_in_range(0..=11)? {
             0 if windows.len() < 4 => {
                 let window = open(harness, client);
                 let (width, height) = (input.int_in_range(8..=70)?, input.int_in_range(8..=50)?);
@@ -311,6 +311,17 @@ fn disorder(harness: &mut Harness, input: &mut Unstructured<'_>) -> Result<()> {
             2 => harness.refuse(output, input.int_in_range(1..=3)?),
             3 => harness.delay(output, input.int_in_range(1..=3)?),
             4 | 5 => harness.advance(Duration::from_millis(input.int_in_range(1..=25)?)),
+            6 | 7 if !windows.is_empty() => {
+                let index = input.choose_index(windows.len())?;
+                let (window, width, height) = &mut windows[index];
+                let asked = harness[client].configure(*window);
+                let asked = asked.expect("an open window is configured");
+                if asked.width > 0 && asked.height > 0 {
+                    (*width, *height) = (asked.width, asked.height);
+                }
+                harness[client].acknowledge(*window);
+                harness[client].draw(*window, *width, *height, color);
+            }
             _ if !windows.is_empty() => {
                 let (window, width, height) = *input.choose(&windows)?;
                 let (x, y) = (

@@ -11,6 +11,7 @@ use smithay::{
                 Kind,
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                utils::CropRenderElement,
             },
             gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
         },
@@ -84,25 +85,25 @@ pub(crate) fn area(output: &Output) -> Rect {
 
 smithay::render_elements! {
     /// Something that is drawn.
-    pub(crate) Element<=GlesRenderer>;
+    pub(crate) Element<='a, GlesRenderer>;
     /// A picture of a client.
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+    /// A part of a picture of a client.
+    Part = CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    /// The last picture of a client that is gone.
+    Kept = &'a WaylandSurfaceRenderElement<GlesRenderer>,
     /// An area with one color.
     Solid = SolidColorRenderElement,
 }
 
-/// Adds a surface and everything that belongs to it.
+/// The picture of a surface and everything that belongs to it.
 pub(crate) fn surface(
     renderer: &mut GlesRenderer,
     surface: &WlSurface,
     at: Point<i32, Physical>,
     scale: f64,
-    elements: &mut Vec<Element>,
-) {
-    let kind = Kind::Unspecified;
-    elements.extend(render_elements_from_surface_tree::<_, Element>(
-        renderer, surface, at, scale, 1.0, kind,
-    ));
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, Kind::Unspecified)
 }
 
 /// The number of pixels in a list of areas.
@@ -117,7 +118,7 @@ pub(crate) fn pixels(areas: Option<&Vec<Rectangle<i32, Physical>>>) -> u64 {
 pub(crate) fn picture(
     renderer: &mut GlesRenderer,
     output: &Output,
-    elements: &[Element],
+    elements: &[Element<'_>],
 ) -> Result<Picture, DrawError> {
     let (size, scale) = extent(output);
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);

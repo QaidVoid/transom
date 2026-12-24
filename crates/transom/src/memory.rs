@@ -82,7 +82,7 @@ impl Memory {
         &mut self,
         output: &Output,
         damage: &mut OutputDamageTracker,
-        elements: &[Element],
+        elements: &[Element<'_>],
         is_complete: bool,
     ) -> Result<(u64, u32), DrawError> {
         let (renderer, display) = self.display(output);

@@ -34,7 +34,7 @@ use smithay::{
         Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
         compositor::{
-            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            Barrier, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
             SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent,
             is_sync_subsurface, with_states, with_surface_tree_downward,
         },
@@ -49,8 +49,8 @@ use smithay::{
             SecurityContextState,
         },
         shell::xdg::{
-            PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler,
-            XdgShellState,
+            Configure, PopupSurface, PositionerState, ShellClient, ToplevelSurface,
+            XdgShellHandler, XdgShellState,
         },
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
@@ -222,6 +222,7 @@ impl Compositor {
     /// Fails when nothing can be drawn any more. A frame that is lost is tried
     /// again and is no error.
     pub(crate) fn run(&mut self, now: Duration) -> Result<(), DrawError> {
+        let is_changed = self.settle(now);
         let State {
             screens,
             backend,
@@ -229,8 +230,6 @@ impl Compositor {
             leaving,
             ..
         } = &mut self.state;
-        windows.elapse(now);
-        let is_changed = windows.refresh();
         for screen in screens {
             if is_changed {
                 screen.change();
@@ -251,6 +250,38 @@ impl Compositor {
             !is_over
         });
         Ok(())
+    }
+
+    /// Shows the changes of the layout that are ready. Returns whether there
+    /// were any.
+    fn settle(&mut self, now: Duration) -> bool {
+        self.state.windows.elapse(now);
+        let mut is_changed = false;
+        loop {
+            let is_finished = self.state.windows.settle(now);
+            if is_finished {
+                self.release();
+            }
+            let is_stale = self.state.windows.is_stale();
+            is_changed |= is_finished | self.state.windows.refresh();
+            if !is_finished && !is_stale {
+                return is_changed;
+            }
+        }
+    }
+
+    /// Applies the commits that nothing holds back any more.
+    fn release(&mut self) {
+        let handle = self.display.handle();
+        for client in self.state.windows.clients() {
+            client_state(&client).blocker_cleared(&mut self.state, &handle);
+        }
+    }
+
+    /// Whether every output shows the latest state.
+    pub(crate) fn is_idle(&self) -> bool {
+        let state = &self.state;
+        state.windows.is_settled() && state.screens.iter().all(Screen::is_idle)
     }
 
     /// The time at which [`run`](Self::run) has something to do, even when no
@@ -374,9 +405,33 @@ impl State {
         }
     }
 
+    /// Holds a commit back until the GPU of the client has finished its buffer,
+    /// and until other windows are ready for the same change of the layout.
+    fn hold(&mut self, surface: &WlSurface) {
+        if takes_picture_away(surface) {
+            self.keep(surface);
+            self.windows.leave(surface);
+        }
+        let picture = self.wait_for_buffer(surface);
+        if let Some(barrier) = self.windows.hold(&root(surface), surface, &picture) {
+            add_blocker(surface, barrier);
+        }
+    }
+
+    /// Keeps the picture of a window that goes away.
+    fn keep(&mut self, surface: &WlSurface) {
+        let screens = &self.screens;
+        let scale = |id| {
+            let screen = screens.iter().find(|screen| screen.id == id)?;
+            Some(render::extent(&screen.output).1)
+        };
+        self.windows.keep(self.backend.renderer(), surface, scale);
+    }
+
     /// Holds a commit back until the GPU of the client has finished its
-    /// buffer.
-    fn wait_for_buffer(&mut self, surface: &WlSurface) {
+    /// buffer. Returns what tells that it has.
+    fn wait_for_buffer(&mut self, surface: &WlSurface) -> Barrier {
+        let finished = Barrier::new(true);
         let buffer = with_states(surface, |states| {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
             match &attributes.pending().buffer {
@@ -384,24 +439,42 @@ impl State {
                 _ => None,
             }
         });
-        let Some((blocker, ready)) =
-            buffer.and_then(|buffer| buffer.generate_blocker(Interest::READ).ok())
-        else {
-            return;
+        let source = buffer.and_then(|buffer| buffer.generate_blocker(Interest::READ).ok());
+        let Some(((blocker, ready), client)) = source.zip(surface.client()) else {
+            return finished;
         };
-        let Some(client) = surface.client() else {
-            return;
-        };
+        let picture = Barrier::new(false);
+        let signal = picture.clone();
         let waiting = self.event_loop.insert_source(ready, move |(), _, owner| {
+            signal.signal();
             let handle = owner.display.handle();
             let state = &mut owner.state;
             client_state(&client).blocker_cleared(state, &handle);
             Ok(())
         });
-        if waiting.is_ok() {
-            add_blocker(surface, blocker);
+        if waiting.is_err() {
+            return finished;
         }
+        add_blocker(surface, blocker);
+        picture
     }
+}
+
+/// The surface that a surface belongs to in the end.
+fn root(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    root
+}
+
+/// Whether the next commit takes the picture of a surface away.
+fn takes_picture_away(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        matches!(attributes.pending().buffer, Some(BufferAssignment::Removed))
+    })
 }
 
 fn client_state(client: &Client) -> &CompositorClientState {
@@ -429,7 +502,7 @@ impl CompositorHandler for State {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
-        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| state.wait_for_buffer(surface));
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| state.hold(surface));
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -444,10 +517,7 @@ impl CompositorHandler for State {
             |_, states, ()| feedback::collect(states),
             |_, _, ()| true,
         );
-        let mut root = surface.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
+        let root = root(surface);
         if root == *surface {
             self.windows.commit(surface);
         }
@@ -455,6 +525,7 @@ impl CompositorHandler for State {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.keep(surface);
         feedback::forget(surface);
     }
 }
@@ -502,6 +573,7 @@ impl XdgShellHandler for State {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.keep(surface.wl_surface());
         self.windows.remove(&surface);
     }
 
@@ -539,6 +611,10 @@ impl XdgShellHandler for State {
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         let state = WindowState::Fullscreen;
         self.windows.requested(&surface, state, false, None);
+    }
+
+    fn ack_configure(&mut self, surface: WlSurface, _: Configure) {
+        self.windows.acknowledged(&surface);
     }
 
     fn client_pong(&mut self, client: ShellClient) {

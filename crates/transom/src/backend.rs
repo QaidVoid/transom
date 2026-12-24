@@ -64,7 +64,7 @@ impl Backend {
         &mut self,
         output: &Output,
         damage: &mut OutputDamageTracker,
-        elements: &[Element],
+        elements: &[Element<'_>],
         is_complete: bool,
         (now, schedule): (Duration, &Schedule),
     ) -> Result<Accepted, DrawError> {

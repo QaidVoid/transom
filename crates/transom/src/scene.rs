@@ -1,0 +1,154 @@
+//! What the outputs show, from the windows that are there.
+
+use smithay::{
+    backend::renderer::{
+        element::{Id, Kind, solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement},
+        gles::GlesRenderer,
+        utils::CommitCounter,
+    },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Physical, Point, Rectangle, Size},
+};
+use transom_core::{OutputId, Placement, WindowId};
+
+use crate::render::Element;
+
+/// What all outputs show.
+#[derive(Debug, Default)]
+pub(crate) struct Scene {
+    pub(crate) outputs: Vec<(OutputId, Vec<Shown>)>,
+}
+
+/// A window that can be seen.
+#[derive(Debug, Clone)]
+pub(crate) struct Shown {
+    pub(crate) placement: Placement,
+    /// The width of the line around it.
+    pub(crate) border: i32,
+    pub(crate) frame: Frame,
+}
+
+impl Scene {
+    /// The windows of an output, from the lowest to the highest.
+    pub(crate) fn on(&self, output: OutputId) -> &[Shown] {
+        let mut outputs = self.outputs.iter();
+        let shown = outputs.find(|(id, _)| *id == output);
+        shown.map_or(&[], |(_, shown)| shown)
+    }
+
+    pub(crate) fn windows(&self) -> impl Iterator<Item = WindowId> {
+        let shown = self.outputs.iter().flat_map(|(_, shown)| shown);
+        shown.map(|shown| shown.placement.window)
+    }
+
+    /// Where a window is shown.
+    pub(crate) fn find(&self, window: WindowId) -> Option<(OutputId, &Shown)> {
+        self.outputs.iter().find_map(|(output, shown)| {
+            let mut shown = shown.iter();
+            let shown = shown.find(|shown| shown.placement.window == window)?;
+            Some((*output, shown))
+        })
+    }
+}
+
+/// The space of a window on an output, in physical pixels.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Space {
+    /// With the line around it.
+    pub(crate) outside: Rectangle<i32, Physical>,
+    /// Without the line around it.
+    pub(crate) inside: Rectangle<i32, Physical>,
+}
+
+impl Space {
+    /// Rounds both rectangles, which are given relative to the output.
+    pub(crate) fn new(
+        outside: Rectangle<i32, Logical>,
+        inside: Rectangle<i32, Logical>,
+        scale: f64,
+    ) -> Self {
+        let round = |rect: Rectangle<i32, Logical>| rect.to_f64().to_physical(scale).to_i32_round();
+        Self {
+            outside: round(outside),
+            inside: round(inside),
+        }
+    }
+}
+
+/// The last picture of a window that is gone, for as long as the others have
+/// not taken its place.
+#[derive(Debug)]
+pub(crate) struct Ghost {
+    pub(crate) window: WindowId,
+    pub(crate) surface: WlSurface,
+    pub(crate) space: Space,
+    pub(crate) picture: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+}
+
+/// The line around a window, and what fills it where the window is missing.
+#[derive(Debug, Clone)]
+pub(crate) struct Frame {
+    edges: [Id; 4],
+    cover: Id,
+    filling: Id,
+    commit: CommitCounter,
+    color: [f32; 4],
+}
+
+impl Frame {
+    pub(crate) fn new(color: [f32; 4]) -> Self {
+        Self {
+            edges: std::array::from_fn(|_| Id::new()),
+            cover: Id::new(),
+            filling: Id::new(),
+            commit: CommitCounter::default(),
+            color,
+        }
+    }
+
+    pub(crate) fn set_color(&mut self, color: [f32; 4]) {
+        if self.color != color {
+            self.color = color;
+            self.commit.increment();
+        }
+    }
+
+    /// Something that nobody sees. It lies above the picture of a window for as
+    /// long as that is cut, so that the whole space is drawn again when it is
+    /// not cut any more, even if the client says that less has changed.
+    pub(crate) fn cover(&self, space: Space) -> Element<'static> {
+        let (id, area) = (self.cover.clone(), space.inside);
+        let kind = Kind::Unspecified;
+        SolidColorRenderElement::new(id, area, CommitCounter::default(), [0.0; 4], kind).into()
+    }
+
+    /// Fills the space inside of the line.
+    pub(crate) fn fill(&self, space: Space, color: [f32; 4]) -> Element<'static> {
+        let (id, area) = (self.filling.clone(), space.inside);
+        let kind = Kind::Unspecified;
+        SolidColorRenderElement::new(id, area, self.commit, color, kind).into()
+    }
+
+    pub(crate) fn draw(&self, space: Space, elements: &mut Vec<Element<'_>>) {
+        let Space { outside, inside } = space;
+        let end = |rect: Rectangle<i32, Physical>| rect.loc + rect.size.to_point();
+        let between = |x: i32, y: i32, end_x: i32, end_y: i32| {
+            let size = Size::from(((end_x - x).max(0), (end_y - y).max(0)));
+            Rectangle::new(Point::from((x, y)), size)
+        };
+        let (start, outer) = (outside.loc, end(outside));
+        let (inner_start, inner) = (inside.loc, end(inside));
+        let sides = [
+            between(start.x, start.y, outer.x, inner_start.y),
+            between(start.x, inner.y, outer.x, outer.y),
+            between(start.x, inner_start.y, inner_start.x, inner.y),
+            between(inner.x, inner_start.y, outer.x, inner.y),
+        ];
+        for (id, side) in self.edges.iter().zip(sides) {
+            let kind = Kind::Unspecified;
+            let edge =
+                SolidColorRenderElement::new(id.clone(), side, self.commit, self.color, kind);
+            elements.push(edge.into());
+        }
+    }
+}

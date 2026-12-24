@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::{State, Window};
 use crate::{
     floating::{FloatCommand, Spot, free_place, in_order, sized, within_reach},
-    geometry::{Point, Rect},
+    geometry::{Point, Rect, Size},
     id::{WindowId, WorkspaceId},
     input::Changes,
     layout::{Arrangement, Layout, LayoutCommand, Placement, Plan, WindowInfo},
@@ -48,17 +48,11 @@ impl State {
 
     /// The space that a window covers with the size its program gave it. This
     /// may be less or more than what it should fill.
-    pub fn covered(&self, placement: &Placement) -> Rect {
-        let window = &self.windows[&placement.window];
-        let grips = if window.is_floating {
-            window.grips
-        } else {
-            Default::default()
-        };
-        match window.size {
-            Some(size) => sized(placement.rect, size, grips),
-            None => placement.rect,
-        }
+    pub fn covered(&self, placement: &Placement, size: Size) -> Rect {
+        let window = self.windows.get(&placement.window);
+        let floating = window.filter(|window| window.is_floating);
+        let grips = floating.map_or_else(Default::default, |window| window.grips);
+        sized(placement.rect, size, grips)
     }
 
     pub(super) fn arrange_tiles(&self, id: WorkspaceId, plan: &mut Plan) {
@@ -230,7 +224,9 @@ impl State {
             let rect = match parent {
                 _ if is_scratchpad => rect,
                 Some(parent) => {
-                    let middle = self.covered(parent).center();
+                    let taken = self.windows[&parent.window].size;
+                    let covered = taken.map_or(parent.rect, |taken| self.covered(parent, taken));
+                    let middle = covered.center();
                     let at = Point {
                         x: middle.x - size.width / 2,
                         y: middle.y - size.height / 2,

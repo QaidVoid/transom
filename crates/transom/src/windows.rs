@@ -1,24 +1,22 @@
 //! The windows of clients: how they enter the model, and what the model tells
 //! them.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use smithay::{
     backend::renderer::{
-        element::{Id, Kind, solid::SolidColorRenderElement},
-        gles::GlesRenderer,
-        utils::{CommitCounter, with_renderer_surface_state},
+        element::utils::CropRenderElement, gles::GlesRenderer, utils::with_renderer_surface_state,
     },
     desktop::utils::bbox_from_surface_tree,
     reexports::{
         wayland_protocols::xdg::shell::server::{xdg_toplevel, xdg_wm_base},
         wayland_server::{
-            Resource, backend::protocol::ProtocolError, protocol::wl_surface::WlSurface,
+            Client, Resource, backend::protocol::ProtocolError, protocol::wl_surface::WlSurface,
         },
     },
     utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::{
-        compositor::with_states,
+        compositor::{Barrier, SurfaceData, with_states},
         shell::xdg::{ShellClient, SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
     },
 };
@@ -30,7 +28,11 @@ use transom_core::{
     WindowId, WindowRef, WindowState, WorkspaceRef,
 };
 
-use crate::render::{self, Element};
+use crate::{
+    render::{self, Element},
+    scene::{Frame, Ghost, Scene, Shown, Space},
+    transaction::Transactions,
+};
 
 /// The largest width and height that a client is believed to have.
 const LARGEST: i32 = u16::MAX as i32;
@@ -64,8 +66,11 @@ pub(crate) struct Windows {
     start: Duration,
     /// The time of the last call from outside.
     now: Duration,
-    /// What each output shows, as of the last refresh.
-    shown: Vec<(OutputId, Plan)>,
+    /// What the outputs show.
+    scene: Scene,
+    /// The pictures of windows that are gone and still part of the scene.
+    ghosts: Vec<Ghost>,
+    transactions: Transactions,
     /// Counts the configurations that were loaded.
     generation: u32,
     border: i32,
@@ -91,6 +96,15 @@ struct Window {
     border: i32,
     /// The size that it was asked to have, and since which configure.
     asked: Option<(Serial, Option<transom_core::Size>)>,
+    /// The size in the last configure.
+    sent: Option<Size<i32, Logical>>,
+    /// The last configure that asked for another size than the window has.
+    resized: Option<Serial>,
+    /// Whether the outputs did not wait any longer for that size.
+    is_late: bool,
+    /// Whether its client took its picture away, but the commit that does so
+    /// is not applied yet.
+    is_leaving: bool,
     /// Whether the protocol wants a configure even when nothing changed.
     is_waiting: bool,
     frame: Frame,
@@ -102,14 +116,6 @@ struct Request {
     is_maximized: bool,
     is_fullscreen: bool,
     output: Option<OutputId>,
-}
-
-/// The line around a window.
-#[derive(Debug)]
-struct Frame {
-    edges: [Id; 4],
-    commit: CommitCounter,
-    color: [f32; 4],
 }
 
 /// A question whether a client is still there.
@@ -146,7 +152,9 @@ impl Windows {
             rules: config.rules,
             start,
             now: start,
-            shown: Vec::new(),
+            scene: Scene::default(),
+            ghosts: Vec::new(),
+            transactions: Transactions::default(),
             generation: 0,
             border: config.border,
             list: Vec::new(),
@@ -209,12 +217,12 @@ impl Windows {
             request: Request::default(),
             border: self.border,
             asked: None,
+            sent: None,
+            resized: None,
+            is_late: false,
+            is_leaving: false,
             is_waiting: false,
-            frame: Frame {
-                edges: std::array::from_fn(|_| Id::new()),
-                commit: CommitCounter::default(),
-                color: UNFOCUSED,
-            },
+            frame: Frame::new(UNFOCUSED),
         });
         self.identify(self.list.len() - 1);
     }
@@ -232,6 +240,8 @@ impl Windows {
     }
 
     /// The output that a surface belongs to, whether or not it can be seen.
+    /// One that can be seen belongs to the output that shows it, even when it
+    /// will go to another one in a moment.
     pub(crate) fn output_of(&self, root: &WlSurface) -> Option<OutputId> {
         self.home(&self.list[self.position(root)?])
     }
@@ -240,6 +250,9 @@ impl Windows {
         let Some(id) = window.id else {
             return self.model.active_output();
         };
+        if let Some((output, _)) = self.scene.find(id) {
+            return Some(output);
+        }
         let window = self.model.window(id)?;
         self.model.workspace(window.at)?.output
     }
@@ -258,11 +271,18 @@ impl Windows {
             return;
         };
         let has_picture = with_renderer_surface_state(surface, |state| state.buffer().is_some());
-        match (self.list[index].id, has_picture.unwrap_or(false)) {
+        let has_picture = has_picture.unwrap_or(false);
+        let window = &mut self.list[index];
+        if window.is_leaving {
+            window.is_leaving = has_picture;
+            self.list[index].matching = self.matching(index);
+            return;
+        }
+        window.is_late &= window.missing().is_some();
+        match (window.id, has_picture) {
             (None, false) => self.prepare(index),
             (None, true) => self.map(index),
-            (Some(id), true) => self.measure(index, id),
-            (Some(_), false) => self.unmap(index),
+            (Some(id), _) => self.measure(index, id),
         }
     }
 
@@ -318,18 +338,31 @@ impl Windows {
         }
     }
 
-    /// Closes a window that has no picture any more. The client may show it
-    /// again, and it then starts anew.
+    /// Closes a window whose client takes the picture away. The client may
+    /// show it again, and it then starts anew.
+    pub(crate) fn leave(&mut self, surface: &WlSurface) {
+        let index = self.position(surface);
+        let index = index.filter(|index| self.list[*index].id.is_some());
+        if let Some(index) = index {
+            self.unmap(index);
+            self.list[index].is_leaving = true;
+        }
+    }
+
     fn unmap(&mut self, index: usize) {
         let window = &mut self.list[index];
         window.request = Request::default();
         window.asked = None;
+        window.sent = None;
+        window.resized = None;
+        window.is_late = false;
         window.is_settled = false;
         window.created = self.now;
         if let Some(id) = window.id.take() {
+            self.transactions.forget(id);
+            self.is_stale = true;
             self.tell(Input::WindowClosed(id));
         }
-        self.list[index].matching = self.matching(index);
     }
 
     /// Tells the model how large a window is and which sizes it accepts.
@@ -562,8 +595,95 @@ impl Windows {
         situation.map_or_else(Live::default, |it| self.rules.live(&client.matching, &it))
     }
 
+    /// Lets the oldest change become visible when it is ready. The commits
+    /// that waited for it have to be applied before the next picture.
+    pub(crate) fn settle(&mut self, now: Duration) -> bool {
+        let Some((scene, late)) = self.transactions.finish(now) else {
+            return false;
+        };
+        for window in &mut self.list {
+            window.is_late |= window.id.is_some_and(|id| late.contains(&id));
+        }
+        self.show(scene);
+        true
+    }
+
+    fn show(&mut self, scene: Scene) {
+        self.scene = scene;
+        let shown: Vec<_> = self.scene.windows().collect();
+        self.ghosts.retain(|ghost| shown.contains(&ghost.window));
+    }
+
+    /// Whether [`refresh`](Self::refresh) has something to do.
+    pub(crate) fn is_stale(&self) -> bool {
+        self.is_stale
+    }
+
+    /// Whether everything that changed is visible.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.transactions.is_empty()
+    }
+
+    /// The clients of all windows.
+    pub(crate) fn clients(&self) -> Vec<Client> {
+        let mut clients: Vec<Client> = Vec::new();
+        for window in &self.list {
+            let client = window.toplevel.wl_surface().client();
+            clients.extend(client.filter(|client| !clients.contains(client)));
+        }
+        clients
+    }
+
+    /// Looks at a commit before it is applied. `picture` tells when its
+    /// content is finished. Returns what holds it back, if anything does.
+    pub(crate) fn hold(
+        &mut self,
+        root: &WlSurface,
+        surface: &WlSurface,
+        picture: &Barrier,
+    ) -> Option<Barrier> {
+        if self.ghosts.iter().any(|ghost| ghost.surface == *root) {
+            return self.transactions.last();
+        }
+        let id = self.list[self.position(root)?].id?;
+        if root != surface {
+            return self.transactions.answer(id, None, picture);
+        }
+        let serial = with_states(surface, last_acknowledged);
+        self.transactions.answer(id, serial, picture)
+    }
+
+    /// Keeps the picture of a window that is about to go away, until the
+    /// others take its place.
+    pub(crate) fn keep(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        surface: &WlSurface,
+        scale: impl Fn(OutputId) -> Option<f64>,
+    ) {
+        let window = self.position(surface).map(|index| &self.list[index]);
+        let Some((id, window)) = window.and_then(|window| Some((window.id?, window))) else {
+            return;
+        };
+        let Some((output, shown)) = self.scene.find(id) else {
+            return;
+        };
+        let Some((output, scale)) = self.model.output(output).zip(scale(output)) else {
+            return;
+        };
+        if self.ghosts.iter().all(|ghost| ghost.window != id) {
+            let (space, at) = self.space(window, shown, output, scale);
+            self.ghosts.push(Ghost {
+                window: id,
+                surface: surface.clone(),
+                space,
+                picture: render::surface(renderer, surface, at, scale),
+            });
+        }
+    }
+
     /// Tells every window what changed for it since the last time. Returns
-    /// whether something may look different.
+    /// whether something looks different at once.
     pub(crate) fn refresh(&mut self) -> bool {
         if !std::mem::take(&mut self.is_stale) {
             return false;
@@ -598,15 +718,74 @@ impl Windows {
                 window.rest();
             }
         }
-        self.shown.clear();
+        let scene = self.compose();
+        let visible: BTreeSet<_> = self.scene.windows().chain(scene.windows()).collect();
+        let windows = self.list.iter().filter(|window| !window.is_late);
+        let missing = windows.filter_map(|window| {
+            let id = window.id.filter(|id| visible.contains(id))?;
+            Some((id, window.missing()?))
+        });
+        let scene = self.transactions.add(scene, missing, self.now);
+        let is_visible = scene.is_some();
+        if let Some(scene) = scene {
+            self.show(scene);
+        }
+        is_visible
+    }
+
+    /// What the outputs should show.
+    fn compose(&self) -> Scene {
+        let mut scene = Scene::default();
+        let mut plan = Plan::default();
         for (id, output) in self.model.outputs() {
-            let mut plan = Plan::default();
+            plan.clear();
             if let Some(workspace) = output.shown() {
                 self.model.arrange(workspace, &mut plan);
             }
-            self.shown.push((id, plan));
+            let visible = plan.placements.iter().filter(|it| it.is_visible);
+            let shown = visible.filter_map(|placement| {
+                let is_it = |window: &&Window| window.id == Some(placement.window);
+                let window = self.list.iter().find(is_it)?;
+                Some(Shown {
+                    placement: *placement,
+                    border: window.border,
+                    frame: window.frame.clone(),
+                })
+            });
+            scene.outputs.push((id, shown.collect()));
         }
-        true
+        scene
+    }
+
+    /// The space of a window on an output, and where its surface starts.
+    fn space(
+        &self,
+        window: &Window,
+        shown: &Shown,
+        output: &transom_core::Output,
+        scale: f64,
+    ) -> (Space, Point<i32, Physical>) {
+        let picture = geometry(window.toplevel.wl_surface());
+        let taken = framed(picture.size, shown.border);
+        let given = shown.placement.rect;
+        let size = match (window.is_late, window.has_acknowledged()) {
+            (false, _) => taken,
+            (true, true) => transom_core::Size {
+                width: taken.width.min(given.width()),
+                height: taken.height.min(given.height()),
+            },
+            (true, false) => given.size(),
+        };
+        let covered = self.model.covered(&shown.placement, size);
+        let origin = Point::from((output.area.left(), output.area.top()));
+        let on_output = |rect| {
+            let rect = rectangle(rect);
+            Rectangle::new(rect.loc - origin, rect.size)
+        };
+        let inside = on_output(content(covered, shown.border));
+        let at = (inside.loc - picture.loc).to_f64().to_physical(scale);
+        let space = Space::new(on_output(covered), inside, scale);
+        (space, at.to_i32_round())
     }
 
     /// Everything that an output shows, from the topmost element to the lowest.
@@ -615,36 +794,48 @@ impl Windows {
         renderer: &mut GlesRenderer,
         id: OutputId,
         scale: f64,
-    ) -> Vec<Element> {
+    ) -> Vec<Element<'_>> {
         let mut elements = Vec::new();
-        let shown = self.shown.iter().find(|(output, _)| *output == id);
-        let (Some((_, plan)), Some(output)) = (shown, self.model.output(id)) else {
+        let Some(output) = self.model.output(id) else {
             return elements;
         };
-        let origin = Point::from((output.area.left(), output.area.top()));
-        let visible = plan.placements.iter().rev().filter(|it| it.is_visible);
-        for placement in visible {
-            let is_it = |window: &&Window| window.id == Some(placement.window);
-            let Some(window) = self.list.iter().find(is_it) else {
+        for shown in self.scene.on(id).iter().rev() {
+            let id = shown.placement.window;
+            if let Some(ghost) = self.ghosts.iter().find(|ghost| ghost.window == id) {
+                elements.extend(ghost.picture.iter().map(Element::from));
+                shown.frame.draw(ghost.space, &mut elements);
+                continue;
+            }
+            let mut windows = self.list.iter();
+            let Some(window) = windows.find(|window| window.id == Some(id)) else {
                 continue;
             };
-            let outside = rectangle(self.model.covered(placement));
-            let inside = rectangle(content(self.model.covered(placement), window.border));
-            let surface = window.toplevel.wl_surface();
-            let at = inside.loc - geometry(surface).loc - origin;
-            let at = at.to_f64().to_physical(scale).to_i32_round();
-            render::surface(renderer, surface, at, scale, &mut elements);
-            if window.border > 0 {
-                let round = |mut rect: Rectangle<i32, Logical>| {
-                    rect.loc -= origin;
-                    rect.to_f64().to_physical(scale).to_i32_round()
-                };
-                window
-                    .frame
-                    .draw(round(outside), round(inside), &mut elements);
+            let (space, at) = self.space(window, shown, output, scale);
+            let picture = render::surface(renderer, window.toplevel.wl_surface(), at, scale);
+            if window.is_late {
+                let parts = picture.into_iter().filter_map(|surface| {
+                    CropRenderElement::from_element(surface, scale, space.inside)
+                });
+                elements.push(shown.frame.cover(space));
+                elements.extend(parts.map(Element::from));
+                if !window.has_acknowledged() {
+                    elements.push(shown.frame.fill(space, UNFOCUSED));
+                }
+            } else {
+                elements.extend(picture.into_iter().map(Element::from));
+            }
+            if shown.border > 0 {
+                shown.frame.draw(space, &mut elements);
             }
         }
         elements
+    }
+
+    /// Follows a client that agrees to a configure. When it was late, its
+    /// window looks different now.
+    pub(crate) fn acknowledged(&mut self, surface: &WlSurface) {
+        let window = self.position(surface).map(|index| &self.list[index]);
+        self.is_stale |= window.is_some_and(|window| window.is_late);
     }
 
     /// Follows a new parent of a window.
@@ -755,7 +946,8 @@ impl Windows {
     /// The time at which [`elapse`](Self::elapse) has something to do.
     pub(crate) fn deadline(&self) -> Option<Duration> {
         let waiting = self.questions.iter().filter(|question| !question.is_late);
-        waiting.map(|question| question.until).min()
+        let questions = waiting.map(|question| question.until);
+        questions.chain(self.transactions.deadline()).min()
     }
 
     /// Notes the present time, and marks the clients that did not answer.
@@ -775,9 +967,23 @@ impl Window {
     /// Whether the last commit came after the client agreed to what it was
     /// asked for last.
     fn has_answered(&self) -> bool {
-        let Some((serial, _)) = self.asked else {
-            return true;
-        };
+        self.asked.is_none_or(|(serial, _)| self.agreed_to(serial))
+    }
+
+    /// The configure that asked for another size, if the window does not
+    /// follow it yet.
+    fn missing(&self) -> Option<Serial> {
+        self.resized.filter(|serial| !self.agreed_to(*serial))
+    }
+
+    /// Whether the client knows the last size that it was asked for. It may
+    /// still have to draw itself, or its picture does not depend on that.
+    fn has_acknowledged(&self) -> bool {
+        let answer = with_states(self.toplevel.wl_surface(), last_acknowledged);
+        self.resized.is_none_or(|serial| answer >= Some(serial))
+    }
+
+    fn agreed_to(&self, serial: Serial) -> bool {
         self.toplevel.with_cached_state(|state| {
             let answer = state.last_acked.as_ref();
             answer.is_some_and(|answer| answer.serial >= serial)
@@ -813,7 +1019,8 @@ impl Window {
         };
         let has_picture = self.id.is_some();
         let is_asked = self.asked.is_some_and(|(_, size)| size == wish.size);
-        let is_taken = has_picture && self.has_answered() && wish.size == Some(taken);
+        let is_answered = has_picture && self.has_answered();
+        let is_taken = is_answered && wish.size == Some(taken);
         let is_content = wish.is_free && (is_asked || is_taken);
 
         self.toplevel.with_pending_state(|state| {
@@ -840,56 +1047,20 @@ impl Window {
         if !is_new && !self.is_waiting {
             return;
         }
-        if is_content && has_picture && self.has_answered() {
+        if is_content && is_answered {
             self.toplevel
                 .with_pending_state(|state| state.size = Some((taken.width, taken.height).into()));
         }
         self.is_waiting = false;
+        let size = self.toplevel.with_pending_state(|state| state.size);
+        let has_it = is_answered && size == Some((taken.width, taken.height).into());
+        let is_resize = size.is_some() && size != self.sent && !has_it;
         let serial = self.toplevel.send_configure();
+        self.sent = size;
+        if is_resize {
+            self.resized = Some(serial);
+        }
         self.asked = Some((serial, wish.size));
-    }
-}
-
-impl Frame {
-    fn set_color(&mut self, color: [f32; 4]) {
-        if self.color != color {
-            self.color = color;
-            self.commit.increment();
-        }
-    }
-
-    fn draw(
-        &self,
-        outside: Rectangle<i32, Physical>,
-        inside: Rectangle<i32, Physical>,
-        elements: &mut Vec<Element>,
-    ) {
-        let (left, top) = (outside.loc.x, outside.loc.y);
-        let (right, bottom) = (left + outside.size.w, top + outside.size.h);
-        let (inner_right, inner_bottom) =
-            (inside.loc.x + inside.size.w, inside.loc.y + inside.size.h);
-        let between = |x: i32, y: i32, end_x: i32, end_y: i32| {
-            Rectangle::new(
-                (x, y).into(),
-                Size::from(((end_x - x).max(0), (end_y - y).max(0))),
-            )
-        };
-        let sides = [
-            between(left, top, right, inside.loc.y),
-            between(left, inner_bottom, right, bottom),
-            between(left, inside.loc.y, inside.loc.x, inner_bottom),
-            between(inner_right, inside.loc.y, right, inner_bottom),
-        ];
-        for (id, side) in self.edges.iter().zip(sides) {
-            let edge = SolidColorRenderElement::new(
-                id.clone(),
-                side,
-                self.commit,
-                self.color,
-                Kind::Unspecified,
-            );
-            elements.push(edge.into());
-        }
     }
 }
 
@@ -952,6 +1123,13 @@ fn with_texts<T>(toplevel: &ToplevelSurface, action: impl FnOnce(&str, &str) -> 
         let title = data.as_ref().and_then(|data| data.title.as_deref());
         action(app_id.unwrap_or_default(), title.unwrap_or_default())
     })
+}
+
+/// The last configure that a client agreed to, whether or not it has drawn
+/// anything since.
+fn last_acknowledged(states: &SurfaceData) -> Option<Serial> {
+    let data = states.data_map.get::<XdgToplevelSurfaceData>()?.lock();
+    Some(data.ok()?.last_acked.as_ref()?.serial)
 }
 
 /// The part of a surface that is the window, without shadows.

@@ -3,6 +3,7 @@ use std::{
     error::Error,
     fs::File,
     io::{self, Write},
+    net::Shutdown,
     os::{
         fd::{AsFd, OwnedFd},
         unix::net::{UnixListener, UnixStream},
@@ -103,6 +104,7 @@ pub struct GpuMemory {
 /// a client that is slow, stubborn or stuck.
 #[derive(Debug)]
 pub struct Client {
+    stream: UnixStream,
     connection: Connection,
     queue: EventQueue<State>,
     state: State,
@@ -110,10 +112,12 @@ pub struct Client {
 
 impl Client {
     pub(crate) fn new(stream: UnixStream, shell_version: u32) -> Self {
+        let copy = stream.try_clone().expect("a socket can be copied");
         let connection = Connection::from_socket(stream).expect("the socket is connected");
         let queue = connection.new_event_queue();
         let registry = connection.display().get_registry(&queue.handle(), ());
         Self {
+            stream: copy,
             connection,
             queue,
             state: State {
@@ -323,6 +327,25 @@ impl Client {
         self.paint(window, (0, 0), (width, height), color);
     }
 
+    /// Fills a window like [`draw`](Self::draw), but tells the compositor that
+    /// only one part changed, as a careless client does.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the part lies outside the picture.
+    pub fn draw_carelessly(
+        &mut self,
+        window: Window,
+        (width, height): (i32, i32),
+        part: ((i32, i32), (i32, i32)),
+        color: [u8; 3],
+    ) {
+        let state = &mut self.state.windows[window.0];
+        state.picture = Pixels::new(width, height);
+        state.picture.fill((0, 0), (width, height), color);
+        self.paint(window, part.0, part.1, color);
+    }
+
     /// Changes a part of the last picture, and tells the compositor that only
     /// this part changed. Otherwise the same as [`draw`](Self::draw).
     ///
@@ -393,6 +416,17 @@ impl Client {
             &handle,
             (),
         );
+    }
+
+    /// Goes away without closing anything, like a program that crashed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the client is gone already.
+    pub fn crash(&mut self) {
+        let end = self.stream.shutdown(Shutdown::Both);
+        end.expect("the client is connected");
+        self.state.is_lost = true;
     }
 
     /// Whether the compositor has disconnected this client.

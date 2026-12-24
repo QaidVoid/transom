@@ -16,7 +16,6 @@ use crate::{
     compositor::Compositor,
     gl::{self, CreateError, Device},
     memory::Memory,
-    screen::Screen,
     trust::Source,
 };
 
@@ -166,7 +165,7 @@ impl Headless {
 
     /// Whether every output shows the latest state.
     pub fn is_idle(&self) -> bool {
-        self.compositor.screens().iter().all(Screen::is_idle)
+        self.compositor.is_idle()
     }
 
     /// Lets an output refuse the next frames.

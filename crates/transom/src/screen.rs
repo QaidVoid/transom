@@ -129,7 +129,7 @@ impl Screen {
     pub(crate) fn draw<'a>(
         &mut self,
         backend: &mut Backend,
-        elements: &[Element],
+        elements: &[Element<'_>],
         surfaces: impl Iterator<Item = &'a WlSurface>,
         now: Duration,
     ) -> Result<(), DrawError> {

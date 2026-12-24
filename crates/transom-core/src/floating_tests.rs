@@ -175,7 +175,7 @@ fn a_client_that_rounds_its_size_does_not_make_the_window_drift() {
         };
         desk.apply(Input::WindowSized { window, size });
         let plan = desk.plan(desk.state.current_workspace());
-        let covered = desk.state.covered(plan.placement(window).unwrap());
+        let covered = desk.state.covered(plan.placement(window).unwrap(), size);
         assert_eq!((covered.width(), covered.right()), (size.width, right));
         assert_eq!(desk.rect(window), asked);
     }
