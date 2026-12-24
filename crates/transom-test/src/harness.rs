@@ -192,8 +192,8 @@ impl Harness {
         self.add(ours)
     }
 
-    /// Connects a new client that knows the window protocol only up to this
-    /// version.
+    /// Connects a new client that knows the protocols for windows and panels only
+    /// up to this version.
     ///
     /// # Panics
     ///

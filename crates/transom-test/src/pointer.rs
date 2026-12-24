@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use transom::headless::{Scroll, ScrollSource};
 use wayland_client::protocol::wl_pointer::{self, Axis, AxisRelativeDirection, AxisSource};
 
-use crate::{Popup, Window};
+use crate::{Panel, Popup, Window};
 
 /// Something of a client that can have the pointer or the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +14,8 @@ pub enum Place {
     Child(Window),
     /// A popup.
     Popup(Popup),
+    /// A panel.
+    Panel(Panel),
 }
 
 /// Something that the compositor told a client about the pointer. Positions

@@ -10,7 +10,9 @@ mod harness;
 mod keyboard;
 mod pointer;
 
-pub use client::{Client, Configure, GpuBuffer, GpuMemory, Popup, Position, Sighting, Window};
+pub use client::{
+    Client, Configure, GpuBuffer, GpuMemory, Panel, PanelWish, Popup, Position, Sighting, Window,
+};
 pub use harness::{ClientId, Harness};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};
@@ -23,3 +25,7 @@ pub use wayland_protocols::xdg::shell::client::xdg_positioner::{
     Anchor, ConstraintAdjustment, Gravity,
 };
 pub use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+pub use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor as Edges, KeyboardInteractivity},
+};

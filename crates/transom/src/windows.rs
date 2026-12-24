@@ -32,8 +32,8 @@ use transom_core::{
 
 use crate::{
     render::{self, Element},
-    scene::{Frame, Ghost, Scene, Shown, Space},
-    targets::Targets,
+    scene::{Frame, Ghost, Scene, Shown, Space, View},
+    targets::{Owner, Targets},
     transaction::Transactions,
 };
 
@@ -300,6 +300,11 @@ impl Windows {
         let id = self.model.focused_window()?;
         let window = self.list.iter().find(|window| window.id == Some(id))?;
         Some(window.toplevel.wl_surface())
+    }
+
+    /// Whether a fullscreen window covers an output.
+    pub(crate) fn covers(&self, output: OutputId) -> bool {
+        self.scene.is_covered(output)
     }
 
     /// The surfaces of all windows that belong to an output.
@@ -838,7 +843,11 @@ impl Windows {
             }
             let visible = plan.placements.iter().filter(|it| it.is_visible);
             let shown = visible.filter_map(|placement| self.shown(placement));
-            scene.outputs.push((id, shown.collect()));
+            scene.outputs.push(View {
+                output: id,
+                shown: shown.collect(),
+                is_covered: plan.fullscreen.is_some(),
+            });
         }
         if let Some(shown) = self.in_hand() {
             scene.lift(&shown, reached(&self.model, &shown));
@@ -909,7 +918,8 @@ impl Windows {
             let (space, at) = self.space(window, shown, output, scale);
             let is_cut = window.is_late || shown.is_led;
             let part = is_cut.then_some(space.inside);
-            targets.add_surface(id, window.toplevel.wl_surface(), at, part);
+            let owner = Owner::Window(id);
+            targets.add_surface(&owner, window.toplevel.wl_surface(), at, part);
             match is_cut {
                 true => targets.add_area(Some(id), space.outside),
                 false => targets.add_line(id, space),

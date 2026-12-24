@@ -20,8 +20,10 @@ const OUTPUT: VirtualOutput = VirtualOutput {
 };
 
 /// The global of each privileged protocol that the compositor has so far.
-const PRIVILEGED: [(Protocol, &str); 1] =
-    [(Protocol::SecurityContext, "wp_security_context_manager_v1")];
+const PRIVILEGED: [(Protocol, &str); 2] = [
+    (Protocol::SecurityContext, "wp_security_context_manager_v1"),
+    (Protocol::LayerShell, "zwlr_layer_shell_v1"),
+];
 
 const PROTOCOLS: [Protocol; 10] = [
     Protocol::Capture,

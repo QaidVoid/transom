@@ -50,6 +50,7 @@ fn access(interface: &str) -> Option<Access> {
         | "zwp_keyboard_shortcuts_inhibit_manager_v1"
         | "zwp_linux_dmabuf_v1" => Access::Everyone,
         "wp_security_context_manager_v1" => Access::Privileged(Protocol::SecurityContext),
+        "zwlr_layer_shell_v1" => Access::Privileged(Protocol::LayerShell),
         _ => return None,
     })
 }

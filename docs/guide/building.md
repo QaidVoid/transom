@@ -1,6 +1,6 @@
 # Building from source
 
-There is no release yet. Transom can run in a window of your present session, where it arranges windows and follows the keyboard and the mouse. It has no clipboard so far, and some programs do not start or do not react to the keyboard and the mouse without one. Build it only if you want to work on it.
+There is no release yet. Transom can run in a window of your present session, where it arranges windows, shows panels and wallpapers, and follows the keyboard and the mouse. It has no clipboard so far, and some programs do not start or do not react to the keyboard and the mouse without one. Build it only if you want to work on it.
 
 ## The compositor
 

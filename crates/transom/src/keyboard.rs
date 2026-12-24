@@ -27,7 +27,7 @@ use smithay::{
 };
 use tracing::warn;
 use transom_config::{Answer, Command, Config, Held, LayoutChoice, Matcher, Modifiers, Press};
-use transom_core::Origin;
+use transom_core::{Action, Origin};
 
 use crate::compositor::State;
 
@@ -303,7 +303,12 @@ impl State {
     pub(crate) fn run(&mut self, commands: &[Command]) {
         for command in commands {
             match command {
-                Command::Model(action) => self.windows.act(action.clone(), Origin::User),
+                Command::Model(action) => {
+                    if matches!(action, Action::Focus { .. } | Action::FocusWindow(_)) {
+                        self.layers.focus(None, &self.windows);
+                    }
+                    self.windows.act(action.clone(), Origin::User);
+                }
                 Command::Start(start) => self.starts.push(start.clone()),
                 Command::UseLayout(choice) => self.choose_layout(choice),
                 Command::ToggleInhibit => self.toggle_inhibit(),
@@ -347,12 +352,20 @@ impl State {
 
     /// Gives the keyboard to the surface that should have it.
     pub(crate) fn focus_keyboard(&mut self) {
+        self.layers.check_focus(&self.windows);
         self.check_grabs();
         let handle = &self.keyboard.handle;
-        let owner = self.popups.focused().or(self.windows.focused()).cloned();
+        let owner = self.popups.focused().or(self.holder()).cloned();
         if handle.current_focus() != owner {
             self.give_keyboard(owner);
         }
+    }
+
+    /// The panel or window that has the keyboard, apart from popups.
+    pub(crate) fn holder(&self) -> Option<&WlSurface> {
+        self.layers
+            .focused(&self.windows)
+            .or(self.windows.focused())
     }
 
     fn give_keyboard(&mut self, owner: Option<WlSurface>) {

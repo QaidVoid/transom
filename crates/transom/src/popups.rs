@@ -1,4 +1,4 @@
-//! Menus and other short-lived surfaces that belong to a window.
+//! Menus and other short-lived surfaces that belong to a window or a panel.
 
 use smithay::{
     backend::renderer::{element::Kind, gles::GlesRenderer},
@@ -17,8 +17,9 @@ use transom_core::OutputId;
 
 use crate::{
     compositor::State,
+    layers::Layers,
     render::{self, Element},
-    targets::{self, Targets},
+    targets::{self, Owner, Targets},
     windows::{self, Windows},
 };
 
@@ -26,8 +27,38 @@ use crate::{
 #[derive(Debug, Default)]
 pub(crate) struct Popups {
     list: Vec<Popup>,
-    /// The window that had the focus when the first grab began.
+    /// The window or panel that had the keyboard when the first grab began.
     focus: Option<WlSurface>,
+}
+
+/// What popups can belong to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Hosts<'a> {
+    pub(crate) windows: &'a Windows,
+    pub(crate) layers: &'a Layers,
+}
+
+impl Hosts<'_> {
+    /// The output that shows a window or panel, and where that begins on it.
+    fn place(&self, host: &WlSurface) -> Option<(OutputId, Point<i32, Logical>)> {
+        let window = self.windows.place(host);
+        window.or_else(|| self.layers.place(host, self.windows))
+    }
+
+    /// Whether a window or panel belongs to an output, no matter if it can be
+    /// seen there.
+    pub(crate) fn is_on(&self, host: &WlSurface, output: OutputId) -> bool {
+        self.windows.is_on(host, output) || self.layers.is_on(host, output)
+    }
+
+    fn owner(&self, host: &WlSurface) -> Option<Owner> {
+        let panel = || {
+            self.layers
+                .is_panel(host)
+                .then(|| Owner::Panel(host.clone()))
+        };
+        self.windows.id_of(host).map(Owner::Window).or_else(panel)
+    }
 }
 
 #[derive(Debug)]
@@ -35,8 +66,8 @@ struct Popup {
     surface: PopupSurface,
     /// The surface that it was opened from, which can be another popup.
     parent: WlSurface,
-    /// The window that it belongs to in the end.
-    window: WlSurface,
+    /// The window or panel that it belongs to in the end.
+    host: WlSurface,
     /// Whether it takes the keyboard and closes with a click elsewhere.
     has_grab: bool,
 }
@@ -47,15 +78,15 @@ impl Popups {
         list.find(|popup| popup.surface.wl_surface() == surface)
     }
 
-    /// The window that a popup belongs to.
-    pub(crate) fn window_of(&self, surface: &WlSurface) -> Option<&WlSurface> {
-        Some(&self.find(surface)?.window)
+    /// The window or panel that a popup belongs to.
+    pub(crate) fn host_of(&self, surface: &WlSurface) -> Option<&WlSurface> {
+        Some(&self.find(surface)?.host)
     }
 
-    /// The surfaces of all popups with the windows that they belong to.
+    /// The surfaces of all popups with what they belong to.
     pub(crate) fn surfaces(&self) -> impl Iterator<Item = (&WlSurface, &WlSurface)> + Clone {
         let list = self.list.iter();
-        list.map(|popup| (popup.surface.wl_surface(), &popup.window))
+        list.map(|popup| (popup.surface.wl_surface(), &popup.host))
     }
 
     /// The newest popup with a grab.
@@ -75,8 +106,8 @@ impl Popups {
         shown.map(|popup| popup.surface.wl_surface())
     }
 
-    /// Where a surface begins, counted from the window that it belongs to. For
-    /// a window, that is zero.
+    /// Where a surface begins, counted from what it belongs to. For a window or
+    /// panel, that is zero.
     fn offset(&self, surface: &WlSurface) -> Point<i32, Logical> {
         let mut offset = Point::default();
         let mut next = self.find(surface);
@@ -113,13 +144,13 @@ impl Popups {
     pub(crate) fn elements(
         &self,
         renderer: &mut GlesRenderer,
-        windows: &Windows,
+        hosts: Hosts<'_>,
         output: OutputId,
         scale: f64,
         elements: &mut Vec<Element<'_>>,
     ) {
         for popup in self.list.iter().rev() {
-            if let Some(at) = self.place(popup, windows, output, scale) {
+            if let Some(at) = self.place(popup, hosts, output, scale) {
                 let surface = popup.surface.wl_surface();
                 let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
                 elements.extend(parts.into_iter().map(Element::from));
@@ -131,51 +162,55 @@ impl Popups {
     /// [`elements`](Self::elements).
     pub(crate) fn aim(
         &self,
-        windows: &Windows,
+        hosts: Hosts<'_>,
         output: OutputId,
         scale: f64,
         targets: &mut Targets,
     ) {
         for popup in self.list.iter().rev() {
-            let place = self.place(popup, windows, output, scale);
-            let id = windows.id_of(&popup.window);
-            if let Some((at, id)) = place.zip(id) {
-                targets.add_surface(id, popup.surface.wl_surface(), at, None);
+            let place = self.place(popup, hosts, output, scale);
+            if let Some((at, owner)) = place.zip(hosts.owner(&popup.host)) {
+                targets.add_surface(&owner, popup.surface.wl_surface(), at, None);
             }
         }
     }
 
-    /// Where the surface of a popup begins on an output, if its window is
-    /// shown there.
+    /// Where the surface of a popup begins on an output, if what it belongs to
+    /// is shown there.
     fn place(
         &self,
         popup: &Popup,
-        windows: &Windows,
+        hosts: Hosts<'_>,
         output: OutputId,
         scale: f64,
     ) -> Option<Point<i32, Physical>> {
-        let (_, window) = windows
-            .place(&popup.window)
+        let (_, host) = hosts
+            .place(&popup.host)
             .filter(|(place, _)| *place == output)?;
         let surface = popup.surface.wl_surface();
-        let at = window + self.offset(surface) - windows::geometry(surface).loc;
+        let at = host + self.offset(surface) - windows::geometry(surface).loc;
         Some(at.to_f64().to_physical(scale).to_i32_round())
     }
 }
 
 impl State {
-    pub(crate) fn add_popup(&mut self, surface: PopupSurface) {
-        let parent = surface.get_parent_surface();
-        let window = parent.as_ref().and_then(|parent| {
-            let window = self.popups.window_of(parent);
-            let is_window = self.windows.is_window(parent);
-            window.or(is_window.then_some(parent)).cloned()
-        });
-        match parent.zip(window) {
-            Some((parent, window)) => self.popups.list.push(Popup {
+    fn hosts(&self) -> Hosts<'_> {
+        Hosts {
+            windows: &self.windows,
+            layers: &self.layers,
+        }
+    }
+
+    /// Follows a client that opens a popup from a window, a panel or another
+    /// popup.
+    pub(crate) fn add_popup(&mut self, surface: PopupSurface, parent: WlSurface) {
+        let host = self.popups.host_of(&parent);
+        let is_host = self.windows.is_window(&parent) || self.layers.is_panel(&parent);
+        match host.or(is_host.then_some(&parent)).cloned() {
+            Some(host) => self.popups.list.push(Popup {
                 surface,
                 parent,
-                window,
+                host,
                 has_grab: false,
             }),
             None => surface.send_popup_done(),
@@ -184,13 +219,13 @@ impl State {
 
     /// Follows a popup that its client closed or took the picture away from.
     pub(crate) fn remove_popup(&mut self, surface: &WlSurface) {
-        let Some(window) = self.popups.window_of(surface).cloned() else {
+        let Some(host) = self.popups.host_of(surface).cloned() else {
             return;
         };
         let list = &mut self.popups.list;
         list.retain(|popup| popup.surface.wl_surface() != surface);
         self.dismiss_popups(|popup| popup.parent == *surface);
-        self.change(&window);
+        self.change(&host);
     }
 
     /// Follows a commit of the main surface of a popup.
@@ -223,8 +258,8 @@ impl State {
         }
     }
 
-    /// Places the popups again that want to follow their windows.
-    pub(crate) fn follow_windows(&self) {
+    /// Places the popups again that want to follow what they belong to.
+    pub(crate) fn follow_hosts(&self) {
         for popup in &self.popups.list {
             let popup = &popup.surface;
             let positioner = popup.with_committed_state(|state| {
@@ -241,13 +276,13 @@ impl State {
     }
 
     /// Decides where a popup goes, so that it lies on the output that shows
-    /// its window. The client learns it with the next configure.
+    /// what it belongs to. The client learns it with the next configure.
     fn arrange(&self, popup: &PopupSurface, positioner: PositionerState) {
         let visible = self.popups.find(popup.wl_surface()).and_then(|popup| {
-            let (output, window) = self.windows.place(&popup.window)?;
+            let (output, host) = self.hosts().place(&popup.host)?;
             let mut screens = self.screens.iter();
             let size = screens.find(|screen| screen.id == output)?.bounds().size;
-            let parent = window + self.popups.offset(&popup.parent);
+            let parent = host + self.popups.offset(&popup.parent);
             let start = Point::default() - parent;
             Some(Rectangle::new(start, size.to_i32_floor()))
         });
@@ -275,8 +310,10 @@ impl State {
             return;
         }
         let is_first = top.is_none();
-        let has_focus = self.windows.focused() == Some(&popup.window);
-        if !is_on_top || !has_focus || !self.presses.has(serial, client.as_ref()) {
+        let is_free = self.layers.exclusive(&self.windows).is_none();
+        let may_focus =
+            self.holder() == Some(&popup.host) || (is_free && self.layers.is_panel(&popup.host));
+        if !is_on_top || !may_focus || !self.presses.has(serial, client.as_ref()) {
             debug!("a popup without a reason was refused");
             self.dismiss_popups(|popup| popup.surface.wl_surface() == surface);
             return;
@@ -286,14 +323,14 @@ impl State {
             popup.has_grab = true;
         }
         if is_first {
-            self.popups.focus = self.windows.focused().cloned();
+            self.popups.focus = self.holder().cloned();
         }
         self.let_pointer_go(client, SERIAL_COUNTER.next_serial());
     }
 
-    /// Closes all popups of a window.
-    pub(crate) fn dismiss_popups_of(&mut self, window: &WlSurface) {
-        self.dismiss_popups(|popup| popup.window == *window);
+    /// Closes all popups of a window or panel.
+    pub(crate) fn dismiss_popups_of(&mut self, host: &WlSurface) {
+        self.dismiss_popups(|popup| popup.host == *host);
     }
 
     /// Closes all popups with a grab.
@@ -301,9 +338,10 @@ impl State {
         self.dismiss_popups(|popup| popup.has_grab);
     }
 
-    /// Closes the popups with a grab when another window got the focus.
+    /// Closes the popups with a grab when another window or panel got the
+    /// keyboard.
     pub(crate) fn check_grabs(&mut self) {
-        let is_lost = self.popups.focus.as_ref() != self.windows.focused();
+        let is_lost = self.popups.focus.as_ref() != self.holder();
         if is_lost && self.popups.top().is_some() {
             self.dismiss_grabs();
         }

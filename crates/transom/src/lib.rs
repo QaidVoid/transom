@@ -9,6 +9,7 @@ mod feedback;
 pub mod gl;
 pub mod headless;
 mod keyboard;
+mod layers;
 pub mod log;
 mod memory;
 mod nested;

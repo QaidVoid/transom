@@ -394,8 +394,8 @@ impl State {
         }
     }
 
-    /// Closes the menus that are not below the pointer, and picks the window
-    /// that is.
+    /// Closes the menus that are not below the pointer, and picks the window or
+    /// panel that is.
     pub(crate) fn click(&mut self, now: Duration) {
         let hit = self.cursor.location().map(|location| self.hit(location));
         let owner = self.popups.owner();
@@ -410,6 +410,7 @@ impl State {
                 window: hit.window,
                 is_pressed: true,
             });
+            self.layers.focus(hit.panel.as_ref(), &self.windows);
             self.focus_keyboard();
         }
     }

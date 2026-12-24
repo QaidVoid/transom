@@ -28,10 +28,17 @@ pub(crate) struct Targets {
     regions: Vec<(RectangleKind, Rectangle<i32, Logical>)>,
 }
 
+/// What a surface belongs to in the end.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Owner {
+    Window(WindowId),
+    Panel(WlSurface),
+}
+
 #[derive(Debug)]
 enum Target {
     Surface {
-        window: WindowId,
+        owner: Owner,
         surface: WlSurface,
         origin: Point<f64, Logical>,
         size: Size<i32, Logical>,
@@ -55,6 +62,8 @@ enum Target {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Hit {
     pub(crate) window: Option<WindowId>,
+    /// The panel, when there is no window.
+    pub(crate) panel: Option<WlSurface>,
     /// The surface, and where it begins on the output.
     pub(crate) surface: Option<(WlSurface, Point<f64, Logical>)>,
 }
@@ -71,7 +80,7 @@ impl Targets {
     /// already. `at` is where the surface begins.
     pub(crate) fn add_surface(
         &mut self,
-        window: WindowId,
+        owner: &Owner,
         surface: &WlSurface,
         at: Point<i32, Physical>,
         part: Option<Rectangle<i32, Physical>>,
@@ -102,7 +111,7 @@ impl Targets {
                     start..self.regions.len()
                 });
                 self.list.push(Target::Surface {
-                    window,
+                    owner: owner.clone(),
                     surface: surface.clone(),
                     origin,
                     size,
@@ -128,7 +137,7 @@ impl Targets {
         for target in &self.list {
             match target {
                 Target::Surface {
-                    window,
+                    owner,
                     surface,
                     origin,
                     size,
@@ -141,8 +150,13 @@ impl Targets {
                         && self.takes(region.as_ref(), inside.to_i32_floor());
                     if is_hit {
                         let surface = can_be_seen(surface).then(|| (surface.clone(), *origin));
+                        let (window, panel) = match owner {
+                            Owner::Window(window) => (Some(*window), None),
+                            Owner::Panel(panel) => (None, Some(panel.clone())),
+                        };
                         return Hit {
-                            window: Some(*window),
+                            window,
+                            panel,
                             surface,
                         };
                     }
@@ -151,7 +165,7 @@ impl Targets {
                     if space.outside.contains(pixel) && !space.inside.contains(pixel) {
                         return Hit {
                             window: Some(*window),
-                            surface: None,
+                            ..Hit::default()
                         };
                     }
                 }
@@ -159,7 +173,7 @@ impl Targets {
                     if area.contains(pixel) {
                         return Hit {
                             window: *window,
-                            surface: None,
+                            ..Hit::default()
                         };
                     }
                 }

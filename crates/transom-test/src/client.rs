@@ -21,6 +21,7 @@ use wayland_client::{
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
+        wl_output::WlOutput,
         wl_pointer::{self, WlPointer},
         wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
@@ -64,6 +65,11 @@ use wayland_protocols::{
     },
 };
 
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor as Edges, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
+
 use crate::{KeyEvent, KeyModifiers, Place, PointerEvent, keyboard::Keyboard, pointer::Pointer};
 
 /// Identifies a window of a [`Client`].
@@ -73,6 +79,29 @@ pub struct Window(usize);
 /// Identifies a popup of a [`Client`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Popup(usize);
+
+/// Identifies a panel of a [`Client`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Panel(usize);
+
+/// What a client wants a panel to be.
+#[derive(Debug, Clone, Copy)]
+pub struct PanelWish {
+    /// The layer in which it lies.
+    pub layer: Layer,
+    /// Width and height, where zero means as much as there is.
+    pub size: (u32, u32),
+    /// The edges of the output that it touches.
+    pub edges: Edges,
+    /// The space that it wants for itself.
+    pub zone: i32,
+    /// The edge at which it wants that space, if its edges do not say it.
+    pub zone_edge: Option<Edges>,
+    /// The distance from the upper, right, lower and left edge.
+    pub margins: [i32; 4],
+    /// When it wants the keyboard.
+    pub keyboard: KeyboardInteractivity,
+}
 
 /// Where a client wants a popup, relative to the window or popup that it
 /// belongs to.
@@ -645,21 +674,153 @@ impl Client {
         parent.child = Some((surface, role));
     }
 
+    /// Opens a panel on an output, which is counted from the first one, or on
+    /// one that the compositor chooses. The compositor answers with a size.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer panels.
+    pub fn open_panel(&mut self, output: Option<usize>, wish: PanelWish) -> Panel {
+        let handle = self.queue.handle();
+        let panel = Panel(self.state.panels.len());
+        let globals = &self.state.globals;
+        let surface = bound(&globals.compositor).create_surface(&handle, ());
+        let role = bound(&globals.layers).get_layer_surface(
+            &surface,
+            output.map(|output| &globals.outputs[output]),
+            wish.layer,
+            "test".to_owned(),
+            &handle,
+            panel,
+        );
+        self.state.panels.push(PanelState {
+            surface,
+            role,
+            layer: wish.layer,
+            configures: Vec::new(),
+            acknowledged: None,
+            is_closed: false,
+            frames: 0,
+        });
+        self.change_panel(panel, wish);
+        panel
+    }
+
+    /// Says something else about a panel.
+    pub fn change_panel(&mut self, panel: Panel, wish: PanelWish) {
+        let panel = &mut self.state.panels[panel.0];
+        let role = &panel.role;
+        role.set_size(wish.size.0, wish.size.1);
+        role.set_anchor(wish.edges);
+        role.set_exclusive_zone(wish.zone);
+        if let Some(edge) = wish.zone_edge {
+            role.set_exclusive_edge(edge);
+        }
+        let [top, right, bottom, left] = wish.margins;
+        role.set_margin(top, right, bottom, left);
+        role.set_keyboard_interactivity(wish.keyboard);
+        if std::mem::replace(&mut panel.layer, wish.layer) != wish.layer {
+            role.set_layer(wish.layer);
+        }
+        panel.surface.commit();
+    }
+
+    /// Accepts the size of a panel and fills it with one color.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor has not sent a configure.
+    pub fn draw_panel(&mut self, panel: Panel, color: [u8; 3]) {
+        let size = self.panel_size(panel).expect("the panel has a size");
+        self.draw_panel_as(panel, size, color);
+    }
+
+    /// Accepts the size of a panel and fills another one with one color.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor has not sent a configure.
+    pub fn draw_panel_as(&mut self, panel: Panel, (width, height): (i32, i32), color: [u8; 3]) {
+        let handle = self.queue.handle();
+        let id = panel;
+        let panel = &mut self.state.panels[id.0];
+        let (serial, _) = *panel.configures.last().expect("the panel has a size");
+        if panel.acknowledged.replace(serial) != Some(serial) {
+            panel.role.ack_configure(serial);
+        }
+        let mut picture = Pixels::new(width, height);
+        picture.fill((0, 0), (width, height), color);
+        let buffer = picture.buffer(bound(&self.state.globals.shm), &handle);
+        panel.surface.attach(Some(&buffer), 0, 0);
+        panel.surface.damage_buffer(0, 0, width, height);
+        panel.surface.frame(&handle, id);
+        panel.surface.commit();
+    }
+
+    /// The last size that the compositor gave a panel.
+    pub fn panel_size(&self, panel: Panel) -> Option<(i32, i32)> {
+        Some(self.state.panels[panel.0].configures.last()?.1)
+    }
+
+    /// How often the compositor gave a panel a size.
+    pub fn panel_sizes(&self, panel: Panel) -> usize {
+        self.state.panels[panel.0].configures.len()
+    }
+
+    /// How often a panel was asked to draw again.
+    pub fn panel_frames(&self, panel: Panel) -> usize {
+        self.state.panels[panel.0].frames
+    }
+
+    /// Whether the compositor closed a panel.
+    pub fn is_closed(&self, panel: Panel) -> bool {
+        self.state.panels[panel.0].is_closed
+    }
+
+    /// Takes the picture of a panel away.
+    pub fn hide_panel(&mut self, panel: Panel) {
+        let place = Place::Panel(panel);
+        self.state.keyboard.forget(place);
+        self.state.pointer.forget(place);
+        let surface = &self.state.panels[panel.0].surface;
+        surface.attach(None, 0, 0);
+        surface.commit();
+    }
+
+    /// Closes a panel together with its surface.
+    pub fn destroy_panel(&mut self, panel: Panel) {
+        let place = Place::Panel(panel);
+        self.state.keyboard.forget(place);
+        self.state.pointer.forget(place);
+        let panel = &self.state.panels[panel.0];
+        panel.role.destroy();
+        panel.surface.destroy();
+    }
+
     /// Opens a popup. With `press`, it asks for the keyboard and gives this
     /// number of a key or button as the reason.
     pub fn open_popup(&mut self, parent: Place, position: Position, press: Option<u32>) -> Popup {
         let handle = self.queue.handle();
         let popup = Popup(self.state.popups.len());
         let globals = &self.state.globals;
+        let state = &self.state;
+        let host = match parent {
+            Place::Panel(panel) => Some(&state.panels[panel.0].role),
+            _ => None,
+        };
         let parent = match parent {
-            Place::Popup(parent) => &self.state.popups[parent.0].role,
-            Place::Main(window) | Place::Child(window) => &self.state.windows[window.0].role,
+            Place::Popup(parent) => Some(&state.popups[parent.0].role),
+            Place::Main(window) | Place::Child(window) => Some(&state.windows[window.0].role),
+            Place::Panel(_) => None,
         };
         let surface = bound(&globals.compositor).create_surface(&handle, ());
         let role = bound(&globals.shell).get_xdg_surface(&surface, &handle, popup);
         let positioner = self.positioner(position);
-        let menu = role.get_popup(Some(parent), &positioner, &handle, popup);
+        let menu = role.get_popup(parent, &positioner, &handle, popup);
         positioner.destroy();
+        if let Some(host) = host {
+            host.get_popup(&menu);
+        }
         if let Some(press) = press {
             menu.grab(bound(&globals.seat), press);
         }
@@ -927,6 +1088,7 @@ struct State {
     globals: Globals,
     windows: Vec<WindowState>,
     popups: Vec<PopupState>,
+    panels: Vec<PanelState>,
     buffers: Vec<Shared>,
     registry: Option<WlRegistry>,
     offers: Vec<Offer>,
@@ -934,7 +1096,8 @@ struct State {
     pointer: Pointer,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
-    /// The newest version of the window protocol that this client knows.
+    /// The newest version of the protocols for windows and panels that this
+    /// client knows.
     shell_version: u32,
     is_frozen: bool,
     may_be_lost: bool,
@@ -972,7 +1135,12 @@ impl State {
                 }
             })
         };
-        popup.map(|(id, _)| Place::Popup(id)).or_else(window)
+        let mut panels = (0..).map(Panel).zip(&self.panels);
+        let panel = panels.find(|(_, panel)| panel.surface == *surface);
+        let popup = popup.map(|(id, _)| Place::Popup(id));
+        popup
+            .or(panel.map(|(id, _)| Place::Panel(id)))
+            .or_else(window)
     }
 }
 
@@ -990,6 +1158,8 @@ struct Globals {
     shapes: Option<WpCursorShapeManagerV1>,
     subcompositor: Option<WlSubcompositor>,
     inhibitors: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    layers: Option<ZwlrLayerShellV1>,
+    outputs: Vec<WlOutput>,
 }
 
 #[derive(Debug)]
@@ -1025,6 +1195,18 @@ struct PopupState {
     acknowledged: Option<u32>,
     token: Option<u32>,
     is_dismissed: bool,
+    frames: usize,
+}
+
+#[derive(Debug)]
+struct PanelState {
+    surface: WlSurface,
+    role: ZwlrLayerSurfaceV1,
+    layer: Layer,
+    /// The numbers of the configures with their sizes.
+    configures: Vec<(u32, (i32, i32))>,
+    acknowledged: Option<u32>,
+    is_closed: bool,
     frames: usize,
 }
 
@@ -1113,6 +1295,11 @@ impl Dispatch<WlRegistry, ()> for State {
         } else if interface == XdgWmBase::interface().name {
             let version = version.min(state.shell_version);
             globals.shell = Some(registry.bind(name, version, handle, ()));
+        } else if interface == ZwlrLayerShellV1::interface().name {
+            let version = version.min(state.shell_version);
+            globals.layers = Some(registry.bind(name, version, handle, ()));
+        } else if interface == WlOutput::interface().name {
+            globals.outputs.push(registry.bind(name, 1, handle, ()));
         } else if interface == ZwpLinuxDmabufV1::interface().name {
             globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
         } else if interface == WpPresentation::interface().name {
@@ -1253,6 +1440,45 @@ impl Dispatch<XdgPopup, Popup> for State {
             }
             _ => {}
         }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, Panel> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        panel: &Panel,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let panel = &mut state.panels[panel.0];
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                let length = |length: u32| i32::try_from(length).expect("a size can be used");
+                let size = (length(width), length(height));
+                panel.configures.push((serial, size));
+            }
+            zwlr_layer_surface_v1::Event::Closed => panel.is_closed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, Panel> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        panel: &Panel,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.panels[panel.0].frames += 1;
     }
 }
 
@@ -1400,6 +1626,8 @@ delegate_noop!(State: WpCursorShapeDeviceV1);
 delegate_noop!(State: WpCursorShapeManagerV1);
 delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(State: WlShmPool);
+delegate_noop!(State: ZwlrLayerShellV1);
+delegate_noop!(State: ignore WlOutput);
 delegate_noop!(State: WpSecurityContextManagerV1);
 delegate_noop!(State: WpSecurityContextV1);
 delegate_noop!(State: ignore WlBuffer);

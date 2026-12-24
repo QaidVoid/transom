@@ -16,7 +16,17 @@ use crate::render::Element;
 /// What all outputs show.
 #[derive(Debug, Default)]
 pub(crate) struct Scene {
-    pub(crate) outputs: Vec<(OutputId, Vec<Shown>)>,
+    pub(crate) outputs: Vec<View>,
+}
+
+/// What one output shows.
+#[derive(Debug)]
+pub(crate) struct View {
+    pub(crate) output: OutputId,
+    /// The windows from the lowest to the highest.
+    pub(crate) shown: Vec<Shown>,
+    /// Whether one of them is fullscreen.
+    pub(crate) is_covered: bool,
 }
 
 /// A window that can be seen.
@@ -34,22 +44,30 @@ pub(crate) struct Shown {
 impl Scene {
     /// The windows of an output, from the lowest to the highest.
     pub(crate) fn on(&self, output: OutputId) -> &[Shown] {
-        let mut outputs = self.outputs.iter();
-        let shown = outputs.find(|(id, _)| *id == output);
-        shown.map_or(&[], |(_, shown)| shown)
+        self.view(output).map_or(&[], |view| &view.shown)
+    }
+
+    /// Whether a fullscreen window covers an output.
+    pub(crate) fn is_covered(&self, output: OutputId) -> bool {
+        self.view(output).is_some_and(|view| view.is_covered)
+    }
+
+    fn view(&self, output: OutputId) -> Option<&View> {
+        self.outputs.iter().find(|view| view.output == output)
     }
 
     pub(crate) fn windows(&self) -> impl Iterator<Item = WindowId> {
-        let shown = self.outputs.iter().flat_map(|(_, shown)| shown);
+        let shown = self.outputs.iter().flat_map(|view| &view.shown);
         shown.map(|shown| shown.placement.window)
     }
 
     /// Shows a window above all others on some outputs and nowhere else.
     pub(crate) fn lift(&mut self, window: &Shown, is_on: impl Fn(OutputId) -> bool) {
-        for (output, shown) in &mut self.outputs {
-            shown.retain(|other| other.placement.window != window.placement.window);
-            if is_on(*output) {
-                shown.push(window.clone());
+        for view in &mut self.outputs {
+            let is_other = |other: &Shown| other.placement.window != window.placement.window;
+            view.shown.retain(is_other);
+            if is_on(view.output) {
+                view.shown.push(window.clone());
             }
         }
     }
@@ -57,10 +75,10 @@ impl Scene {
     /// Where a window is shown. One that the user moves across outputs is on
     /// several.
     pub(crate) fn find(&self, window: WindowId) -> Option<(OutputId, &Shown)> {
-        self.outputs.iter().find_map(|(output, shown)| {
-            let mut shown = shown.iter();
+        self.outputs.iter().find_map(|view| {
+            let mut shown = view.shown.iter();
             let shown = shown.find(|shown| shown.placement.window == window)?;
-            Some((*output, shown))
+            Some((view.output, shown))
         })
     }
 }
