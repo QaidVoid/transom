@@ -36,6 +36,13 @@ struct Config {
   startup:               List<Str> = []
   ## Environment variables for every program that Transom starts.
   env:                   Map<Str, Str> = {}
+  ## Whether only the programs that list `protocols` may use privileged ones.
+  ## Otherwise every program outside of a sandbox may. This stops mistakes and
+  ## curious programs, but not a hostile one that runs outside of a sandbox.
+  strict_protocols:      Bool = false
+  ## The privileged protocols that programs in a sandbox may use. Without a
+  ## grant they may use none.
+  sandbox_grants:        List<SandboxGrant> = []
 
   check len(toSet(map(values(self.workspaces), fn(w: FixedWorkspace) = w.number))) == len(
     self.workspaces,
@@ -162,8 +169,19 @@ struct Mode {
 struct Program {
   ## The program and its arguments.
   command:   List<Str> where nonEmpty
-  ## The privileged protocols that it may use.
-  protocols: Set<Protocol> = []
+  ## The privileged protocols that it may use, and no others. Without this, the
+  ## program is treated like one that Transom did not start.
+  protocols: Option<Set<Protocol>>
+}
+
+## What a program in a sandbox may use. Both names are those that the sandbox
+## itself gives, such as `org.flatpak` and `com.obsproject.Studio`.
+struct SandboxGrant {
+  engine:    Str where nonEmpty
+  app_id:    Str where nonEmpty
+  protocols: Set<Protocol>
+
+  check !contains(self.protocols, security_context) : "a program in a sandbox cannot make connections for others"
 }
 
 ## A protocol that lets a program see or control more than its own windows.

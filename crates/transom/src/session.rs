@@ -32,6 +32,7 @@ use crate::{
     programs::{self, Programs},
     render::DrawError,
     socket,
+    trust::{Origin, Trust},
 };
 
 /// The output of a session without a display.
@@ -135,7 +136,7 @@ pub fn run(options: Options) -> Result<(), Error> {
     let connections = Generic::new(socket, Interest::READ, Mode::Level);
     insert(&handle, connections, |_, socket, compositor| {
         while let Some(stream) = socket.accept()? {
-            if let Err(error) = compositor.connect(stream) {
+            if let Err(error) = compositor.connect(stream, Origin::Ordinary) {
                 warn!(%error, "a client could not connect");
             }
         }
@@ -249,11 +250,12 @@ fn load_config(
     let (sender, receiver) = channel::channel();
     let event_loop = handle.clone();
     let mut socket = Some(socket);
-    insert(handle, receiver, move |event, (), _| {
+    insert(handle, receiver, move |event, (), compositor| {
         let (Event::Msg(config), Some(socket)) = (event, socket.take()) else {
             return;
         };
-        start_programs(config, socket, &command, event_loop.clone());
+        compositor.trust(Trust::from(&config));
+        start_programs(compositor, config, socket, &command, event_loop.clone());
     })?;
     match path.filter(|path| exists(path)) {
         Some(path) => {
@@ -282,6 +284,7 @@ fn exists(path: &Path) -> bool {
 }
 
 fn start_programs(
+    compositor: &mut Compositor,
     config: Config,
     socket: String,
     command: &[String],
@@ -290,7 +293,7 @@ fn start_programs(
     let programs = Programs::new(socket, config.env, event_loop);
     for name in &config.startup {
         if let Some(program) = config.programs.get(name) {
-            programs.start(&program.command);
+            programs.start_named(compositor, name, program);
         }
     }
     programs.start(command);

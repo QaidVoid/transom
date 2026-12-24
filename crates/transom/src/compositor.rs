@@ -18,18 +18,18 @@ use smithay::{
         egl::EGLDevice,
         renderer::{ImportDma, gles::GlesRenderer, utils::on_commit_buffer_handler},
     },
-    delegate_dispatch2,
     output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            Client, Display, DisplayHandle, Resource,
-            backend::{ClientData, GlobalId},
+            Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
+            backend::{ClientData, ClientId, GlobalId},
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
     utils::{Physical, Serial, Size},
     wayland::{
+        Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
         compositor::{
             BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
@@ -42,6 +42,10 @@ use smithay::{
         },
         output::OutputHandler,
         presentation::PresentationState,
+        security_context::{
+            SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
+            SecurityContextState,
+        },
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
@@ -50,13 +54,14 @@ use smithay::{
         viewporter::ViewporterState,
     },
 };
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 use crate::{
     backend::Backend,
     feedback,
     render::{self, DrawError, Surfaces},
     screen::{OutputId, Screen},
+    trust::{self, Origin, Pass, Trust},
 };
 
 /// How long an output is still known to clients that did not notice that it is
@@ -87,6 +92,7 @@ impl Compositor {
         SinglePixelBufferState::new::<State>(&handle);
         ViewporterState::new::<State>(&handle);
         PresentationState::new::<State>(&handle, MONOTONIC);
+        SecurityContextState::new::<State, _>(&handle, |_| true);
         let state = State {
             compositor: CompositorState::new::<State>(&handle),
             shell: XdgShellState::new::<State>(&handle),
@@ -96,6 +102,7 @@ impl Compositor {
             event_loop,
             screens: Vec::new(),
             next_output: 1,
+            trust: trust::Rules::new(),
             leaving: Vec::new(),
             windows: Vec::new(),
         };
@@ -138,16 +145,26 @@ impl Compositor {
         state.move_windows(Some(id), next);
     }
 
-    /// Adds the client at the other end of `stream`.
+    /// Adds the client at the other end of `stream`, which comes from `origin`.
     ///
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect(&mut self, stream: UnixStream) -> io::Result<()> {
+    pub fn connect(&mut self, stream: UnixStream, origin: Origin) -> io::Result<()> {
+        let client = ClientState {
+            compositor: CompositorClientState::default(),
+            pass: self.state.trust.pass(origin),
+        };
         self.display
             .handle()
-            .insert_client(stream, Arc::new(ClientState::default()))?;
+            .insert_client(stream, Arc::new(client))?;
         Ok(())
+    }
+
+    /// Changes who may use privileged protocols. Until this is called for the
+    /// first time, nobody may.
+    pub fn trust(&mut self, trust: Trust) {
+        self.state.trust.set(trust);
     }
 
     /// Something that can be read when requests have arrived.
@@ -289,6 +306,7 @@ struct State {
     event_loop: LoopHandle<'static, Compositor>,
     screens: Vec<Screen>,
     next_output: u32,
+    trust: trust::Rules,
     leaving: Vec<(Duration, GlobalId)>,
     windows: Vec<Window>,
 }
@@ -404,9 +422,10 @@ fn client_state(client: &Client) -> &CompositorClientState {
         .compositor
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ClientState {
     compositor: CompositorClientState,
+    pass: Pass,
 }
 
 impl ClientData for ClientState {}
@@ -525,4 +544,60 @@ impl XdgShellHandler for State {
     }
 }
 
-delegate_dispatch2!(State);
+impl SecurityContextHandler for State {
+    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
+        let origin = Origin::Sandbox {
+            engine: context.sandbox_engine,
+            app_id: context.app_id,
+        };
+        info!(?origin, "a sandbox can connect programs");
+        let source = self
+            .event_loop
+            .insert_source(source, move |stream, (), compositor| {
+                if let Err(error) = compositor.connect(stream, origin.clone()) {
+                    warn!(%error, "a program in a sandbox could not connect");
+                }
+            });
+        if let Err(error) = source {
+            warn!(%error, "a sandbox cannot connect programs");
+        }
+    }
+}
+
+impl<I: Resource, D: Dispatch2<I, Self>> Dispatch<I, D> for State {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        resource: &I,
+        request: I::Request,
+        data: &D,
+        handle: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        data.request(state, client, resource, request, handle, init);
+    }
+
+    fn destroyed(state: &mut Self, client: ClientId, resource: &I, data: &D) {
+        data.destroyed(state, client, resource);
+    }
+}
+
+/// Every global of every protocol goes through here, so this is the one place
+/// that decides who sees it.
+impl<I: Resource, D: GlobalDispatch2<I, Self>> GlobalDispatch<I, D> for State {
+    fn bind(
+        state: &mut Self,
+        handle: &DisplayHandle,
+        client: &Client,
+        resource: New<I>,
+        data: &D,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        data.bind(state, handle, client, resource, init);
+    }
+
+    fn can_view(client: Client, data: &D) -> bool {
+        let state = client.get_data::<ClientState>();
+        state.is_some_and(|state| state.pass.admits(I::interface().name)) && data.can_view(&client)
+    }
+}

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 rustix.workspace = true
 transom.workspace = true
+transom-config.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 

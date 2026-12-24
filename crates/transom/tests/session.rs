@@ -1,7 +1,7 @@
 //! Runs the program itself, without a display and in directories of its own.
 
 use std::{
-    fs,
+    env, fs,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -230,6 +230,50 @@ fn a_program_that_ended_does_not_stay_as_a_zombie() {
     let _session = home.start(&["--", "sh", "-c", &script]);
     let status = PathBuf::from(format!("/proc/{}", home.line("pid")));
     wait_for("the program to vanish", || (!status.exists()).then_some(()));
+}
+
+/// The variable that turns the next test into a program of another one.
+const WITNESS: &str = "TRANSOM_TEST_WITNESS";
+
+/// Checks nothing by itself. The test after it lets a session run it, and it
+/// writes down what the compositor offers to it.
+#[test]
+fn a_witness_of_the_session() {
+    let Some(path) = env::var_os(WITNESS) else {
+        return;
+    };
+    let connection = Connection::connect_to_env().expect("the compositor accepts it");
+    let (globals, _) = registry_queue_init::<Registry>(&connection).expect("it answers");
+    let globals = globals.contents().clone_list();
+    let names: Vec<_> = globals.into_iter().map(|global| global.interface).collect();
+    fs::write(path, names.join(" ") + "\n").expect("the file can be written");
+}
+
+#[test]
+fn only_the_named_program_gets_the_protocols_that_it_lists() {
+    let home = Home::new("named");
+    let witness = env::current_exe().expect("the test has a path");
+    let config = home.write(
+        "my.stav",
+        &format!(
+            r#"
+            strict_protocols = true
+            env {{ {WITNESS} = "{}" }}
+            program engine {{
+              command = ["{}", "--exact", "a_witness_of_the_session"],
+              protocols = [security_context],
+            }}
+            startup = ["engine"]
+            "#,
+            home.0.join("seen").display(),
+            witness.display(),
+        ),
+    );
+    let _session = home.start(&["--config", config.to_str().expect("the path is text")]);
+    let privileged = "wp_security_context_manager_v1";
+    assert!(home.line("seen").contains(privileged));
+    let others = offers(&home.socket("wayland-1"));
+    assert!(!others.iter().any(|offer| offer == privileged));
 }
 
 #[test]

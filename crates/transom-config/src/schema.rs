@@ -15,7 +15,7 @@ use transom_core::{
 use crate::{
     action,
     binds::{self, SourceBind, SourceModKey, SourceMode},
-    config::{Config, Program},
+    config::{Config, Program, SandboxGrant},
     keys::Modifiers,
     rules,
 };
@@ -36,6 +36,8 @@ pub(crate) struct Source {
     programs: BTreeMap<String, Program>,
     startup: Vec<String>,
     env: BTreeMap<String, String>,
+    strict_protocols: bool,
+    sandbox_grants: Vec<SandboxGrant>,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +166,8 @@ impl Source {
             programs: source.programs,
             startup: source.startup,
             env: source.env,
+            strict_protocols: source.strict_protocols,
+            sandbox_grants: source.sandbox_grants,
         })
     }
 }

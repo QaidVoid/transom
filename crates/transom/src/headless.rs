@@ -15,6 +15,7 @@ use crate::{
     memory::Memory,
     render,
     screen::Screen,
+    trust::{Origin, Trust},
 };
 
 pub use crate::{
@@ -116,13 +117,19 @@ impl Headless {
         self.compositor.remove_output(output, now);
     }
 
-    /// Adds the client at the other end of `stream`.
+    /// Adds the client at the other end of `stream`, which comes from `origin`.
     ///
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect(&mut self, stream: UnixStream) -> Result<(), Error> {
-        Ok(self.compositor.connect(stream)?)
+    pub fn connect(&mut self, stream: UnixStream, origin: Origin) -> Result<(), Error> {
+        Ok(self.compositor.connect(stream, origin)?)
+    }
+
+    /// Changes who may use privileged protocols. Until this is called for the
+    /// first time, nobody may.
+    pub fn trust(&mut self, trust: Trust) {
+        self.compositor.trust(trust);
     }
 
     /// Does everything there is to do at the time `now`. Returns the number of

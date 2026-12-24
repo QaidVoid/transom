@@ -14,3 +14,4 @@ mod schedule;
 mod screen;
 pub mod session;
 mod socket;
+pub mod trust;

@@ -4,18 +4,23 @@ use std::{
     collections::BTreeMap,
     io,
     num::NonZeroU64,
-    os::unix::process::CommandExt,
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::CommandExt},
+    },
     process::{Command, Stdio},
 };
 
 use calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
 use rustix::{
+    io::{FdFlags, fcntl_setfd},
     process::{Pid, PidfdFlags, pidfd_open},
     thread::set_current_timer_slack,
 };
 use tracing::{info, warn};
+use transom_config::Program;
 
-use crate::compositor::Compositor;
+use crate::{compositor::Compositor, trust::Origin};
 
 /// What every program that the compositor starts has in common.
 #[derive(Debug)]
@@ -45,23 +50,57 @@ impl Programs {
         let [program, arguments @ ..] = command else {
             return;
         };
-        match self.spawn(program, arguments) {
+        self.report(program, self.spawn(program, arguments, None));
+    }
+
+    /// Starts a program of the configuration. When it lists the protocols that
+    /// it may use, it gets a connection of its own, so that nobody else can
+    /// pretend to be it.
+    pub(crate) fn start_named(&self, compositor: &mut Compositor, name: &str, program: &Program) {
+        let [command, arguments @ ..] = program.command.as_slice() else {
+            return;
+        };
+        let connection = program
+            .protocols
+            .is_some()
+            .then(|| connection(compositor, name));
+        let pid = match connection.transpose() {
+            Ok(theirs) => self.spawn(command, arguments, theirs),
+            Err(error) => Err(error),
+        };
+        self.report(command, pid);
+    }
+
+    fn report(&self, program: &str, pid: io::Result<u32>) {
+        match pid {
             Ok(pid) => info!(program, pid, "started a program"),
             Err(error) => warn!(program, %error, "a program could not be started"),
         }
     }
 
-    fn spawn(&self, program: &str, arguments: &[String]) -> io::Result<u32> {
-        wake_on_time(false)?;
-        let child = Command::new(program)
+    /// `connection` stays open in the program, which uses it instead of the
+    /// socket.
+    fn spawn(
+        &self,
+        program: &str,
+        arguments: &[String],
+        connection: Option<UnixStream>,
+    ) -> io::Result<u32> {
+        let mut command = Command::new(program);
+        command
             .args(arguments)
             .envs(&self.environment)
             .env("WAYLAND_DISPLAY", &self.socket)
             .env_remove("WAYLAND_SOCKET")
             .env_remove("DISPLAY")
             .stdin(Stdio::null())
-            .process_group(0)
-            .spawn();
+            .process_group(0);
+        if let Some(connection) = &connection {
+            fcntl_setfd(connection, FdFlags::empty())?;
+            command.env("WAYLAND_SOCKET", connection.as_raw_fd().to_string());
+        }
+        wake_on_time(false)?;
+        let child = command.spawn();
         wake_on_time(true)?;
         let mut child = child?;
         let pid = child.id();
@@ -77,6 +116,14 @@ impl Programs {
             .map_err(io::Error::other)?;
         Ok(pid)
     }
+}
+
+/// Makes a connection that only the program with this name uses, and returns the
+/// end of the program.
+fn connection(compositor: &mut Compositor, name: &str) -> io::Result<UnixStream> {
+    let (ours, theirs) = UnixStream::pair()?;
+    compositor.connect(ours, Origin::Program(name.to_owned()))?;
+    Ok(theirs)
 }
 
 /// Whether timers of the calling thread fire without the delay of about 50 us

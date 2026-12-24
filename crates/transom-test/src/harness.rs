@@ -7,7 +7,9 @@ use std::{
 use transom::{
     gl::Device,
     headless::{Counts, Headless, OutputId, Picture, VirtualOutput},
+    trust::{Origin, Trust},
 };
+use transom_config::Config;
 
 use crate::Client;
 
@@ -48,6 +50,7 @@ impl Harness {
     pub fn on_device(output: VirtualOutput, device: &Device) -> Self {
         let mut compositor = Headless::new(device)
             .unwrap_or_else(|error| panic!("the compositor did not start: {error}"));
+        compositor.trust(Trust::from(&Config::default()));
         Self {
             output: compositor.add_output(output),
             compositor,
@@ -90,17 +93,40 @@ impl Harness {
         self.compositor.counts(output).expect("the output exists")
     }
 
-    /// Connects a new client.
+    /// Uses another configuration than the built-in one.
+    pub fn configure(&mut self, config: &Config) {
+        self.compositor.trust(Trust::from(config));
+    }
+
+    /// Connects a new client, which is an ordinary program.
     ///
     /// # Panics
     ///
     /// Panics when the client cannot connect.
     pub fn connect(&mut self) -> ClientId {
+        self.connect_from(Origin::Ordinary)
+    }
+
+    /// Connects a new client that comes from `origin`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the client cannot connect.
+    pub fn connect_from(&mut self, origin: Origin) -> ClientId {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
         self.compositor
-            .connect(theirs)
+            .connect(theirs, origin)
             .expect("the compositor accepts a client");
-        self.clients.push(Client::new(ours));
+        self.add(ours)
+    }
+
+    /// Adds a client that has connected by itself.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the client is disconnected.
+    pub fn add(&mut self, stream: UnixStream) -> ClientId {
+        self.clients.push(Client::new(stream));
         self.settle();
         ClientId(self.clients.len() - 1)
     }

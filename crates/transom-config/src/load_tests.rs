@@ -14,7 +14,7 @@ use transom_core::{
 use super::*;
 use crate::{
     binds::{Bind, Binds, Command, Mode},
-    config::{Program, Protocol},
+    config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
 };
 use xkbcommon::xkb::Keysym;
@@ -96,11 +96,15 @@ fn every_setting_reaches_the_model() {
         program sound { command = ["sound"] }
         startup = ["sound", "bar"]
         env { EDITOR = "vi" }
+        strict_protocols = true
+        sandbox_grants = [
+          { engine = "org.flatpak", app_id = "org.example.Recorder", protocols = [capture] },
+        ]
         "#,
     );
-    let program = |command: &[&str], protocols: &[Protocol]| Program {
+    let program = |command: &[&str], protocols: Option<&[Protocol]>| Program {
         command: command.iter().copied().map(Into::into).collect(),
-        protocols: protocols.iter().copied().collect(),
+        protocols: protocols.map(|protocols| protocols.iter().copied().collect()),
     };
     let expected = Config {
         settings: Settings {
@@ -186,13 +190,19 @@ fn every_setting_reaches_the_model() {
                 "bar".into(),
                 program(
                     &["bar", "--top"],
-                    &[Protocol::Capture, Protocol::LayerShell],
+                    Some(&[Protocol::Capture, Protocol::LayerShell]),
                 ),
             ),
-            ("sound".into(), program(&["sound"], &[])),
+            ("sound".into(), program(&["sound"], None)),
         ]),
         startup: vec!["sound".into(), "bar".into()],
         env: BTreeMap::from([("EDITOR".into(), "vi".into())]),
+        strict_protocols: true,
+        sandbox_grants: vec![SandboxGrant {
+            engine: "org.flatpak".into(),
+            app_id: "org.example.Recorder".into(),
+            protocols: BTreeSet::from([Protocol::Capture]),
+        }],
     };
     assert_eq!(config, expected);
 }
@@ -216,9 +226,10 @@ fn every_choice_of_a_setting_can_be_made() {
 
     let names = variants("Protocol").join(", ");
     let text = format!("program all {{ command = [\"all\"], protocols = [{names}] }}");
+    let protocols = valid(&text).programs["all"].protocols.clone();
     assert_eq!(
-        valid(&text).programs["all"].protocols.len(),
-        variants("Protocol").len()
+        protocols.map(|it| it.len()),
+        Some(variants("Protocol").len())
     );
 }
 

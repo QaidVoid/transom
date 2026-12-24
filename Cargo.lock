@@ -1685,6 +1685,7 @@ dependencies = [
  "rustix 1.1.7",
  "smithay",
  "transom",
+ "transom-config",
  "wayland-client",
  "wayland-protocols",
 ]

@@ -23,6 +23,22 @@ pub struct Config {
     pub startup: Vec<String>,
     /// Environment variables for every started program.
     pub env: BTreeMap<String, String>,
+    /// Whether only programs that list their protocols may use privileged ones.
+    pub strict_protocols: bool,
+    /// The privileged protocols that programs in a sandbox may use.
+    pub sandbox_grants: Vec<SandboxGrant>,
+}
+
+/// What a program in a sandbox may use.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxGrant {
+    /// The name of the sandbox engine.
+    pub engine: String,
+    /// The name that the engine gives to the application.
+    pub app_id: String,
+    /// The privileged protocols that it may use.
+    pub protocols: BTreeSet<Protocol>,
 }
 
 /// A program that Transom starts.
@@ -31,8 +47,9 @@ pub struct Config {
 pub struct Program {
     /// The program and its arguments, at least one.
     pub command: Vec<String>,
-    /// The privileged protocols that it may use.
-    pub protocols: BTreeSet<Protocol>,
+    /// The only privileged protocols that it may use. Without them, it is
+    /// treated like a program that Transom did not start.
+    pub protocols: Option<BTreeSet<Protocol>>,
 }
 
 /// A protocol that lets a program see or control more than its own windows.

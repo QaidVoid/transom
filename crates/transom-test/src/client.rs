@@ -1,9 +1,11 @@
 use std::{
+    collections::BTreeSet,
+    error::Error,
     fs::File,
     io::{self, Write},
     os::{
         fd::{AsFd, OwnedFd},
-        unix::net::UnixStream,
+        unix::net::{UnixListener, UnixStream},
     },
     time::Duration,
 };
@@ -32,6 +34,10 @@ use wayland_protocols::{
         presentation_time::client::{
             wp_presentation::WpPresentation,
             wp_presentation_feedback::{self, WpPresentationFeedback},
+        },
+        security_context::v1::client::{
+            wp_security_context_manager_v1::WpSecurityContextManagerV1,
+            wp_security_context_v1::WpSecurityContextV1,
         },
     },
     xdg::shell::client::{
@@ -98,37 +104,48 @@ impl Client {
     pub(crate) fn new(stream: UnixStream) -> Self {
         let connection = Connection::from_socket(stream).expect("the socket is connected");
         let queue = connection.new_event_queue();
-        connection.display().get_registry(&queue.handle(), ());
+        let registry = connection.display().get_registry(&queue.handle(), ());
         Self {
             connection,
             queue,
-            state: State::default(),
+            state: State {
+                registry: Some(registry),
+                ..State::default()
+            },
         }
     }
 
     /// Sends pending requests and handles the events that have arrived.
     /// Returns the number of events and never waits.
     pub(crate) fn exchange(&mut self) -> usize {
-        let mut events = self.handle_events();
-        self.connection.flush().unwrap_or_else(|e| self.fail(&e));
+        if self.state.is_lost {
+            return 0;
+        }
+        match self.try_exchange() {
+            Ok(events) => events,
+            Err(_) if self.state.may_be_lost => {
+                self.state.is_lost = true;
+                0
+            }
+            Err(error) => self.fail(&*error),
+        }
+    }
+
+    fn try_exchange(&mut self) -> Result<usize, Box<dyn Error>> {
+        let mut events = self.queue.dispatch_pending(&mut self.state)?;
+        self.connection.flush()?;
         if let Some(guard) = self.queue.prepare_read() {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => self.fail(&e),
+                Err(e) => return Err(e.into()),
             }
         }
-        events += self.handle_events();
-        events
+        events += self.queue.dispatch_pending(&mut self.state)?;
+        Ok(events)
     }
 
-    fn handle_events(&mut self) -> usize {
-        self.queue
-            .dispatch_pending(&mut self.state)
-            .unwrap_or_else(|e| self.fail(&e))
-    }
-
-    fn fail(&self, error: &dyn std::error::Error) -> ! {
+    fn fail(&self, error: &dyn Error) -> ! {
         match self.connection.protocol_error() {
             Some(protocol) => panic!("the compositor disconnected a client: {protocol}"),
             None => panic!("a client lost its connection: {error}"),
@@ -233,6 +250,71 @@ impl Client {
         &self.state.windows[window.0].sightings
     }
 
+    /// The names of everything that the compositor offers to this client.
+    pub fn offers(&self) -> BTreeSet<&str> {
+        let offers = self.state.offers.iter();
+        offers.map(|offer| offer.interface.as_str()).collect()
+    }
+
+    /// The number under which the compositor offers something.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it does not offer that.
+    pub fn number_of(&self, interface: &str) -> u32 {
+        let mut offers = self.state.offers.iter();
+        let offer = offers.find(|offer| offer.interface == interface);
+        offer.expect("the compositor offers it").name
+    }
+
+    /// Takes the global that opens sandboxes by its number, whether or not it
+    /// was offered. When that is an error, [`is_lost`](Self::is_lost) says so.
+    pub fn take_sandboxes(&mut self, number: u32) {
+        self.state.may_be_lost = true;
+        let handle = self.queue.handle();
+        bound(&self.state.registry).bind::<WpSecurityContextManagerV1, _, _>(
+            number,
+            1,
+            &handle,
+            (),
+        );
+    }
+
+    /// Whether the compositor has disconnected this client.
+    pub fn is_lost(&self) -> bool {
+        self.state.is_lost
+    }
+
+    /// Lets every program that connects to `listener` count as one that runs
+    /// in a sandbox, until the other end of `end` is closed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer that.
+    pub fn open_sandbox(
+        &mut self,
+        listener: &UnixListener,
+        end: &UnixStream,
+        engine: Option<&str>,
+        app_id: Option<&str>,
+    ) {
+        let handle = self.queue.handle();
+        let context = bound(&self.state.globals.sandboxes).create_listener(
+            listener.as_fd(),
+            end.as_fd(),
+            &handle,
+            (),
+        );
+        if let Some(engine) = engine {
+            context.set_sandbox_engine(engine.to_owned());
+        }
+        if let Some(app_id) = app_id {
+            context.set_app_id(app_id.to_owned());
+        }
+        context.commit();
+        context.destroy();
+    }
+
     /// Whether the compositor offers to accept memory of a GPU.
     pub fn can_share(&self) -> bool {
         self.state.globals.dmabuf.is_some()
@@ -309,6 +391,17 @@ struct State {
     globals: Globals,
     windows: Vec<WindowState>,
     buffers: Vec<Shared>,
+    registry: Option<WlRegistry>,
+    offers: Vec<Offer>,
+    may_be_lost: bool,
+    is_lost: bool,
+}
+
+/// Something that the compositor offers.
+#[derive(Debug)]
+struct Offer {
+    name: u32,
+    interface: String,
 }
 
 /// What the compositor said about a shared buffer.
@@ -326,6 +419,7 @@ struct Globals {
     shell: Option<XdgWmBase>,
     dmabuf: Option<ZwpLinuxDmabufV1>,
     presentation: Option<WpPresentation>,
+    sandboxes: Option<WpSecurityContextManagerV1>,
 }
 
 #[derive(Debug)]
@@ -412,7 +506,10 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
         } else if interface == WpPresentation::interface().name {
             globals.presentation = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == WpSecurityContextManagerV1::interface().name {
+            globals.sandboxes = Some(registry.bind(name, 1, handle, ()));
         }
+        state.offers.push(Offer { name, interface });
     }
 }
 
@@ -527,6 +624,8 @@ impl Dispatch<ZwpLinuxBufferParamsV1, GpuBuffer> for State {
 
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlShmPool);
+delegate_noop!(State: WpSecurityContextManagerV1);
+delegate_noop!(State: WpSecurityContextV1);
 delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WpPresentation);

@@ -14,7 +14,7 @@ mod rules;
 mod schema;
 
 pub use binds::{Bind, Binds, Command, Mode};
-pub use config::{Config, Program, Protocol};
+pub use config::{Config, Program, Protocol, SandboxGrant};
 pub use keys::{Modifiers, Stroke, Trigger};
 pub use load::{Invalid, load, load_in_background};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};
