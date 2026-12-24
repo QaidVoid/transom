@@ -144,7 +144,14 @@ struct Living {
   ## Whether what its program copies outlives the program. Without a choice,
   ## `clipboard.keep` decides.
   keep_clipboard: Option<Bool>
+  ## Who draws the edges of the window. Without a choice, that is Transom. Some
+  ## programs always draw their own title bar.
+  decorations:    Option<Decorations>
 }
+
+## With `server` there is only the line that Transom draws around windows. With
+## `client` the program draws a title bar of its own.
+type Decorations = server | client
 
 ## With `allow` the program gets the focus, with `urgent` the window is marked,
 ## and with `ignore` nothing happens.

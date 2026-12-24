@@ -373,6 +373,53 @@ fn tiled_windows_know_that_their_edges_touch_others() {
 }
 
 #[test]
+fn a_program_draws_no_title_bar_unless_a_rule_wants_it() {
+    let rule = r#"rules = [{ windows = [{ app_id = "^own$" }], live = { decorations = client } }]"#;
+    let mut harness = configured("title_bars", &format!("{HALVES}\n{rule}"));
+    let client = harness.connect();
+    for (app_id, expected) in [("own", true), ("other", false)] {
+        let window = harness[client].create_window();
+        harness[client].set_app_id(window, app_id);
+        harness[client].ask_for_edges(window, Some(!expected));
+        harness[client].commit(window);
+        let first = last(&mut harness, client, window);
+        assert_eq!(first.draws_edges, Some(expected), "{app_id}");
+        fill(&mut harness, client, window, RED);
+
+        for wants_to in [Some(expected), None] {
+            let before = harness[client].configures(window).len();
+            harness[client].ask_for_edges(window, wants_to);
+            let answer = last(&mut harness, client, window);
+            assert_eq!(answer.draws_edges, Some(expected), "{app_id}");
+            assert_eq!(harness[client].configures(window).len(), before + 1);
+        }
+    }
+}
+
+#[test]
+fn a_program_can_ask_for_the_title_bar_of_an_open_window() {
+    let rule = "rules = [{ when = { floating = true }, live = { decorations = client } }]";
+    let mut harness = configured("late_title_bar", &format!("{HALVES}\n{rule}"));
+    let client = harness.connect();
+    let window = open_and_fill(&mut harness, client, RED);
+    assert_eq!(last(&mut harness, client, window).draws_edges, None);
+    harness[client].ask_for_edges(window, None);
+    let answer = last(&mut harness, client, window);
+    assert_eq!(answer.draws_edges, Some(false));
+    harness.act(Action::Float {
+        window: None,
+        command: FloatCommand::Set(Switch::On),
+    });
+    let answer = last(&mut harness, client, window);
+    assert_eq!(answer.draws_edges, Some(true));
+
+    harness[client].forget_edges(window);
+    harness[client].ask_for_edges(window, None);
+    let answer = last(&mut harness, client, window);
+    assert_eq!(answer.draws_edges, Some(true));
+}
+
+#[test]
 fn a_client_that_knows_no_tiled_edges_still_gets_its_size() {
     let mut harness = configured("old_client", HALVES);
     let client = harness.connect_old(1);

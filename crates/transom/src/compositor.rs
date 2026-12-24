@@ -21,7 +21,9 @@ use smithay::{
     input::{SeatState, keyboard::Keycode},
     output::Output,
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
+        },
         wayland_server::{
             Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
             backend::{ClientData, ClientId, GlobalId},
@@ -56,6 +58,7 @@ use smithay::{
             xdg::{
                 Configure, PopupSurface, PositionerState, ShellClient, ToplevelSurface,
                 XdgShellHandler, XdgShellState,
+                decoration::{XdgDecorationHandler, XdgDecorationState},
             },
         },
         shm::{ShmHandler, ShmState},
@@ -133,6 +136,7 @@ impl Compositor {
         let pointer = Pointer::new(&mut keyboard.seat);
         CursorShapeManagerState::new::<State>(&handle);
         let clipboard = Clipboard::new(&handle, &Config::default())?;
+        XdgDecorationState::new::<State>(&handle);
         let state = State {
             compositor: CompositorState::new::<State>(&handle),
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
@@ -885,6 +889,24 @@ impl XdgShellHandler for State {
         token: u32,
     ) {
         self.move_popup(&surface, positioner, token);
+    }
+}
+
+impl XdgDecorationHandler for State {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        self.windows.decorated(&toplevel, Some(None));
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: Mode) {
+        self.windows.decorated(&toplevel, Some(Some(mode)));
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.windows.decorated(&toplevel, Some(None));
+    }
+
+    fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
+        self.windows.decorated(&toplevel, None);
     }
 }
 

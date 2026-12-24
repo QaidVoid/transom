@@ -125,6 +125,18 @@ pub struct Live {
     pub has_tiled_edges: Option<bool>,
     /// Whether what its program copies outlives the program.
     pub keep_clipboard: Option<bool>,
+    /// Who draws its edges.
+    pub decorations: Option<Decorations>,
+}
+
+/// Who draws the edges of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decorations {
+    /// The compositor, which draws a line around it.
+    Server,
+    /// The program, usually with a title bar.
+    Client,
 }
 
 /// What to do when a program asks for the focus.
@@ -204,10 +216,12 @@ impl Rules {
                     focus_requests,
                     has_tiled_edges,
                     keep_clipboard,
+                    decorations,
                 } = &rule.live;
                 replace(&mut live.focus_requests, focus_requests);
                 replace(&mut live.has_tiled_edges, has_tiled_edges);
                 replace(&mut live.keep_clipboard, keep_clipboard);
+                replace(&mut live.decorations, decorations);
             }
         }
         live

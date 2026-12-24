@@ -26,5 +26,5 @@ pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};
 pub use load::{Invalid, load, load_in_background};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};
-pub use rules::{FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};
+pub use rules::{Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};
 pub use xkbcommon::xkb::Keysym;

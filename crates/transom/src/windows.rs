@@ -11,7 +11,10 @@ use smithay::{
     },
     desktop::utils::bbox_from_surface_tree,
     reexports::{
-        wayland_protocols::xdg::shell::server::{xdg_toplevel, xdg_wm_base},
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+            shell::server::{xdg_toplevel, xdg_wm_base},
+        },
         wayland_server::{
             Client, Resource, backend::protocol::ProtocolError, protocol::wl_surface::WlSurface,
         },
@@ -23,7 +26,7 @@ use smithay::{
     },
 };
 use tracing::{debug, info};
-use transom_config::{Identity, Live, Matching, Opening, Rules, Situation};
+use transom_config::{Decorations, Identity, Live, Matching, Opening, Rules, Situation};
 use transom_core::{
     Action, Anchor, Change, Changes, Definition, FloatCommand, Input, Landing, Limits, NewWindow,
     Origin, OutputId, OutputRef, Permissions, Placement, Plan, Rect, Spot, State as Model, Switch,
@@ -122,6 +125,8 @@ struct Window {
     is_leaving: bool,
     /// Whether the protocol wants a configure even when nothing changed.
     is_waiting: bool,
+    /// Whether the client asks who draws the edges, and whom it wants to.
+    decoration: Option<Option<Mode>>,
     frame: Frame,
 }
 
@@ -158,6 +163,8 @@ struct Wish {
     has_tiled_edges: bool,
     /// Whether the user drags one of its edges.
     is_resizing: bool,
+    /// Who draws its edges.
+    decorations: Mode,
     /// Whether another size would come from the user who drags something.
     can_be_led: bool,
 }
@@ -254,6 +261,7 @@ impl Windows {
             is_led: false,
             is_leaving: false,
             is_waiting: false,
+            decoration: None,
             frame: Frame::new(UNFOCUSED),
         });
         self.identify(self.list.len() - 1);
@@ -381,6 +389,7 @@ impl Windows {
             has_tiled_edges: false,
             is_resizing: false,
             can_be_led: false,
+            decorations: Mode::ServerSide,
         };
         self.list[index].fulfil(wish.unwrap_or(bare));
     }
@@ -652,6 +661,10 @@ impl Windows {
             has_tiled_edges: live.has_tiled_edges.unwrap_or(!window.is_floating),
             is_resizing: is_held && is_resize,
             can_be_led: is_held || is_resize,
+            decorations: match live.decorations {
+                Some(Decorations::Client) => Mode::ClientSide,
+                Some(Decorations::Server) | None => Mode::ServerSide,
+            },
         })
     }
 
@@ -1003,6 +1016,28 @@ impl Windows {
         self.is_stale |= window.is_some_and(|window| window.is_late);
     }
 
+    /// Follows a client that asks who draws the edges of a window, and whom it
+    /// wants to do that. Without `decoration`, it does not ask any more.
+    pub(crate) fn decorated(
+        &mut self,
+        toplevel: &ToplevelSurface,
+        decoration: Option<Option<Mode>>,
+    ) {
+        let Some(index) = self.position(toplevel.wl_surface()) else {
+            return;
+        };
+        let window = &mut self.list[index];
+        if window.decoration == decoration {
+            return;
+        }
+        window.decoration = decoration;
+        window.is_waiting |= decoration.is_some();
+        self.is_stale = true;
+        if window.id.is_none() && toplevel.is_initial_configure_sent() {
+            self.prepare(index);
+        }
+    }
+
     /// Follows a new parent of a window.
     pub(crate) fn adopted(&mut self, toplevel: &ToplevelSurface) {
         let Some(index) = self.position(toplevel.wl_surface()) else {
@@ -1212,6 +1247,7 @@ impl Window {
             for edge in EDGES {
                 set(edge, wish.has_tiled_edges);
             }
+            state.decoration_mode = self.decoration.map(|_| wish.decorations);
             state.bounds = Some((wish.bounds.width, wish.bounds.height).into());
             if !is_content {
                 state.size = wish.size.map(|size| (size.width, size.height).into());

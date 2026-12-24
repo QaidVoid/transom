@@ -56,12 +56,18 @@ use wayland_protocols::{
             wp_security_context_v1::WpSecurityContextV1,
         },
     },
-    xdg::shell::client::{
-        xdg_popup::{self, XdgPopup},
-        xdg_positioner::{Anchor, ConstraintAdjustment, Gravity, XdgPositioner},
-        xdg_surface::{self, XdgSurface},
-        xdg_toplevel::{self, ResizeEdge, XdgToplevel},
-        xdg_wm_base::{self, XdgWmBase},
+    xdg::{
+        decoration::zv1::client::{
+            zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+            zxdg_toplevel_decoration_v1::{self, Mode, ZxdgToplevelDecorationV1},
+        },
+        shell::client::{
+            xdg_popup::{self, XdgPopup},
+            xdg_positioner::{Anchor, ConstraintAdjustment, Gravity, XdgPositioner},
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::{self, ResizeEdge, XdgToplevel},
+            xdg_wm_base::{self, XdgWmBase},
+        },
     },
 };
 
@@ -141,6 +147,9 @@ pub struct Configure {
     pub has_tiled_edges: bool,
     /// Whether the user drags one of its edges.
     pub is_resizing: bool,
+    /// Whether the client should draw a title bar and the edges by itself. That
+    /// is unknown when it did not ask.
+    pub draws_edges: Option<bool>,
     serial: u32,
 }
 
@@ -274,6 +283,8 @@ impl Client {
             is_asked_to_close: false,
             inhibitor: None,
             has_all_keys: false,
+            decoration: None,
+            draws_edges: None,
             frames: Vec::new(),
             sightings: Vec::new(),
             picture: Pixels::new(0, 0),
@@ -297,6 +308,39 @@ impl Client {
     pub fn set_title(&mut self, window: Window, title: &str) {
         let toplevel = &self.state.windows[window.0].toplevel;
         toplevel.set_title(title.to_owned());
+    }
+
+    /// Asks who draws the edges of a window, and says whether the client wants to
+    /// do that. Without `wants_to`, it does not care.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer that.
+    pub fn ask_for_edges(&mut self, window: Window, wants_to: Option<bool>) {
+        let handle = self.queue.handle();
+        let decorations = bound(&self.state.globals.decorations);
+        let window_state = &mut self.state.windows[window.0];
+        let decoration = window_state.decoration.get_or_insert_with(|| {
+            decorations.get_toplevel_decoration(&window_state.toplevel, &handle, window)
+        });
+        match wants_to {
+            Some(true) => decoration.set_mode(Mode::ClientSide),
+            Some(false) => decoration.set_mode(Mode::ServerSide),
+            None => decoration.unset_mode(),
+        }
+    }
+
+    /// Does not ask any more who draws the edges of a window.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it never asked.
+    pub fn forget_edges(&mut self, window: Window) {
+        let window = &mut self.state.windows[window.0];
+        let decoration = window.decoration.take();
+        decoration.expect("the client asked").destroy();
+        window.draws_edges = None;
+        window.surface.commit();
     }
 
     /// Lets a window belong to another one.
@@ -1199,6 +1243,7 @@ struct Globals {
     shapes: Option<WpCursorShapeManagerV1>,
     subcompositor: Option<WlSubcompositor>,
     inhibitors: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    decorations: Option<ZxdgDecorationManagerV1>,
     layers: Option<ZwlrLayerShellV1>,
     outputs: Vec<WlOutput>,
 }
@@ -1216,6 +1261,8 @@ struct WindowState {
     is_asked_to_close: bool,
     inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     has_all_keys: bool,
+    decoration: Option<ZxdgToplevelDecorationV1>,
+    draws_edges: Option<bool>,
     frames: Vec<u32>,
     sightings: Vec<Option<Sighting>>,
     picture: Pixels,
@@ -1357,6 +1404,8 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.inhibitors = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpCursorShapeManagerV1::interface().name {
             globals.shapes = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == ZxdgDecorationManagerV1::interface().name {
+            globals.decorations = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WlSubcompositor::interface().name {
             globals.subcompositor = Some(registry.bind(name, 1, handle, ()));
         }
@@ -1411,6 +1460,7 @@ impl Dispatch<XdgToplevel, Window> for State {
                     is_fullscreen: states.contains(&xdg_toplevel::State::Fullscreen),
                     has_tiled_edges: EDGES.iter().all(|edge| states.contains(edge)),
                     is_resizing: states.contains(&xdg_toplevel::State::Resizing),
+                    draws_edges: None,
                     serial: 0,
                 };
             }
@@ -1437,8 +1487,25 @@ impl Dispatch<XdgSurface, Window> for State {
             let window = &mut state.windows[window.0];
             window.configures.push(Configure {
                 serial,
+                draws_edges: window.draws_edges,
                 ..window.next
             });
+        }
+    }
+}
+
+impl Dispatch<ZxdgToplevelDecorationV1, Window> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgToplevelDecorationV1,
+        event: zxdg_toplevel_decoration_v1::Event,
+        window: &Window,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
+            let mode = mode.into_result().expect("the mode is known");
+            state.windows[window.0].draws_edges = Some(mode == Mode::ClientSide);
         }
     }
 }
@@ -1670,6 +1737,7 @@ delegate_noop!(State: WlSubsurface);
 delegate_noop!(State: WpCursorShapeDeviceV1);
 delegate_noop!(State: WpCursorShapeManagerV1);
 delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(State: ZxdgDecorationManagerV1);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ZwlrLayerShellV1);
 delegate_noop!(State: ignore WlOutput);
