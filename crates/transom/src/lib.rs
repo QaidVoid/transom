@@ -1,6 +1,7 @@
 //! The compositor, as a library that the binary and the test harness share.
 
 mod backend;
+mod clipboard;
 pub mod compositor;
 mod cursor;
 mod cursor_theme;

@@ -6,6 +6,7 @@
 
 mod action;
 mod binds;
+mod clipboard;
 mod config;
 mod cursor;
 mod keyboard;
@@ -16,6 +17,7 @@ mod rules;
 mod schema;
 
 pub use binds::{Bind, Binds, Command, Mode, Start};
+pub use clipboard::Clipboard;
 pub use config::{Config, Program, Protocol, SandboxGrant};
 pub use cursor::Cursor;
 pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};

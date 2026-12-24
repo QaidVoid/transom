@@ -123,6 +123,8 @@ pub struct Live {
     /// Whether it is told that its edges touch others.
     #[serde(rename = "tiled_edges")]
     pub has_tiled_edges: Option<bool>,
+    /// Whether what its program copies outlives the program.
+    pub keep_clipboard: Option<bool>,
 }
 
 /// What to do when a program asks for the focus.
@@ -201,9 +203,11 @@ impl Rules {
                 let Live {
                     focus_requests,
                     has_tiled_edges,
+                    keep_clipboard,
                 } = &rule.live;
                 replace(&mut live.focus_requests, focus_requests);
                 replace(&mut live.has_tiled_edges, has_tiled_edges);
+                replace(&mut live.keep_clipboard, keep_clipboard);
             }
         }
         live

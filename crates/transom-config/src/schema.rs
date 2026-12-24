@@ -15,6 +15,7 @@ use transom_core::{
 use crate::{
     action,
     binds::{self, SourceBind, SourceModKey, SourceMode},
+    clipboard::Clipboard,
     config::{Config, Program, SandboxGrant},
     cursor, keyboard,
     keys::Modifiers,
@@ -30,6 +31,7 @@ pub(crate) struct Source {
     layout: SourceLayout,
     keyboard: keyboard::Source,
     cursor: cursor::Source,
+    clipboard: Clipboard,
     mod_key: SourceModKey,
     chord_timeout_ms: u64,
     binds: BTreeMap<String, action::Source>,
@@ -171,6 +173,7 @@ impl Source {
             border,
             keyboard,
             cursor: source.cursor.into(),
+            clipboard: source.clipboard,
             binds,
             rules,
             programs: source.programs,

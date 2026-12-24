@@ -38,6 +38,7 @@ enum Access {
 fn access(interface: &str) -> Option<Access> {
     Some(match interface {
         "wl_compositor"
+        | "wl_data_device_manager"
         | "wl_output"
         | "wl_seat"
         | "wl_shm"
@@ -48,7 +49,11 @@ fn access(interface: &str) -> Option<Access> {
         | "wp_viewporter"
         | "xdg_wm_base"
         | "zwp_keyboard_shortcuts_inhibit_manager_v1"
-        | "zwp_linux_dmabuf_v1" => Access::Everyone,
+        | "zwp_linux_dmabuf_v1"
+        | "zwp_primary_selection_device_manager_v1" => Access::Everyone,
+        "ext_data_control_manager_v1" | "zwlr_data_control_manager_v1" => {
+            Access::Privileged(Protocol::DataControl)
+        }
         "wp_security_context_manager_v1" => Access::Privileged(Protocol::SecurityContext),
         "zwlr_layer_shell_v1" => Access::Privileged(Protocol::LayerShell),
         _ => return None,

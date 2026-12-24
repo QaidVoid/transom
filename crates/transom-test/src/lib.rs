@@ -6,6 +6,7 @@
 //! directory.
 
 mod client;
+mod clipboard;
 mod harness;
 mod keyboard;
 mod pointer;
@@ -13,6 +14,7 @@ mod pointer;
 pub use client::{
     Client, Configure, GpuBuffer, GpuMemory, Panel, PanelWish, Popup, Position, Sighting, Window,
 };
+pub use clipboard::{Board, Copied, Pasted, Written};
 pub use harness::{ClientId, Harness};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};

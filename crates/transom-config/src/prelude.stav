@@ -12,6 +12,8 @@ struct Config {
   keyboard:              Keyboard = {}
   ## How the pointer looks and when it hides.
   cursor:                Cursor = {}
+  ## How copying and pasting works.
+  clipboard:             Clipboard = {}
   ## What `Mod` stands for in the names of keys.
   mod_key:               ModKey = super
   ## What the keys do, such as `binds { "Mod+Q" = close_window }`.
@@ -137,6 +139,9 @@ struct Living {
   ## Whether the window is told that its edges touch others, so that it draws
   ## square corners and no shadow. Without a choice, that is so for tiled ones.
   tiled_edges:    Option<Bool>
+  ## Whether what its program copies outlives the program. Without a choice,
+  ## `clipboard.keep` decides.
+  keep_clipboard: Option<Bool>
 }
 
 ## With `allow` the program gets the focus, with `urgent` the window is marked,
@@ -172,6 +177,16 @@ struct Cursor {
   hide_when_typing: Bool = false
   ## How long the pointer stays visible without being used, in milliseconds.
   hide_after_ms:    Option<Int where 100..=3600000>
+}
+
+## How copying and pasting works.
+struct Clipboard {
+  ## Whether the middle button of the mouse pastes what is selected.
+  primary: Bool = true
+  ## Whether what you copied can still be pasted after its program ended. Turn
+  ## this off when a clipboard manager does that. Passwords are not kept if
+  ## their program marks them as such.
+  keep:    Bool = true
 }
 
 ## Another layout of the keyboard.

@@ -20,9 +20,11 @@ const OUTPUT: VirtualOutput = VirtualOutput {
 };
 
 /// The global of each privileged protocol that the compositor has so far.
-const PRIVILEGED: [(Protocol, &str); 2] = [
+const PRIVILEGED: [(Protocol, &str); 4] = [
     (Protocol::SecurityContext, "wp_security_context_manager_v1"),
     (Protocol::LayerShell, "zwlr_layer_shell_v1"),
+    (Protocol::DataControl, "ext_data_control_manager_v1"),
+    (Protocol::DataControl, "zwlr_data_control_manager_v1"),
 ];
 
 const PROTOCOLS: [Protocol; 10] = [
@@ -92,6 +94,12 @@ fn all_privileged() -> BTreeSet<String> {
     PRIVILEGED.map(|(_, name)| name.to_owned()).into()
 }
 
+/// The globals of one privileged protocol.
+fn globals_of(protocol: Protocol) -> BTreeSet<String> {
+    let globals = PRIVILEGED.iter().filter(|(it, _)| *it == protocol);
+    globals.map(|(_, name)| (*name).to_owned()).collect()
+}
+
 #[test]
 fn ordinary_programs_may_do_everything_unless_the_rules_are_strict() {
     let mut harness = Harness::new(OUTPUT);
@@ -108,9 +116,9 @@ fn a_program_with_a_list_of_protocols_gets_exactly_those() {
             strict_protocols: is_strict,
             ..strict()
         });
-        for (protocol, interface) in PRIVILEGED {
+        for (protocol, _) in PRIVILEGED {
             let offers = privileged(&mut harness, named(&format!("{protocol:?}")));
-            assert_eq!(offers, BTreeSet::from([interface.to_owned()]));
+            assert_eq!(offers, globals_of(protocol));
         }
         let offers = privileged(&mut harness, named("Capture"));
         assert!(!offers.contains("wp_security_context_manager_v1"));
@@ -125,13 +133,13 @@ fn a_sandboxed_program_gets_only_what_was_granted_to_both_of_its_names() {
         strict_protocols: false,
         ..strict()
     });
-    for (protocol, interface) in PRIVILEGED {
+    for (protocol, _) in PRIVILEGED {
         let name = format!("{protocol:?}");
         let granted = privileged(&mut harness, sandbox(Some("engine"), Some(&name)));
         let expected = if protocol == Protocol::SecurityContext {
             BTreeSet::new()
         } else {
-            BTreeSet::from([interface.to_owned()])
+            globals_of(protocol)
         };
         assert_eq!(granted, expected);
         for origin in [

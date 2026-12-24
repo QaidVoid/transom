@@ -71,6 +71,7 @@ use transom_core::{
 
 use crate::{
     backend::Backend,
+    clipboard::{self, Clipboard},
     cursor::{self, Cursor, Defaults},
     drag, feedback,
     keyboard::Keyboard,
@@ -130,6 +131,7 @@ impl Compositor {
         let mut keyboard = Keyboard::new(&mut seats, &handle, config)?;
         let pointer = Pointer::new(&mut keyboard.seat);
         CursorShapeManagerState::new::<State>(&handle);
+        let clipboard = Clipboard::new(&handle, &Config::default())?;
         let state = State {
             compositor: CompositorState::new::<State>(&handle),
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
@@ -148,6 +150,8 @@ impl Compositor {
             keyboard,
             pointer,
             cursor,
+            clipboard,
+            display: handle.clone(),
             inhibitors: KeyboardShortcutsInhibitState::new::<State>(&handle),
             starts: Vec::new(),
         };
@@ -216,6 +220,7 @@ impl Compositor {
         self.state.trust.set(Trust::from(config));
         self.state.windows.configure(config);
         self.state.configure_keyboard(config, now);
+        self.state.configure_clipboard(config);
         self.state.cursor.configure(&config.cursor);
         self.state.change_cursor();
     }
@@ -311,6 +316,7 @@ impl Compositor {
     /// Fails when nothing can be drawn any more. A frame that is lost is tried
     /// again and is no error.
     pub(crate) fn run(&mut self, now: Duration) -> Result<(), DrawError> {
+        self.state.elapse_clipboard(now);
         self.state.repeat_binds(now);
         let has_moved = self.state.arrange_layers();
         let is_changed = self.settle(now) | has_moved;
@@ -373,6 +379,7 @@ impl Compositor {
             .chain(self.state.windows.deadline())
             .chain(self.state.keyboard.deadline())
             .chain(self.state.cursor.deadline())
+            .chain(self.state.clipboard.deadline())
             .min()
     }
 
@@ -481,7 +488,7 @@ pub(crate) struct State {
     shm: ShmState,
     dmabuf: DmabufState,
     pub(crate) backend: Backend,
-    event_loop: LoopHandle<'static, Compositor>,
+    pub(crate) event_loop: LoopHandle<'static, Compositor>,
     pub(crate) screens: Vec<Screen>,
     trust: trust::Rules,
     leaving: Vec<(Duration, GlobalId)>,
@@ -493,6 +500,8 @@ pub(crate) struct State {
     pub(crate) keyboard: Keyboard,
     pub(crate) pointer: Pointer,
     pub(crate) cursor: Cursor,
+    pub(crate) clipboard: Clipboard,
+    pub(crate) display: DisplayHandle,
     pub(crate) inhibitors: KeyboardShortcutsInhibitState,
     /// What binds want to be started.
     pub(crate) starts: Vec<Start>,
@@ -894,7 +903,7 @@ impl SecurityContextHandler for State {
     }
 }
 
-impl<I: Resource, D: Dispatch2<I, Self>> Dispatch<I, D> for State {
+impl<I: Resource<Request: 'static>, D: Dispatch2<I, Self>> Dispatch<I, D> for State {
     fn request(
         state: &mut Self,
         client: &Client,
@@ -904,7 +913,11 @@ impl<I: Resource, D: Dispatch2<I, Self>> Dispatch<I, D> for State {
         handle: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        let begins_to_listen = clipboard::begins_to_listen(&request);
         data.request(state, client, resource, request, handle, init);
+        if begins_to_listen {
+            state.offer_selections_late(client);
+        }
         if I::interface().name == WlSeat::interface().name {
             state.listens(client);
         }

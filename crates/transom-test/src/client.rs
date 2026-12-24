@@ -70,7 +70,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor as Edges, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
-use crate::{KeyEvent, KeyModifiers, Place, PointerEvent, keyboard::Keyboard, pointer::Pointer};
+use crate::{
+    KeyEvent, KeyModifiers, Place, PointerEvent, clipboard::Selections, keyboard::Keyboard,
+    pointer::Pointer,
+};
 
 /// Identifies a window of a [`Client`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +209,7 @@ impl Client {
             return 0;
         }
         match self.try_exchange() {
-            Ok(events) => events,
+            Ok(events) => events + self.state.selections.go_on(),
             Err(_) if self.state.may_be_lost => {
                 self.state.is_lost = true;
                 0
@@ -524,6 +527,25 @@ impl Client {
         let end = self.stream.shutdown(Shutdown::Both);
         end.expect("the client is connected");
         self.state.is_lost = true;
+        self.state.selections.end();
+    }
+
+    pub(crate) fn handle(&self) -> QueueHandle<State> {
+        self.queue.handle()
+    }
+
+    pub(crate) fn selections(&mut self) -> &mut Selections {
+        &mut self.state.selections
+    }
+
+    pub(crate) fn listen_to_selections(&mut self) {
+        let handle = self.queue.handle();
+        let seat = self.state.globals.seat.as_ref().expect("there is a seat");
+        self.state.selections.listen(seat, &handle);
+    }
+
+    pub(crate) fn flush(&self) {
+        self.connection.flush().expect("the client is connected");
     }
 
     /// Whether the compositor has disconnected this client.
@@ -1084,7 +1106,7 @@ fn bound<T>(global: &Option<T>) -> &T {
 }
 
 #[derive(Debug, Default)]
-struct State {
+pub(crate) struct State {
     globals: Globals,
     windows: Vec<WindowState>,
     popups: Vec<PopupState>,
@@ -1094,6 +1116,7 @@ struct State {
     offers: Vec<Offer>,
     keyboard: Keyboard,
     pointer: Pointer,
+    pub(crate) selections: Selections,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1318,6 +1341,10 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.shapes = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WlSubcompositor::interface().name {
             globals.subcompositor = Some(registry.bind(name, 1, handle, ()));
+        }
+        state.selections.bind(registry, (name, &interface), handle);
+        if let Some(seat) = &state.globals.seat {
+            state.selections.listen(seat, handle);
         }
         state.offers.push(Offer { name, interface });
     }

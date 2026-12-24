@@ -711,6 +711,21 @@ impl Windows {
         clients
     }
 
+    /// Whether what a client copies may outlive it. All its windows have to
+    /// agree. `keeps` counts for those that no rule says anything about.
+    pub(crate) fn may_keep(&self, client: &Client, keeps: bool) -> bool {
+        let is_own = |window: &&Window| {
+            let owner = window.toplevel.wl_surface().client();
+            owner.as_ref() == Some(client)
+        };
+        let may_keep = |window: &Window| {
+            let live = window.id.map(|id| self.live(&self.model, window, id));
+            live.and_then(|live| live.keep_clipboard).unwrap_or(keeps)
+        };
+        let mut own = self.list.iter().filter(is_own).peekable();
+        own.peek().is_some() && own.all(may_keep)
+    }
+
     /// Looks at a commit before it is applied. `picture` tells when its
     /// content is finished. Returns what holds it back, if anything does.
     pub(crate) fn hold(

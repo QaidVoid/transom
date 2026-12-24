@@ -38,7 +38,7 @@ pub(crate) const XKB_OFFSET: u32 = 8;
 #[derive(Debug)]
 pub(crate) struct Keyboard {
     pub(crate) seat: Seat<State>,
-    handle: KeyboardHandle<State>,
+    pub(crate) handle: KeyboardHandle<State>,
     matcher: Matcher,
     settings: transom_config::Keyboard,
     /// Whether the settings are those of a user, who may have chosen the active
@@ -369,6 +369,7 @@ impl State {
     }
 
     fn give_keyboard(&mut self, owner: Option<WlSurface>) {
+        self.offer_selections(owner.as_ref());
         let handle = self.keyboard.handle.clone();
         handle.set_focus(self, owner, SERIAL_COUNTER.next_serial());
         self.keyboard.told = handle.modifier_state();
