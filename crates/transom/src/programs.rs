@@ -18,7 +18,7 @@ use rustix::{
     thread::set_current_timer_slack,
 };
 use tracing::{info, warn};
-use transom_config::Program;
+use transom_config::{Config, Program, Start};
 
 use crate::{compositor::Compositor, trust::Source};
 
@@ -27,21 +27,41 @@ use crate::{compositor::Compositor, trust::Source};
 pub(crate) struct Programs {
     socket: String,
     environment: BTreeMap<String, String>,
+    /// The programs of the configuration, by name.
+    named: BTreeMap<String, Program>,
     event_loop: LoopHandle<'static, Compositor>,
 }
 
 impl Programs {
-    /// `socket` is the name of the compositor's socket. `environment` is added
-    /// to the variables that the compositor itself was started with.
-    pub(crate) fn new(
-        socket: String,
-        environment: BTreeMap<String, String>,
-        event_loop: LoopHandle<'static, Compositor>,
-    ) -> Self {
+    /// `socket` is the name of the compositor's socket. There are no programs
+    /// with a name yet.
+    pub(crate) fn new(socket: String, event_loop: LoopHandle<'static, Compositor>) -> Self {
         Self {
             socket,
-            environment,
+            environment: BTreeMap::new(),
+            named: BTreeMap::new(),
             event_loop,
+        }
+    }
+
+    /// Uses the programs of a configuration. Its environment is added to the
+    /// variables that the compositor itself was started with.
+    pub(crate) fn configure(&mut self, config: &Config) {
+        self.environment.clone_from(&config.env);
+        self.named.clone_from(&config.programs);
+    }
+
+    /// Does what a bind asked for.
+    pub(crate) fn run(&self, compositor: &mut Compositor, start: &Start) {
+        match start {
+            Start::Command(command) => self.start(command),
+            Start::Line(line) => {
+                self.report(
+                    line,
+                    self.spawn("sh", &["-c".to_owned(), line.clone()], None),
+                );
+            }
+            Start::Program(name) => self.start_named(compositor, name),
         }
     }
 
@@ -56,7 +76,10 @@ impl Programs {
     /// Starts a program of the configuration. When it lists the protocols that
     /// it may use, it gets a connection of its own, so that nobody else can
     /// pretend to be it.
-    pub(crate) fn start_named(&self, compositor: &mut Compositor, name: &str, program: &Program) {
+    pub(crate) fn start_named(&self, compositor: &mut Compositor, name: &str) {
+        let Some(program) = self.named.get(name) else {
+            return;
+        };
         let [command, arguments @ ..] = program.command.as_slice() else {
             return;
         };

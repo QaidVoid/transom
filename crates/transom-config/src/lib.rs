@@ -7,14 +7,16 @@
 mod action;
 mod binds;
 mod config;
+mod keyboard;
 mod keys;
 mod load;
 mod matcher;
 mod rules;
 mod schema;
 
-pub use binds::{Bind, Binds, Command, Mode};
+pub use binds::{Bind, Binds, Command, Mode, Start};
 pub use config::{Config, Program, Protocol, SandboxGrant};
+pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};
 pub use load::{Invalid, load, load_in_background};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};

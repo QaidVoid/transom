@@ -5,6 +5,7 @@ pub mod compositor;
 mod feedback;
 pub mod gl;
 pub mod headless;
+mod keyboard;
 pub mod log;
 mod memory;
 mod nested;

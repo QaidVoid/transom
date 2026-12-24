@@ -7,7 +7,8 @@ use transom_core::{
 };
 
 use crate::{
-    binds::Command,
+    binds::{Command, Start},
+    keyboard::LayoutChoice,
     schema::{SourceDirection, SourceLayoutName, SourceLength, millionths},
 };
 
@@ -133,6 +134,18 @@ pub(crate) enum Source {
         name: String,
     },
     LeaveMode,
+    UseKeyboardLayout {
+        layout: Layout,
+    },
+    ToggleInhibit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Layout {
+    Next,
+    Previous,
+    Named { name: String },
 }
 
 #[derive(Deserialize)]
@@ -235,11 +248,13 @@ impl From<Source> for Command {
             switch: switch.into(),
         };
         let action = match source {
-            Source::Spawn { command } => return Self::Spawn(command),
-            Source::SpawnShell { line } => return Self::SpawnShell(line),
-            Source::StartProgram { name } => return Self::StartProgram(name),
+            Source::Spawn { command } => return Self::Start(Start::Command(command)),
+            Source::SpawnShell { line } => return Self::Start(Start::Line(line)),
+            Source::StartProgram { name } => return Self::Start(Start::Program(name)),
             Source::EnterMode { name } => return Self::EnterMode(name),
             Source::LeaveMode => return Self::LeaveMode,
+            Source::UseKeyboardLayout { layout } => return Self::UseLayout(layout.into()),
+            Source::ToggleInhibit => return Self::ToggleInhibit,
             Source::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.into()),
             Source::SendToWorkspace {
                 workspace,
@@ -351,6 +366,16 @@ impl From<Source> for Command {
             Source::Minimize { switch } => state(WindowState::Minimized, switch),
         };
         Self::Model(action)
+    }
+}
+
+impl From<Layout> for LayoutChoice {
+    fn from(source: Layout) -> Self {
+        match source {
+            Layout::Next => Self::Next,
+            Layout::Previous => Self::Previous,
+            Layout::Named { name } => Self::Named(name),
+        }
     }
 }
 

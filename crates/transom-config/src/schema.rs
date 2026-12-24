@@ -16,6 +16,7 @@ use crate::{
     action,
     binds::{self, SourceBind, SourceModKey, SourceMode},
     config::{Config, Program, SandboxGrant},
+    keyboard,
     keys::Modifiers,
     rules,
 };
@@ -27,6 +28,7 @@ pub(crate) struct Source {
     dynamic_workspaces: bool,
     focus_follows_pointer: bool,
     layout: SourceLayout,
+    keyboard: keyboard::Source,
     mod_key: SourceModKey,
     chord_timeout_ms: u64,
     binds: BTreeMap<String, action::Source>,
@@ -125,6 +127,8 @@ impl Source {
         let source = self;
         let mut errors = Vec::new();
         let rules = rules::read(source.rules, evaluated, &mut errors);
+        let layouts = source.keyboard.layouts.clone();
+        let keyboard = keyboard::read(source.keyboard, evaluated, &mut errors);
         let mut reader = binds::Reader {
             evaluated,
             main: Modifiers {
@@ -140,7 +144,7 @@ impl Source {
             detailed_binds: source.detailed_binds,
             modes: source.modes,
         };
-        let binds = reader.read(binds, &source.programs);
+        let binds = reader.read(binds, &source.programs, &layouts);
         if !reader.errors.is_empty() {
             return Err(evaluated.diagnostics(reader.errors));
         }
@@ -164,6 +168,7 @@ impl Source {
                 tile: tile.into(),
             },
             border,
+            keyboard,
             binds,
             rules,
             programs: source.programs,

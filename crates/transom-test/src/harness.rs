@@ -9,7 +9,7 @@ use transom::{
     headless::{Counts, Headless, Picture, VirtualOutput},
     trust::Source,
 };
-use transom_config::Config;
+use transom_config::{Config, Start};
 use transom_core::{Action, Origin, OutputId};
 
 use crate::Client;
@@ -51,7 +51,7 @@ impl Harness {
     pub fn on_device(output: VirtualOutput, device: &Device) -> Self {
         let mut compositor = Headless::new(device)
             .unwrap_or_else(|error| panic!("the compositor did not start: {error}"));
-        compositor.configure(&Config::default());
+        compositor.configure(&Config::default(), Duration::ZERO);
         Self {
             output: compositor.add_output(output),
             compositor,
@@ -96,7 +96,7 @@ impl Harness {
 
     /// Uses another configuration than the built-in one.
     pub fn configure(&mut self, config: &Config) {
-        self.compositor.configure(config);
+        self.compositor.configure(config, self.now);
     }
 
     /// Does what the user asked for with a key.
@@ -104,6 +104,35 @@ impl Harness {
         self.settle();
         self.compositor.act(action, Origin::User);
         self.settle();
+    }
+
+    /// Lets a key go down. `code` is that of the kernel.
+    pub fn press(&mut self, code: u32) {
+        self.settle();
+        self.compositor.key(code, true, self.now);
+        self.settle();
+    }
+
+    /// Lets a key go up. `code` is that of the kernel.
+    pub fn release(&mut self, code: u32) {
+        self.settle();
+        self.compositor.key(code, false, self.now);
+        self.settle();
+    }
+
+    /// Presses keys in this order and releases them in the opposite one.
+    pub fn tap(&mut self, codes: &[u32]) {
+        for code in codes {
+            self.press(*code);
+        }
+        for code in codes.iter().rev() {
+            self.release(*code);
+        }
+    }
+
+    /// What binds wanted to be started since the last call.
+    pub fn take_starts(&mut self) -> Vec<Start> {
+        self.compositor.take_starts()
     }
 
     /// Connects a new client, which is an ordinary program.

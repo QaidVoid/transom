@@ -144,12 +144,11 @@ struct Wish {
 }
 
 impl Windows {
-    /// There are no windows yet, and the built-in configuration applies.
-    pub(crate) fn new(start: Duration) -> Self {
-        let config = transom_config::Config::default();
+    /// There are no windows yet.
+    pub(crate) fn new(start: Duration, config: &transom_config::Config) -> Self {
         Self {
             model: Model::new(),
-            rules: config.rules,
+            rules: config.rules.clone(),
             start,
             now: start,
             scene: Scene::default(),
@@ -255,6 +254,13 @@ impl Windows {
         }
         let window = self.model.window(id)?;
         self.model.workspace(window.at)?.output
+    }
+
+    /// The surface of the window with the focus.
+    pub(crate) fn focused(&self) -> Option<&WlSurface> {
+        let id = self.model.focused_window()?;
+        let window = self.list.iter().find(|window| window.id == Some(id))?;
+        Some(window.toplevel.wl_surface())
     }
 
     /// The surfaces of all windows that belong to an output.

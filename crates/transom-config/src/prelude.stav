@@ -8,6 +8,8 @@ struct Config {
   focus_follows_pointer: Bool = false
   ## How windows are arranged.
   layout:                Layout = {}
+  ## The layouts of the keyboard and how it repeats keys.
+  keyboard:              Keyboard = {}
   ## What `Mod` stands for in the names of keys.
   mod_key:               ModKey = super
   ## What the keys do, such as `binds { "Mod+Q" = close_window }`.
@@ -139,6 +141,30 @@ struct Living {
 ## and with `ignore` nothing happens.
 type FocusRequests = allow | urgent | ignore
 
+## The layouts of the keyboard and how it repeats keys.
+struct Keyboard {
+  ## The layouts by their names in XKB, with the variant in parentheses, such as
+  ## `us` or `us(dvorak)`. The first one is active at the start.
+  layouts:         List<Str> where nonEmpty = ["us"]
+  ## Options of XKB, such as `ctrl:nocaps` or `compose:ralt`. XKB ignores those
+  ## that it does not know.
+  options:         List<Str> = []
+  ## How long a key is held before it repeats, in milliseconds.
+  repeat_delay_ms: Int where 50..=5000 = 600
+  ## How often a held key repeats in a second.
+  repeat_rate:     Int where 1..=200 = 25
+  ## Whether Num Lock is on at the start.
+  num_lock:        Bool = false
+
+  check len(self.layouts) <= 4 : "XKB cannot use more than four layouts at once"
+}
+
+## Another layout of the keyboard.
+type OtherLayout =
+  | next
+  | previous
+  | named(name: Str)
+
 ## Keys that do something, with options.
 struct Bind {
   ## What happens, in this order. An empty list only keeps the keys from the
@@ -151,7 +177,8 @@ struct Bind {
   cooldown_ms: Int where 0..=60000 = 0
   ## Whether it also works while the session is locked.
   when_locked: Bool = false
-  ## Whether a window, such as a remote desktop, can get the keys instead.
+  ## Whether a window, such as a remote desktop, can get the keys instead. This
+  ## needs a bind to `toggle_inhibit`, so that there is always a way out.
   inhibitable: Bool = true
   ## What the list of all binds says about it.
   title:       Option<Str>
@@ -408,3 +435,8 @@ type Action =
   | enter_mode(name: Str)
   ## Goes back to the usual binds.
   | leave_mode
+  ## Uses another layout of `keyboard.layouts`.
+  | use_keyboard_layout(layout: OtherLayout)
+  ## Takes the keys of the binds back from a window that asked for them, or lets
+  ## it have them again. The window never gets the keys of this bind.
+  | toggle_inhibit

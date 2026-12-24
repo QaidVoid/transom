@@ -113,6 +113,27 @@ impl Matcher {
         }
     }
 
+    /// Uses other binds. What is held stays held, so that no window sees the
+    /// release of a key without its press. The mode and the chord end.
+    pub fn configure(&mut self, binds: Binds, repeat: Repeat, now: Duration) {
+        self.binds = binds;
+        self.repeat = repeat;
+        self.cooling.clear();
+        self.set_mode(None, now);
+    }
+
+    /// Whether the user can take the keys back from a window that has all of
+    /// them. Without that, no window should get them.
+    pub fn has_way_out(&self) -> bool {
+        let mut commands = self.binds.main.iter().flat_map(|bind| bind.commands.iter());
+        commands.any(|command| *command == Command::ToggleInhibit)
+    }
+
+    /// Whether something is held that no window knows about.
+    pub fn holds_back(&self) -> bool {
+        !self.taken.is_empty()
+    }
+
     /// The name of the active mode.
     pub fn mode(&self) -> Option<&str> {
         self.mode.as_ref().map(|mode| mode.name.as_str())
@@ -124,8 +145,9 @@ impl Matcher {
     }
 
     /// Handles a press. `modifiers` are those held at that moment, without
-    /// the pressed key itself. `inhibited` says that the focused window asked
-    /// to get the keys of binds.
+    /// the pressed key itself. `inhibited` says that the focused window gets
+    /// the keys of binds. The binds of a mode work even then, because the user
+    /// chose the mode and has to be able to leave it.
     pub fn press(
         &mut self,
         press: Press<'_>,
@@ -265,7 +287,7 @@ impl Matcher {
             let stroke = Stroke { modifiers, trigger };
             let bind = binds.iter().find(|bind| {
                 (bind.when_locked || !self.locked)
-                    && !(bind.inhibitable && inhibited)
+                    && !(bind.inhibitable && inhibited && self.mode.is_none())
                     && bind
                         .keys
                         .strip_prefix(self.chord.as_slice())

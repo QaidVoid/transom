@@ -1,6 +1,6 @@
 # Building from source
 
-There is no release yet. Transom can run in a window of your present session, but it does not accept input or arrange windows so far. Build it only if you want to work on it.
+There is no release yet. Transom can run in a window of your present session, where it arranges windows and follows key binds. It has no pointer and no clipboard so far, and some programs do not start without them. Build it only if you want to work on it.
 
 ## The compositor
 
@@ -25,9 +25,10 @@ cargo build --release
 target/release/transom -- weston-simple-egl
 ```
 
-This opens a window and starts the program inside it. The windows of programs are arranged by the layout of your configuration, with a line around each. Keys and the pointer do nothing yet. Close the window to end the session. Without a program after `--`, only the programs of the configuration start.
+This opens a window and starts the program inside it. The windows of programs are arranged by the layout of your configuration, with a line around each. The pointer does nothing yet. Close the window to end the session. Without a program after `--`, only the programs of the configuration start.
 
-- The configuration is read from `~/.config/transom/transom.stav`, or from another file with `--config FILE`. So far, a session uses its workspaces, `layout`, `rules`, `programs`, `startup` and `env`, but not its binds. A file with a mistake is not used at all, and the log says what is wrong.
+- The configuration is read from `~/.config/transom/transom.stav`, or from another file with `--config FILE`. So far, a session uses its workspaces, `layout`, `keyboard`, `binds`, `modes`, `rules`, `programs`, `startup` and `env`. There are no binds without a configuration. A file with a mistake is not used at all, and the log says what is wrong.
+- The session around the window keeps the Super key for itself. Inside of the window, Alt and Super therefore change places for binds, and `Mod+Return` is Alt and Return.
 - The log is in `~/.local/state/transom/`, in a file with the name of the session's socket. `TRANSOM_LOG=debug` writes more.
 - With `--headless`, there is no window and nothing is shown. That is meant for tests.
 

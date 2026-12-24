@@ -4,17 +4,19 @@ use std::{io, os::unix::net::UnixStream, time::Duration};
 
 use calloop::EventLoop;
 use smithay::{
+    input::keyboard::Keycode,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     utils::Transform,
 };
 
-use transom_config::Config;
+use transom_config::{Config, Start};
 use transom_core::{Action, Origin, OutputId};
 
 use crate::{
     backend::Backend,
     compositor::Compositor,
     gl::{self, CreateError, Device},
+    keyboard::XKB_OFFSET,
     memory::Memory,
     trust::Source,
 };
@@ -133,8 +135,21 @@ impl Headless {
     }
 
     /// Uses another configuration.
-    pub fn configure(&mut self, config: &Config) {
-        self.compositor.configure(config);
+    pub fn configure(&mut self, config: &Config, now: Duration) {
+        self.compositor.configure(config, now);
+    }
+
+    /// Lets a key go down or up at the time `now`. `code` is that of the
+    /// kernel.
+    pub fn key(&mut self, code: u32, is_pressed: bool, now: Duration) {
+        let code = Keycode::new(code.saturating_add(XKB_OFFSET));
+        self.compositor.key(code, is_pressed, now);
+    }
+
+    /// What binds wanted to be started since the last call. Nothing starts by
+    /// itself.
+    pub fn take_starts(&mut self) -> Vec<Start> {
+        self.compositor.take_starts()
     }
 
     /// Does what somebody asked for.

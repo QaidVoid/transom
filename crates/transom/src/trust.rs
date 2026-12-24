@@ -39,12 +39,14 @@ fn access(interface: &str) -> Option<Access> {
     Some(match interface {
         "wl_compositor"
         | "wl_output"
+        | "wl_seat"
         | "wl_shm"
         | "wl_subcompositor"
         | "wp_presentation"
         | "wp_single_pixel_buffer_manager_v1"
         | "wp_viewporter"
         | "xdg_wm_base"
+        | "zwp_keyboard_shortcuts_inhibit_manager_v1"
         | "zwp_linux_dmabuf_v1" => Access::Everyone,
         "wp_security_context_manager_v1" => Access::Privileged(Protocol::SecurityContext),
         _ => return None,

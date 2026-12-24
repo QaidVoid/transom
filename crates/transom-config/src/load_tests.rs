@@ -13,7 +13,8 @@ use transom_core::{
 
 use super::*;
 use crate::{
-    binds::{Bind, Binds, Command, Mode},
+    LayoutChoice,
+    binds::{Bind, Binds, Command, Mode, Start},
     config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
 };
@@ -43,6 +44,12 @@ fn an_empty_file_gives_the_usual_layouts() {
     assert_eq!(config.settings.scroller, ScrollerSettings::default());
     assert_eq!(config.settings.tile, TileSettings::default());
     assert_eq!(config.settings.layout, LayoutKind::Scroller);
+}
+
+fn spawn(command: &[&str]) -> Command {
+    Command::Start(Start::Command(
+        command.iter().copied().map(Into::into).collect(),
+    ))
 }
 
 /// A bind without options whose keys are still missing.
@@ -146,6 +153,7 @@ fn every_setting_reaches_the_model() {
             },
         },
         border: 3,
+        keyboard: Config::default().keyboard,
         binds: Binds {
             main: vec![
                 Bind {
@@ -163,7 +171,7 @@ fn every_setting_reaches_the_model() {
                         modifiers: Modifiers::default(),
                         trigger: Trigger::Scroll(Direction::Up),
                     }],
-                    commands: [Command::Spawn(vec!["up".into()]), Command::LeaveMode].into(),
+                    commands: [spawn(&["up"]), Command::LeaveMode].into(),
                     repeat: true,
                     cooldown: Duration::from_millis(150),
                     when_locked: true,
@@ -500,23 +508,33 @@ fn every_action_can_be_bound() {
         .into_iter()
         .map(|(text, action)| (text, Command::Model(action)));
     let others = [
-        (
-            "spawn([\"foot\", \"-e\"])",
-            Command::Spawn(vec!["foot".into(), "-e".into()]),
-        ),
+        ("spawn([\"foot\", \"-e\"])", spawn(&["foot", "-e"])),
         (
             "spawn_shell(\"a | b\")",
-            Command::SpawnShell("a | b".into()),
+            Command::Start(Start::Line("a | b".into())),
         ),
         (
             "start_program(\"bar\")",
-            Command::StartProgram("bar".into()),
+            Command::Start(Start::Program("bar".into())),
         ),
         (
             "enter_mode(\"resize\")",
             Command::EnterMode("resize".into()),
         ),
         ("leave_mode", Command::LeaveMode),
+        (
+            "use_keyboard_layout(next)",
+            Command::UseLayout(LayoutChoice::Next),
+        ),
+        (
+            "use_keyboard_layout(previous)",
+            Command::UseLayout(LayoutChoice::Previous),
+        ),
+        (
+            "use_keyboard_layout(named(\"us\"))",
+            Command::UseLayout(LayoutChoice::Named("us".into())),
+        ),
+        ("toggle_inhibit", Command::ToggleInhibit),
     ];
     let table: Vec<_> = model.chain(others).collect();
     let mut text =
@@ -779,6 +797,44 @@ fn a_bind_cannot_name_what_does_not_exist() {
     assert!(text.contains("there is no program named `bar`"), "{text}");
     let text = error("binds.\"a\" = enter_mode(\"resize\")");
     assert!(text.contains("there is no mode named `resize`"), "{text}");
+}
+
+#[test]
+fn the_settings_of_the_keyboard_are_read() {
+    let keyboard = valid(
+        r#"
+        keyboard {
+          layouts = ["us", "us(dvorak)", "ru"]
+          options = ["compose:ralt", "ctrl:nocaps"]
+          repeat_delay_ms = 300
+          repeat_rate = 50
+          num_lock = true
+        }
+        "#,
+    )
+    .keyboard;
+    let layouts = keyboard.layouts.iter();
+    let layouts: Vec<_> = layouts.map(|it| (it.name.as_str(), it.is_latin)).collect();
+    assert_eq!(layouts, [("us", true), ("us(dvorak)", true), ("ru", false)]);
+    let repeat = keyboard.repeat();
+    assert_eq!(repeat.delay, Duration::from_millis(300));
+    assert_eq!(repeat.interval, Duration::from_millis(20));
+    assert!(keyboard.num_lock);
+}
+
+#[test]
+fn an_unknown_keyboard_layout_is_reported_at_its_place() {
+    for name in ["usa", "us(dworak)", "us(", "us,de", "", "u\\0s"] {
+        let text = error(&format!(
+            "keyboard.layouts = [\n  \"us\",\n  \"{name}\",\n]"
+        ));
+        assert!(text.contains("transom.stav:3:"), "{text}");
+        assert!(text.contains("no keyboard layout named"), "{text}");
+    }
+    let text = error("keyboard.options = [\"ctrl:nocaps,grp:win_space_toggle\"]");
+    assert!(text.contains("is not an option"), "{text}");
+    let text = error("binds.\"a\" = use_keyboard_layout(named(\"de\"))");
+    assert!(text.contains("not in `keyboard.layouts`"), "{text}");
 }
 
 #[test]

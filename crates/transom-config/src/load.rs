@@ -52,7 +52,7 @@ impl Default for Config {
     fn default() -> Self {
         let loader = MemoryLoader::new().with_file("built-in/transom.stav", "");
         evaluate(loader, Path::new("built-in/transom.stav"))
-            .expect("the built-in settings are valid")
+            .unwrap_or_else(|error| panic!("the built-in settings do not work: {error}"))
     }
 }
 

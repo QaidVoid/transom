@@ -1,8 +1,10 @@
 //! Runs a compositor from its start to its end.
 
 use std::{
+    cell::RefCell,
     env, io,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -14,7 +16,10 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use smithay::{
-    backend::winit::{self, WinitEvent},
+    backend::{
+        input::{InputEvent, KeyState, KeyboardKeyEvent},
+        winit::{self, WinitEvent},
+    },
     reexports::wayland_server::BindError,
     utils::{Clock, Monotonic},
 };
@@ -147,12 +152,13 @@ pub fn run(options: Options) -> Result<(), Error> {
         compositor.dispatch(now())?;
         Ok(PostAction::Continue)
     })?;
-    load_config(&handle, options.config, name, options.command)?;
+    let programs = Rc::new(RefCell::new(Programs::new(name, handle.clone())));
+    load_config(&handle, options.config, programs.clone(), options.command)?;
 
     let mut alarm = Alarm { handle, set: None };
     let mut result = Ok(());
     event_loop.run(None, &mut compositor, |compositor| {
-        if let Err(error) = turn(compositor, &mut alarm) {
+        if let Err(error) = turn(compositor, &programs.borrow(), &mut alarm) {
             result = Err(error);
             stop.stop();
         }
@@ -162,8 +168,11 @@ pub fn run(options: Options) -> Result<(), Error> {
 }
 
 /// Does what is left to do after the events of one turn of the event loop.
-fn turn(compositor: &mut Compositor, alarm: &mut Alarm) -> Result<(), Error> {
+fn turn(compositor: &mut Compositor, programs: &Programs, alarm: &mut Alarm) -> Result<(), Error> {
     compositor.run(now())?;
+    for start in compositor.take_starts() {
+        programs.run(compositor, &start);
+    }
     alarm.set(compositor.deadline())?;
     Ok(compositor.flush()?)
 }
@@ -203,7 +212,12 @@ fn open_window(
         WinitEvent::Resized { size, scale_factor } => compositor.resize(size, scale_factor),
         WinitEvent::Redraw => compositor.refreshed(now()),
         WinitEvent::CloseRequested => stop.stop(),
-        WinitEvent::Focus(_) | WinitEvent::Input(_) => {}
+        WinitEvent::Focus(false) => compositor.release_keys(now()),
+        WinitEvent::Input(InputEvent::Keyboard { event }) => {
+            let is_pressed = event.state() == KeyState::Pressed;
+            compositor.key(event.key_code(), is_pressed, now());
+        }
+        WinitEvent::Focus(true) | WinitEvent::Input(_) => {}
     })?;
     Ok(compositor)
 }
@@ -244,18 +258,21 @@ impl Alarm {
 fn load_config(
     handle: &LoopHandle<'static, Compositor>,
     path: Option<PathBuf>,
-    socket: String,
+    programs: Rc<RefCell<Programs>>,
     command: Vec<String>,
 ) -> Result<(), Error> {
     let (sender, receiver) = channel::channel();
-    let event_loop = handle.clone();
-    let mut socket = Some(socket);
     insert(handle, receiver, move |event, (), compositor| {
-        let (Event::Msg(config), Some(socket)) = (event, socket.take()) else {
+        let Event::Msg(config) = event else {
             return;
         };
-        compositor.configure(&config);
-        start_programs(compositor, config, socket, &command, event_loop.clone());
+        compositor.configure(&config, now());
+        programs.borrow_mut().configure(&config);
+        let programs = programs.borrow();
+        for name in &config.startup {
+            programs.start_named(compositor, name);
+        }
+        programs.start(&command);
     })?;
     match path.filter(|path| exists(path)) {
         Some(path) => {
@@ -281,20 +298,4 @@ fn load_config(
 
 fn exists(path: &Path) -> bool {
     path.try_exists().unwrap_or(true)
-}
-
-fn start_programs(
-    compositor: &mut Compositor,
-    config: Config,
-    socket: String,
-    command: &[String],
-    event_loop: LoopHandle<'static, Compositor>,
-) {
-    let programs = Programs::new(socket, config.env, event_loop);
-    for name in &config.startup {
-        if let Some(program) = config.programs.get(name) {
-            programs.start_named(compositor, name, program);
-        }
-    }
-    programs.start(command);
 }

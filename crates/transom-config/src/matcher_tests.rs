@@ -232,6 +232,42 @@ fn a_window_that_wants_all_keys_gets_those_that_may_be_inhibited() {
 }
 
 #[test]
+fn a_mode_can_be_left_even_when_a_window_wants_all_keys() {
+    let mut matcher = matcher(BINDS);
+    matcher.set_mode(Some("resize"), at(0));
+    let escape = Press::Key {
+        code: 9,
+        symbols: &[Keysym::Escape],
+    };
+    let answer = matcher.press(escape, NONE, true, at(1));
+    assert!(matches!(answer, Answer::Run(_)));
+    assert_eq!(matcher.mode(), None);
+}
+
+#[test]
+fn a_window_does_not_see_the_release_of_a_key_that_was_taken_before_a_reload() {
+    let mut matcher = matcher(BINDS);
+    press(&mut matcher, Keysym::q, LOGO, 0);
+    let other = matcher_of(valid("").binds);
+    matcher.configure(other.binds, other.repeat, at(1));
+    assert!(!release(&mut matcher, Keysym::q, LOGO));
+    assert_eq!(press(&mut matcher, Keysym::q, LOGO, 2), Answer::Pass);
+}
+
+#[test]
+fn the_way_out_cannot_be_given_to_a_window() {
+    let config = valid("bind \"Mod+Escape\" { run = [toggle_inhibit], inhibitable = true }");
+    let mut matcher = matcher_of(config.binds);
+    assert!(matcher.has_way_out());
+    let escape = Press::Key {
+        code: 9,
+        symbols: &[Keysym::Escape],
+    };
+    let answer = matcher.press(escape, LOGO, true, at(0));
+    assert!(matches!(answer, Answer::Run(_)));
+}
+
+#[test]
 fn a_bind_without_actions_only_takes_the_keys() {
     let mut matcher = matcher(BINDS);
     let answer = press(&mut matcher, Keysym::x, LOGO, 0);

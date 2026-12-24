@@ -18,6 +18,7 @@ use smithay::{
         egl::EGLDevice,
         renderer::{ImportDma, gles::GlesRenderer, utils::on_commit_buffer_handler},
     },
+    input::{SeatState, keyboard::Keycode},
     output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -42,6 +43,7 @@ use smithay::{
             DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
             get_dmabuf,
         },
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputHandler,
         presentation::PresentationState,
         security_context::{
@@ -58,12 +60,13 @@ use smithay::{
     },
 };
 use tracing::{debug, info, warn};
-use transom_config::Config;
+use transom_config::{Config, Start};
 use transom_core::{Action, Input, NewOutput, Origin, OutputId, OutputIdentity, WindowState};
 
 use crate::{
     backend::Backend,
     feedback,
+    keyboard::Keyboard,
     render::{self, DrawError, Picture},
     screen::Screen,
     trust::{self, Pass, Source, Trust},
@@ -106,6 +109,10 @@ impl Compositor {
         ViewporterState::new::<State>(&handle);
         PresentationState::new::<State>(&handle, MONOTONIC);
         SecurityContextState::new::<State, _>(&handle, |_| true);
+        let config = Config::default();
+        let mut seats = SeatState::new();
+        let windows = Windows::new(now, &config);
+        let keyboard = Keyboard::new(&mut seats, &handle, config)?;
         let state = State {
             compositor: CompositorState::new::<State>(&handle),
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
@@ -116,7 +123,11 @@ impl Compositor {
             screens: Vec::new(),
             trust: trust::Rules::new(),
             leaving: Vec::new(),
-            windows: Windows::new(now),
+            windows,
+            seats,
+            keyboard,
+            inhibitors: KeyboardShortcutsInhibitState::new::<State>(&handle),
+            starts: Vec::new(),
         };
         Ok(Self { display, state })
     }
@@ -177,15 +188,32 @@ impl Compositor {
 
     /// Uses another configuration. Until this is called for the first time,
     /// nobody may use a privileged protocol.
-    pub fn configure(&mut self, config: &Config) {
+    pub fn configure(&mut self, config: &Config, now: Duration) {
         self.state.trust.set(Trust::from(config));
         self.state.windows.configure(config);
+        self.state.configure_keyboard(config, now);
     }
 
     /// Does what somebody asked for. Something that cannot be done changes
     /// nothing.
     pub fn act(&mut self, action: Action, origin: Origin) {
         self.state.windows.act(action, origin);
+    }
+
+    /// Handles a key that goes down or up. `code` is that of XKB, which is the
+    /// one of the kernel plus eight.
+    pub(crate) fn key(&mut self, code: Keycode, is_pressed: bool, now: Duration) {
+        self.state.key(code, is_pressed, now);
+    }
+
+    /// Lets go of every key, because nobody will say when they go up.
+    pub(crate) fn release_keys(&mut self, now: Duration) {
+        self.state.release_keys(now);
+    }
+
+    /// What binds wanted to be started since the last call.
+    pub(crate) fn take_starts(&mut self) -> Vec<Start> {
+        std::mem::take(&mut self.state.starts)
     }
 
     /// Something that can be read when requests have arrived.
@@ -222,7 +250,9 @@ impl Compositor {
     /// Fails when nothing can be drawn any more. A frame that is lost is tried
     /// again and is no error.
     pub(crate) fn run(&mut self, now: Duration) -> Result<(), DrawError> {
+        self.state.repeat_binds(now);
         let is_changed = self.settle(now);
+        self.state.focus_keyboard();
         let State {
             screens,
             backend,
@@ -291,6 +321,7 @@ impl Compositor {
         screens
             .chain(self.state.leaving.iter().map(|(until, _)| *until))
             .chain(self.state.windows.deadline())
+            .chain(self.state.keyboard.deadline())
             .min()
     }
 
@@ -351,18 +382,24 @@ impl Compositor {
     }
 }
 
+/// Everything that requests of clients and input can change.
 #[derive(Debug)]
-struct State {
+pub(crate) struct State {
     compositor: CompositorState,
     shell: XdgShellState,
     shm: ShmState,
     dmabuf: DmabufState,
-    backend: Backend,
+    pub(crate) backend: Backend,
     event_loop: LoopHandle<'static, Compositor>,
     screens: Vec<Screen>,
     trust: trust::Rules,
     leaving: Vec<(Duration, GlobalId)>,
-    windows: Windows,
+    pub(crate) windows: Windows,
+    pub(crate) seats: SeatState<Self>,
+    pub(crate) keyboard: Keyboard,
+    pub(crate) inhibitors: KeyboardShortcutsInhibitState,
+    /// What binds want to be started.
+    pub(crate) starts: Vec<Start>,
 }
 
 /// Lets clients share GPU buffers, when a GPU does the drawing and can read
@@ -675,6 +712,9 @@ impl<I: Resource, D: Dispatch2<I, Self>> Dispatch<I, D> for State {
         init: &mut DataInit<'_, Self>,
     ) {
         data.request(state, client, resource, request, handle, init);
+        if I::interface().name == WlSeat::interface().name {
+            state.listens(client);
+        }
     }
 
     fn destroyed(state: &mut Self, client: ClientId, resource: &I, data: &D) {

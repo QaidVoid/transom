@@ -10,7 +10,7 @@
 
 ---
 
-Transom is in early development. It runs only in a window of another session so far, without input, and there is nothing to install.
+Transom is in early development. It runs only in a window of another session so far, without a pointer, and there is nothing to install.
 
 It is being built around a few ideas:
 

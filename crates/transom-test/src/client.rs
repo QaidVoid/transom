@@ -20,7 +20,9 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
         wl_registry::{self, WlRegistry},
+        wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
@@ -28,6 +30,10 @@ use wayland_client::{
 };
 use wayland_protocols::{
     wp::{
+        keyboard_shortcuts_inhibit::zv1::client::{
+            zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+            zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
+        },
         linux_dmabuf::zv1::client::{
             zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
             zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -47,6 +53,8 @@ use wayland_protocols::{
         xdg_wm_base::{self, XdgWmBase},
     },
 };
+
+use crate::{KeyEvent, KeyModifiers, keyboard::Keyboard};
 
 /// Identifies a window of a [`Client`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +206,8 @@ impl Client {
             acknowledged: None,
             capabilities: Vec::new(),
             is_asked_to_close: false,
+            inhibitor: None,
+            has_all_keys: false,
             frames: Vec::new(),
             sightings: Vec::new(),
             picture: Pixels::new(0, 0),
@@ -527,6 +537,77 @@ impl Client {
         window.toplevel.destroy();
         window.role.destroy();
     }
+
+    /// Closes a window together with its surface. When it has the keyboard, it
+    /// loses it without being told.
+    pub fn destroy(&mut self, window: Window) {
+        self.close(window);
+        self.state.keyboard.forget(window);
+        self.state.windows[window.0].surface.destroy();
+    }
+
+    /// The window that has the keyboard, if it is one of this client.
+    pub fn keyboard_focus(&self) -> Option<Window> {
+        self.state.keyboard.focus
+    }
+
+    /// The codes of the keys that this client believes to be held.
+    pub fn held_keys(&self) -> &BTreeSet<u32> {
+        &self.state.keyboard.held
+    }
+
+    /// The modifiers that this client knows about.
+    pub fn modifiers(&self) -> KeyModifiers {
+        self.state.keyboard.modifiers
+    }
+
+    /// The text that was typed into this client since the last call.
+    pub fn take_typed(&mut self) -> String {
+        std::mem::take(&mut self.state.keyboard.typed)
+    }
+
+    /// What the compositor said about keys since the last call.
+    pub fn take_key_events(&mut self) -> Vec<KeyEvent> {
+        std::mem::take(&mut self.state.keyboard.events)
+    }
+
+    /// How often a second a held key should repeat, and after how many
+    /// milliseconds.
+    pub fn repeat(&self) -> (i32, i32) {
+        self.state.keyboard.repeat
+    }
+
+    /// Stops listening to the keyboard and begins again.
+    pub fn renew_keyboard(&mut self) {
+        let handle = self.queue.handle();
+        let globals = &mut self.state.globals;
+        if let Some(old) = globals.keyboard.take() {
+            old.release();
+        }
+        self.state.keyboard = Keyboard::default();
+        globals.keyboard = Some(bound(&globals.seat).get_keyboard(&handle, ()));
+    }
+
+    /// Asks to get the keys of binds while a window has the keyboard, or not
+    /// any more.
+    pub fn want_all_keys(&mut self, window: Window, is_on: bool) {
+        let handle = self.queue.handle();
+        let globals = &self.state.globals;
+        let state = &mut self.state.windows[window.0];
+        state.has_all_keys = false;
+        if let Some(old) = state.inhibitor.take() {
+            old.destroy();
+        }
+        state.inhibitor = is_on.then(|| {
+            let (manager, seat) = (bound(&globals.inhibitors), bound(&globals.seat));
+            manager.inhibit_shortcuts(&state.surface, seat, &handle, window)
+        });
+    }
+
+    /// Whether the compositor says that a window gets the keys of binds.
+    pub fn has_all_keys(&self, window: Window) -> bool {
+        self.state.windows[window.0].has_all_keys
+    }
 }
 
 fn bound<T>(global: &Option<T>) -> &T {
@@ -542,6 +623,7 @@ struct State {
     buffers: Vec<Shared>,
     registry: Option<WlRegistry>,
     offers: Vec<Offer>,
+    keyboard: Keyboard,
     /// The newest version of the window protocol that this client knows.
     shell_version: u32,
     is_frozen: bool,
@@ -572,6 +654,9 @@ struct Globals {
     dmabuf: Option<ZwpLinuxDmabufV1>,
     presentation: Option<WpPresentation>,
     sandboxes: Option<WpSecurityContextManagerV1>,
+    seat: Option<WlSeat>,
+    keyboard: Option<WlKeyboard>,
+    inhibitors: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
 }
 
 #[derive(Debug)]
@@ -585,6 +670,8 @@ struct WindowState {
     acknowledged: Option<u32>,
     capabilities: Vec<u32>,
     is_asked_to_close: bool,
+    inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
+    has_all_keys: bool,
     frames: Vec<u32>,
     sightings: Vec<Option<Sighting>>,
     picture: Pixels,
@@ -681,6 +768,13 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.presentation = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpSecurityContextManagerV1::interface().name {
             globals.sandboxes = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == WlSeat::interface().name {
+            let version = version.min(WlSeat::interface().version);
+            let seat: WlSeat = registry.bind(name, version, handle, ());
+            globals.keyboard = Some(seat.get_keyboard(handle, ()));
+            globals.seat = Some(seat);
+        } else if interface == ZwpKeyboardShortcutsInhibitManagerV1::interface().name {
+            globals.inhibitors = Some(registry.bind(name, 1, handle, ()));
         }
         state.offers.push(Offer { name, interface });
     }
@@ -818,11 +912,50 @@ impl Dispatch<ZwpLinuxBufferParamsV1, GpuBuffer> for State {
     ]);
 }
 
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        keyboard: &WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if state.globals.keyboard.as_ref() != Some(keyboard) {
+            return;
+        }
+        let window = match &event {
+            wl_keyboard::Event::Enter { surface, .. } => {
+                let mut windows = state.windows.iter();
+                windows.position(|window| window.surface == *surface)
+            }
+            _ => None,
+        };
+        state.keyboard.follow(event, window.map(Window));
+    }
+}
+
+impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, Window> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        window: &Window,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let is_active = matches!(event, zwp_keyboard_shortcuts_inhibitor_v1::Event::Active);
+        state.windows[window.0].has_all_keys = is_active;
+    }
+}
+
 delegate_noop!(State: WlCompositor);
+delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: WpSecurityContextManagerV1);
 delegate_noop!(State: WpSecurityContextV1);
 delegate_noop!(State: ignore WlBuffer);
+delegate_noop!(State: ignore WlSeat);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WpPresentation);
 delegate_noop!(State: ignore WlSurface);

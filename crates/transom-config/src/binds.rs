@@ -8,6 +8,7 @@ use transom_core::{Action, Change, FloatCommand, WindowCommand, WorkspaceRef};
 
 use crate::{
     action,
+    keyboard::LayoutChoice,
     keys::{self, Modifiers, Stroke},
 };
 
@@ -62,17 +63,29 @@ pub struct Bind {
 pub enum Command {
     /// Changes the windows or workspaces.
     Model(Action),
-    /// Runs a program with these arguments.
-    Spawn(Vec<String>),
-    /// Runs a line in the shell.
-    SpawnShell(String),
-    /// Starts the program with this name in
-    /// [`Config::programs`](crate::Config::programs).
-    StartProgram(String),
+    /// Starts a program.
+    Start(Start),
+    /// Uses another layout of the keyboard. One that is named exists.
+    UseLayout(LayoutChoice),
+    /// Lets the window have the keys of the binds that it asked for, or takes
+    /// them back. Its own keys always work.
+    ToggleInhibit,
     /// Makes the mode with this name active. It exists.
     EnterMode(String),
     /// Goes back to the main binds.
     LeaveMode,
+}
+
+/// What to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// A program with these arguments, at least one.
+    Command(Vec<String>),
+    /// A line in the shell.
+    Line(String),
+    /// The program with this name in
+    /// [`Config::programs`](crate::Config::programs).
+    Program(String),
 }
 
 impl Command {
@@ -161,16 +174,24 @@ pub(crate) struct Reader<'a> {
 
 impl Reader<'_> {
     /// Reads all binds. They are only usable when there is no error.
-    pub(crate) fn read<T>(&mut self, source: Source, programs: &BTreeMap<String, T>) -> Binds {
+    pub(crate) fn read<T>(
+        &mut self,
+        source: Source,
+        programs: &BTreeMap<String, T>,
+        layouts: &[String],
+    ) -> Binds {
         let modes: Vec<_> = source.modes.keys().cloned().collect();
         let mut check = |reader: &mut Self, path: &[&str], commands: &[Command]| {
             for command in commands {
                 let missing = match command {
-                    Command::StartProgram(name) if !programs.contains_key(name) => {
+                    Command::Start(Start::Program(name)) if !programs.contains_key(name) => {
                         format!("there is no program named `{name}`")
                     }
                     Command::EnterMode(name) if !modes.contains(name) => {
                         format!("there is no mode named `{name}`")
+                    }
+                    Command::UseLayout(LayoutChoice::Named(name)) if !layouts.contains(name) => {
+                        format!("`{name}` is not in `keyboard.layouts`")
                     }
                     _ => continue,
                 };
@@ -313,11 +334,11 @@ impl SourceBind {
             repeat: self
                 .repeat
                 .unwrap_or_else(|| !commands.is_empty() && commands.iter().all(Command::is_step)),
-            commands,
             cooldown: Duration::from_millis(self.cooldown_ms),
             when_locked: self.when_locked,
-            inhibitable: self.inhibitable,
+            inhibitable: self.inhibitable && !commands.contains(&Command::ToggleInhibit),
             title: self.title,
+            commands,
         }
     }
 }

@@ -1690,6 +1690,7 @@ dependencies = [
  "transom-core",
  "wayland-client",
  "wayland-protocols",
+ "xkbcommon",
 ]
 
 [[package]]
