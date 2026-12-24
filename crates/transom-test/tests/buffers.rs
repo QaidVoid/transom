@@ -23,6 +23,7 @@ use smithay::{
 use transom_test::{Device, GpuMemory, Harness, VirtualOutput};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
+    position: (0, 0),
     width: 64,
     height: 48,
     scale: 1.0,

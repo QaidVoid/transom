@@ -1,48 +1,97 @@
 //! What shows the picture.
 
+use std::time::Duration;
+
 use smithay::{
-    backend::renderer::gles::GlesRenderer, output::Output,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    backend::renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+    output::Output,
+    utils::Transform,
 };
 
-use crate::{nested::Nested, render::DrawError};
+use crate::{
+    memory::Memory,
+    nested::Nested,
+    render::{DrawError, Elements},
+    schedule::Schedule,
+};
 
-/// The place where the picture goes, together with the renderer that draws
-/// for it.
+/// The place where the pictures go, together with the renderer that draws them.
 #[derive(Debug)]
 pub(crate) enum Backend {
-    /// Nobody sees the picture. It is drawn only for those who ask for it.
-    Headless(Box<GlesRenderer>),
+    /// Nobody sees the pictures.
+    Headless(Box<Memory>),
     /// A window in another session.
     Nested(Box<Nested>),
+}
+
+/// A frame that a display accepted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Accepted {
+    /// The number of pixels that were drawn.
+    pub(crate) pixels: u64,
+    /// When the frame appears. Without it, the display says so later.
+    pub(crate) until: Option<Duration>,
 }
 
 impl Backend {
     pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
-            Self::Headless(renderer) => renderer,
+            Self::Headless(memory) => &mut memory.renderer,
             Self::Nested(nested) => nested.renderer(),
         }
     }
 
-    /// Asks for a call of [`draw`](Self::draw) as soon as the display is ready
-    /// for it. The owner of a headless backend decides that itself.
-    pub(crate) fn schedule(&self) {
+    /// How the picture lies in the buffers.
+    pub(crate) fn transform(&self) -> Transform {
         match self {
-            Self::Headless(_) => {}
-            Self::Nested(nested) => nested.schedule(),
+            Self::Headless(_) => Transform::Normal,
+            Self::Nested(_) => Transform::Flipped180,
         }
     }
 
-    /// Shows the surfaces, which go from the topmost one to the lowest.
-    pub(crate) fn draw<'a>(
+    /// Whether a frame can be drawn now. When it cannot, this asks the display
+    /// to say when it can.
+    pub(crate) fn is_ready(&self) -> bool {
+        match self {
+            Self::Headless(_) => true,
+            Self::Nested(nested) => nested.is_ready(),
+        }
+    }
+
+    /// Draws what changed and hands it to the display. The elements go from
+    /// the topmost one to the lowest. Everything is drawn when `is_complete`.
+    pub(crate) fn present(
         &mut self,
         output: &Output,
-        surfaces: impl Iterator<Item = &'a WlSurface>,
-    ) -> Result<(), DrawError> {
+        damage: &mut OutputDamageTracker,
+        elements: &Elements,
+        is_complete: bool,
+        (now, schedule): (Duration, &Schedule),
+    ) -> Result<Accepted, DrawError> {
         match self {
-            Self::Headless(_) => Ok(()),
-            Self::Nested(nested) => nested.draw(output, surfaces),
+            Self::Headless(memory) => {
+                let (pixels, late) = memory.present(output, damage, elements, is_complete)?;
+                let mut until = schedule.next_refresh(now);
+                for _ in 0..late {
+                    until = schedule.next_refresh(until);
+                }
+                Ok(Accepted {
+                    pixels,
+                    until: Some(until),
+                })
+            }
+            Self::Nested(nested) => Ok(Accepted {
+                pixels: nested.present(output, damage, elements, is_complete)?,
+                until: None,
+            }),
+        }
+    }
+
+    /// Notes that the frame which was on the way is visible.
+    pub(crate) fn show(&mut self, output: &Output) {
+        match self {
+            Self::Headless(memory) => memory.show(output),
+            Self::Nested(_) => {}
         }
     }
 }

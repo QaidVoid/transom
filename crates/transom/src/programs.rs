@@ -3,12 +3,16 @@
 use std::{
     collections::BTreeMap,
     io,
+    num::NonZeroU64,
     os::unix::process::CommandExt,
     process::{Command, Stdio},
 };
 
 use calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
+use rustix::{
+    process::{Pid, PidfdFlags, pidfd_open},
+    thread::set_current_timer_slack,
+};
 use tracing::{info, warn};
 
 use crate::compositor::Compositor;
@@ -48,7 +52,8 @@ impl Programs {
     }
 
     fn spawn(&self, program: &str, arguments: &[String]) -> io::Result<u32> {
-        let mut child = Command::new(program)
+        wake_on_time(false)?;
+        let child = Command::new(program)
             .args(arguments)
             .envs(&self.environment)
             .env("WAYLAND_DISPLAY", &self.socket)
@@ -56,7 +61,9 @@ impl Programs {
             .env_remove("DISPLAY")
             .stdin(Stdio::null())
             .process_group(0)
-            .spawn()?;
+            .spawn();
+        wake_on_time(true)?;
+        let mut child = child?;
         let pid = child.id();
         let end = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())?;
         let end = Generic::new(end, Interest::READ, Mode::OneShot);
@@ -70,4 +77,11 @@ impl Programs {
             .map_err(io::Error::other)?;
         Ok(pid)
     }
+}
+
+/// Whether timers of the calling thread fire without the delay of about 50 us
+/// that lets the kernel combine them. Programs inherit this when they start.
+pub(crate) fn wake_on_time(is_exact: bool) -> io::Result<()> {
+    let slack = is_exact.then_some(NonZeroU64::MIN);
+    Ok(set_current_timer_slack(slack)?)
 }

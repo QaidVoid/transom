@@ -5,6 +5,7 @@ use std::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
     },
+    time::Duration,
 };
 
 use rustix::fs::{MemfdFlags, memfd_create};
@@ -23,9 +24,15 @@ use wayland_client::{
     },
 };
 use wayland_protocols::{
-    wp::linux_dmabuf::zv1::client::{
-        zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
-        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    wp::{
+        linux_dmabuf::zv1::client::{
+            zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
+            zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        },
+        presentation_time::client::{
+            wp_presentation::WpPresentation,
+            wp_presentation_feedback::{self, WpPresentationFeedback},
+        },
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
@@ -46,6 +53,15 @@ pub struct Configure {
     /// Height in logical pixels, or zero when the client may choose.
     pub height: i32,
     serial: u32,
+}
+
+/// What became of a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sighting {
+    /// It was visible from this time on.
+    Seen(Duration),
+    /// Nobody ever saw it.
+    Unseen,
 }
 
 /// Identifies a GPU buffer that a [`Client`] wants to share.
@@ -139,6 +155,8 @@ impl Client {
             size: (0, 0),
             configure: None,
             frames: Vec::new(),
+            sightings: Vec::new(),
+            picture: Pixels::new(0, 0),
         });
         window
     }
@@ -161,34 +179,58 @@ impl Client {
         window.role.ack_configure(configure.serial);
     }
 
-    /// Fills a window with one opaque color, given as red, green and blue, and
-    /// asks to be told when to draw again.
+    /// Fills a window with one opaque color, given as red, green and blue. Asks
+    /// to be told when to draw again and when the picture was seen.
     ///
     /// # Panics
     ///
     /// Panics when the buffer cannot be allocated.
-    pub fn draw(&mut self, window: Window, width: i32, height: i32, [r, g, b]: [u8; 3]) {
+    pub fn draw(&mut self, window: Window, width: i32, height: i32, color: [u8; 3]) {
+        let state = &mut self.state.windows[window.0];
+        state.picture = Pixels::new(width, height);
+        self.paint(window, (0, 0), (width, height), color);
+    }
+
+    /// Changes a part of the last picture, and tells the compositor that only
+    /// this part changed. Otherwise the same as [`draw`](Self::draw).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the part lies outside the picture.
+    pub fn paint(
+        &mut self,
+        window: Window,
+        (x, y): (i32, i32),
+        (width, height): (i32, i32),
+        color: [u8; 3],
+    ) {
         let handle = self.queue.handle();
-        let stride = width * 4;
-        let bytes = stride * height;
-        let pixels = [b, g, r, u8::MAX].repeat(
-            usize::try_from(width * height).expect("a window has a positive number of pixels"),
-        );
-        let mut file = File::from(
-            memfd_create("transom-test", MemfdFlags::CLOEXEC).expect("memory can be allocated"),
-        );
-        file.write_all(&pixels).expect("memory can be written");
-
-        let pool = bound(&self.state.globals.shm).create_pool(file.as_fd(), bytes, &handle, ());
-        let format = wl_shm::Format::Argb8888;
-        let buffer = pool.create_buffer(0, width, height, stride, format, &handle, ());
-        pool.destroy();
-
-        let surface = &self.state.windows[window.0].surface;
+        let state = &mut self.state.windows[window.0];
+        state.picture.fill((x, y), (width, height), color);
+        let buffer = state
+            .picture
+            .buffer(bound(&self.state.globals.shm), &handle);
+        let surface = &state.surface;
         surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, width, height);
+        surface.damage_buffer(x, y, width, height);
         surface.frame(&handle, window);
+        let question = (window, state.sightings.len());
+        state.sightings.push(None);
+        bound(&self.state.globals.presentation).feedback(surface, &handle, question);
         surface.commit();
+    }
+
+    /// Asks to be told when to draw again, without drawing anything.
+    pub fn ask(&mut self, window: Window) {
+        let surface = &self.state.windows[window.0].surface;
+        surface.frame(&self.queue.handle(), window);
+        surface.commit();
+    }
+
+    /// What the compositor said about each picture that was drawn into a
+    /// window. It is `None` for those that it has not answered yet.
+    pub fn sightings(&self, window: Window) -> &[Option<Sighting>] {
+        &self.state.windows[window.0].sightings
     }
 
     /// Whether the compositor offers to accept memory of a GPU.
@@ -283,6 +325,7 @@ struct Globals {
     shm: Option<WlShm>,
     shell: Option<XdgWmBase>,
     dmabuf: Option<ZwpLinuxDmabufV1>,
+    presentation: Option<WpPresentation>,
 }
 
 #[derive(Debug)]
@@ -293,6 +336,54 @@ struct WindowState {
     size: (i32, i32),
     configure: Option<Configure>,
     frames: Vec<u32>,
+    sightings: Vec<Option<Sighting>>,
+    picture: Pixels,
+}
+
+/// A picture in the memory of a client.
+#[derive(Debug)]
+struct Pixels {
+    width: i32,
+    height: i32,
+    bytes: Vec<u8>,
+}
+
+impl Pixels {
+    fn new(width: i32, height: i32) -> Self {
+        Self {
+            width,
+            height,
+            bytes: vec![u8::MAX; index(width * height * 4)],
+        }
+    }
+
+    fn fill(&mut self, (x, y): (i32, i32), (width, height): (i32, i32), [r, g, b]: [u8; 3]) {
+        assert!(x + width <= self.width, "the part is too wide");
+        for row in y..y + height {
+            let start = index((row * self.width + x) * 4);
+            let pixels = &mut self.bytes[start..start + index(width * 4)];
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                *pixel = [b, g, r, u8::MAX];
+            }
+        }
+    }
+
+    fn buffer(&self, shm: &WlShm, handle: &QueueHandle<State>) -> WlBuffer {
+        let mut file = File::from(
+            memfd_create("transom-test", MemfdFlags::CLOEXEC).expect("memory can be allocated"),
+        );
+        file.write_all(&self.bytes).expect("memory can be written");
+        let (width, height) = (self.width, self.height);
+        let pool = shm.create_pool(file.as_fd(), width * height * 4, handle, ());
+        let format = wl_shm::Format::Xrgb8888;
+        let buffer = pool.create_buffer(0, width, height, width * 4, format, handle, ());
+        pool.destroy();
+        buffer
+    }
+}
+
+fn index(value: i32) -> usize {
+    usize::try_from(value).expect("a picture has no negative places")
 }
 
 impl Dispatch<WlRegistry, ()> for State {
@@ -319,6 +410,8 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.shell = Some(registry.bind(name, 1, handle, ()));
         } else if interface == ZwpLinuxDmabufV1::interface().name {
             globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
+        } else if interface == WpPresentation::interface().name {
+            globals.presentation = Some(registry.bind(name, 1, handle, ()));
         }
     }
 }
@@ -389,6 +482,28 @@ impl Dispatch<WlCallback, Window> for State {
     }
 }
 
+impl Dispatch<WpPresentationFeedback, (Window, usize)> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        (window, picture): &(Window, usize),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let sighting = match event {
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_lo, tv_nsec, ..
+            } => Sighting::Seen(Duration::new(tv_sec_lo.into(), tv_nsec)),
+            wp_presentation_feedback::Event::Discarded => Sighting::Unseen,
+            _ => return,
+        };
+        let answer = &mut state.windows[window.0].sightings[*picture];
+        assert_eq!(*answer, None, "a picture gets one answer");
+        *answer = Some(sighting);
+    }
+}
+
 impl Dispatch<ZwpLinuxBufferParamsV1, GpuBuffer> for State {
     fn event(
         state: &mut Self,
@@ -414,5 +529,6 @@ delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: ignore WpPresentation);
 delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);

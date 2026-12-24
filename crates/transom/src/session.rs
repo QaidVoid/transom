@@ -3,22 +3,20 @@
 use std::{
     env, io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use calloop::{
-    EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
+    EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
     channel::{self, Event},
     generic::Generic,
     signals::{Signal, Signals},
     timer::{TimeoutAction, Timer},
 };
 use smithay::{
-    backend::{
-        SwapBuffersError,
-        winit::{self, WinitEvent},
-    },
+    backend::winit::{self, WinitEvent},
     reexports::wayland_server::BindError,
+    utils::{Clock, Monotonic},
 };
 use tracing::{error, info, warn};
 use transom_config::Config;
@@ -29,14 +27,16 @@ use crate::{
     gl::{self, CreateError, Device},
     headless::VirtualOutput,
     log,
+    memory::Memory,
     nested::Nested,
-    programs::Programs,
+    programs::{self, Programs},
     render::DrawError,
     socket,
 };
 
 /// The output of a session without a display.
 const VIRTUAL_OUTPUT: VirtualOutput = VirtualOutput {
+    position: (0, 0),
     width: 1920,
     height: 1080,
     scale: 1.0,
@@ -87,6 +87,9 @@ pub enum Error {
     /// The event loop does not work.
     #[error("the event loop failed")]
     Loop(#[from] calloop::Error),
+    /// Nothing can be drawn any more.
+    #[error(transparent)]
+    Draw(#[from] DrawError),
     /// The compositor could not talk to its clients.
     #[error("the connection to the clients broke")]
     Io(#[from] io::Error),
@@ -101,6 +104,7 @@ pub enum Error {
 ///
 /// Fails when something is missing that a session cannot do without.
 pub fn run(options: Options) -> Result<(), Error> {
+    programs::wake_on_time(true)?;
     let mut event_loop: EventLoop<'static, Compositor> = EventLoop::try_new()?;
     let handle = event_loop.handle();
     let stop = event_loop.get_signal();
@@ -120,8 +124,11 @@ pub fn run(options: Options) -> Result<(), Error> {
     let mut compositor = match options.show {
         Show::InWindow => open_window(&handle, stop.clone())?,
         Show::Nowhere => {
-            let backend = Backend::Headless(Box::new(gl::renderer(&Device::software()?)?));
-            Compositor::new(VIRTUAL_OUTPUT.create(), backend, handle.clone())?
+            let memory = Memory::new(gl::renderer(&Device::software()?)?);
+            let backend = Backend::Headless(Box::new(memory));
+            let mut compositor = Compositor::new(backend, handle.clone())?;
+            compositor.add_output(|number| VIRTUAL_OUTPUT.create(number));
+            compositor
         }
     };
 
@@ -141,19 +148,23 @@ pub fn run(options: Options) -> Result<(), Error> {
     })?;
     load_config(&handle, options.config, name, options.command)?;
 
-    let start = Instant::now();
+    let mut alarm = Alarm { handle, set: None };
     let mut result = Ok(());
     event_loop.run(None, &mut compositor, |compositor| {
-        if options.show == Show::Nowhere {
-            pace(compositor, &handle, start);
-        }
-        if let Err(error) = compositor.flush() {
-            result = Err(Error::Io(error));
+        if let Err(error) = turn(compositor, &mut alarm) {
+            result = Err(error);
             stop.stop();
         }
     })?;
     info!("ended");
     result
+}
+
+/// Does what is left to do after the events of one turn of the event loop.
+fn turn(compositor: &mut Compositor, alarm: &mut Alarm) -> Result<(), Error> {
+    compositor.run(now())?;
+    alarm.set(compositor.deadline())?;
+    Ok(compositor.flush()?)
 }
 
 fn insert<S>(
@@ -185,43 +196,45 @@ fn open_window(
 ) -> Result<Compositor, Error> {
     let (nested, events) = Nested::open()?;
     let output = nested.output();
-    let compositor = Compositor::new(output, Backend::Nested(Box::new(nested)), handle.clone())?;
-    let start = Instant::now();
+    let mut compositor = Compositor::new(Backend::Nested(Box::new(nested)), handle.clone())?;
+    compositor.add_output(|_| output);
     insert(handle, events, move |event, (), compositor| match event {
         WinitEvent::Resized { size, scale_factor } => compositor.resize(size, scale_factor),
-        WinitEvent::Redraw => match compositor.draw_frame(start.elapsed()) {
-            Ok(()) => {}
-            Err(DrawError::Show(SwapBuffersError::ContextLost(error))) => {
-                error!(%error, "the window cannot be drawn any more");
-                stop.stop();
-            }
-            Err(error) => warn!(%error, "a frame was lost"),
-        },
+        WinitEvent::Redraw => compositor.refreshed(now()),
         WinitEvent::CloseRequested => stop.stop(),
         WinitEvent::Focus(_) | WinitEvent::Input(_) => {}
     })?;
     Ok(compositor)
 }
 
-/// Lets time pass for an output that nobody sees. When something changed, it
-/// counts as shown one refresh later.
-fn pace(compositor: &mut Compositor, handle: &LoopHandle<'static, Compositor>, start: Instant) {
-    if !compositor.start_waiting() {
-        return;
-    }
-    let refresh = Duration::from_secs(1000) / VIRTUAL_OUTPUT.refresh;
-    let timer = insert(
-        handle,
-        Timer::from_duration(refresh),
-        move |_, (), compositor| {
-            if let Err(error) = compositor.draw_frame(start.elapsed()) {
-                warn!(%error, "a frame was lost");
-            }
-            TimeoutAction::Drop
-        },
-    );
-    if let Err(error) = timer {
-        error!(%error, "no timer could be created");
+/// The time since the machine started. Clients use the same clock.
+fn now() -> Duration {
+    Clock::<Monotonic>::new().now().into()
+}
+
+/// Wakes the event loop when the compositor has something to do.
+#[derive(Debug)]
+struct Alarm {
+    handle: LoopHandle<'static, Compositor>,
+    set: Option<(Duration, RegistrationToken)>,
+}
+
+impl Alarm {
+    fn set(&mut self, deadline: Option<Duration>) -> calloop::Result<()> {
+        if self.set.map(|(at, _)| at) == deadline {
+            return Ok(());
+        }
+        if let Some((_, token)) = self.set.take() {
+            self.handle.remove(token);
+        }
+        if let Some(at) = deadline {
+            let timer = Timer::from_duration(at.saturating_sub(now()));
+            let token = self
+                .handle
+                .insert_source(timer, |_, (), _| TimeoutAction::Drop)?;
+            self.set = Some((at, token));
+        }
+        Ok(())
     }
 }
 

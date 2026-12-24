@@ -233,6 +233,16 @@ fn a_program_that_ended_does_not_stay_as_a_zombie() {
 }
 
 #[test]
+fn programs_keep_the_usual_precision_of_timers() {
+    let usual = Command::new("cat").arg("/proc/self/timerslack_ns").output();
+    let usual = String::from_utf8(usual.expect("it runs").stdout).expect("it is a number");
+    let home = Home::new("timers");
+    let script = write_to(&home, "a", "$(cat /proc/self/timerslack_ns)");
+    let _session = home.start(&["--", "sh", "-c", &script]);
+    assert_eq!(home.line("a"), usual.trim());
+}
+
+#[test]
 fn a_session_without_clients_sleeps() {
     let home = Home::new("sleeps");
     let session = home.start(&["--", "sh", "-c", &write_to(&home, "a", "x")]);

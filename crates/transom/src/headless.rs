@@ -1,5 +1,4 @@
-//! A backend without a display. It draws into memory, on the processor, and
-//! only when it is asked to.
+//! A compositor without a display. It draws into memory.
 
 use std::{io, os::unix::net::UnixStream, time::Duration};
 
@@ -13,14 +12,22 @@ use crate::{
     backend::Backend,
     compositor::Compositor,
     gl::{self, CreateError, Device},
+    memory::Memory,
     render,
+    screen::Screen,
 };
 
-pub use crate::render::{DrawError, Picture};
+pub use crate::{
+    render::{DrawError, Picture},
+    screen::{Counts, OutputId},
+};
 
 /// The properties of a virtual output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VirtualOutput {
+    /// The place of the top left corner among the other outputs, in logical
+    /// pixels.
+    pub position: (i32, i32),
     /// Width in physical pixels.
     pub width: u16,
     /// Height in physical pixels.
@@ -32,19 +39,19 @@ pub struct VirtualOutput {
 }
 
 impl VirtualOutput {
-    pub(crate) fn create(self) -> Output {
+    pub(crate) fn create(self, number: u32) -> Output {
         let mode = Mode {
             size: (i32::from(self.width), i32::from(self.height)).into(),
             refresh: i32::try_from(self.refresh).unwrap_or(i32::MAX),
         };
         let output = Output::new(
-            "HEADLESS-1".to_owned(),
+            format!("HEADLESS-{number}"),
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
                 make: "Transom".to_owned(),
                 model: "Virtual output".to_owned(),
-                serial_number: "1".to_owned(),
+                serial_number: number.to_string(),
             },
         );
         output.set_preferred(mode);
@@ -52,7 +59,7 @@ impl VirtualOutput {
             Some(mode),
             Some(Transform::Normal),
             Some(Scale::Fractional(self.scale)),
-            Some((0, 0).into()),
+            Some(self.position.into()),
         );
         output
     }
@@ -75,7 +82,7 @@ pub enum Error {
     Draw(#[from] DrawError),
 }
 
-/// A compositor that runs without a display.
+/// A compositor that runs without a display, with a clock that its owner turns.
 #[derive(Debug)]
 pub struct Headless {
     event_loop: EventLoop<'static, Compositor>,
@@ -83,19 +90,30 @@ pub struct Headless {
 }
 
 impl Headless {
-    /// Starts a compositor with one virtual output, which draws with `device`.
+    /// Starts a compositor without outputs, which draws with `device`.
     ///
     /// # Errors
     ///
     /// Fails when the device cannot be used or the compositor cannot start.
-    pub fn new(output: VirtualOutput, device: &Device) -> Result<Self, Error> {
+    pub fn new(device: &Device) -> Result<Self, Error> {
         let event_loop = EventLoop::try_new()?;
-        let backend = Backend::Headless(Box::new(gl::renderer(device)?));
-        let compositor = Compositor::new(output.create(), backend, event_loop.handle())?;
+        let memory = Memory::new(gl::renderer(device)?);
+        let backend = Backend::Headless(Box::new(memory));
+        let compositor = Compositor::new(backend, event_loop.handle())?;
         Ok(Self {
             event_loop,
             compositor,
         })
+    }
+
+    /// Adds an output.
+    pub fn add_output(&mut self, output: VirtualOutput) -> OutputId {
+        self.compositor.add_output(|number| output.create(number))
+    }
+
+    /// Takes an output away at the time `now`.
+    pub fn remove_output(&mut self, output: OutputId, now: Duration) {
+        self.compositor.remove_output(output, now);
     }
 
     /// Adds the client at the other end of `stream`.
@@ -107,34 +125,77 @@ impl Headless {
         Ok(self.compositor.connect(stream)?)
     }
 
-    /// Handles every request that has arrived and returns their number.
+    /// Does everything there is to do at the time `now`. Returns the number of
+    /// requests that were handled.
     ///
     /// # Errors
     ///
-    /// Fails when the connection to the clients as a whole breaks.
-    pub fn dispatch(&mut self) -> Result<usize, Error> {
+    /// Fails when the connection to the clients as a whole breaks, or when
+    /// nothing can be drawn any more.
+    pub fn dispatch(&mut self, now: Duration) -> Result<usize, Error> {
         self.event_loop
             .dispatch(Duration::ZERO, &mut self.compositor)?;
-        Ok(self.compositor.dispatch()?)
+        let requests = self.compositor.dispatch()?;
+        self.compositor.run(now)?;
+        self.compositor.flush()?;
+        Ok(requests)
     }
 
-    /// Acts as if the output had just shown a frame at the time `now`.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the connection to the clients as a whole breaks.
-    pub fn refresh(&mut self, now: Duration) -> Result<(), Error> {
-        self.compositor.draw_frame(now)?;
-        Ok(self.compositor.flush()?)
+    /// The next time at which there is something to do without a request.
+    pub fn deadline(&self) -> Option<Duration> {
+        self.compositor.deadline()
     }
 
-    /// Draws the output and returns the result.
+    /// Whether every output shows the latest state.
+    pub fn is_idle(&self) -> bool {
+        self.compositor.screens().iter().all(Screen::is_idle)
+    }
+
+    /// Lets an output refuse the next frames.
+    pub fn refuse(&mut self, output: OutputId, frames: u32) {
+        if let Some((Backend::Headless(memory), output, _)) = self.compositor.scene(output) {
+            memory.refuse(output, frames);
+        }
+    }
+
+    /// Lets the next frame of an output come this many refreshes too late.
+    pub fn delay(&mut self, output: OutputId, refreshes: u32) {
+        if let Some((Backend::Headless(memory), output, _)) = self.compositor.scene(output) {
+            memory.delay(output, refreshes);
+        }
+    }
+
+    /// What became of the frames of an output, or nothing when it is gone.
+    pub fn counts(&self, output: OutputId) -> Option<Counts> {
+        let mut screens = self.compositor.screens().iter();
+        let screen = screens.find(|screen| screen.id == output)?;
+        Some(screen.counts)
+    }
+
+    /// The frame that an output shows. Returns nothing when it is gone or has
+    /// not shown one.
     ///
     /// # Errors
     ///
     /// Fails when a GL operation fails.
-    pub fn picture(&mut self) -> Result<Picture, Error> {
-        let (backend, output, surfaces) = self.compositor.scene();
-        Ok(render::picture(backend.renderer(), output, surfaces)?)
+    pub fn picture(&mut self, output: OutputId) -> Result<Option<Picture>, Error> {
+        match self.compositor.scene(output) {
+            Some((Backend::Headless(memory), output, _)) => Ok(memory.picture(output)?),
+            _ => Ok(None),
+        }
+    }
+
+    /// Draws the present state of an output from nothing. Returns nothing when
+    /// the output is gone.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a GL operation fails.
+    pub fn full_redraw(&mut self, output: OutputId) -> Result<Option<Picture>, Error> {
+        let Some((backend, output, surfaces)) = self.compositor.scene(output) else {
+            return Ok(None);
+        };
+        let picture = render::picture(backend.renderer(), output, surfaces)?;
+        Ok(Some(picture))
     }
 }

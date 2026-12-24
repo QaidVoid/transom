@@ -19,13 +19,12 @@ use smithay::{
         renderer::{ImportDma, gles::GlesRenderer, utils::on_commit_buffer_handler},
     },
     delegate_dispatch2,
-    desktop::utils::send_frames_surface_tree,
     output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             Client, Display, DisplayHandle, Resource,
-            backend::ClientData,
+            backend::{ClientData, GlobalId},
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
@@ -34,13 +33,15 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{
             BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
-            SurfaceAttributes, add_blocker, add_pre_commit_hook, with_states,
+            SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent,
+            is_sync_subsurface, with_states, with_surface_tree_downward,
         },
         dmabuf::{
             DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
             get_dmabuf,
         },
         output::OutputHandler,
+        presentation::PresentationState,
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
@@ -53,10 +54,20 @@ use tracing::debug;
 
 use crate::{
     backend::Backend,
-    render::{self, DrawError},
+    feedback,
+    render::{self, DrawError, Surfaces},
+    screen::{OutputId, Screen},
 };
 
-/// A running compositor with one output.
+/// How long an output is still known to clients that did not notice that it is
+/// gone. Without this, a client that binds it at the wrong moment would be
+/// disconnected.
+const GRACE: Duration = Duration::from_secs(10);
+
+/// The clock that clients use to tell when their content was seen.
+const MONOTONIC: u32 = 1;
+
+/// A running compositor.
 ///
 /// It never waits and never reads a clock. Its owner decides when to handle
 /// requests and what time it is.
@@ -68,29 +79,63 @@ pub struct Compositor {
 
 impl Compositor {
     pub(crate) fn new(
-        output: Output,
         mut backend: Backend,
         event_loop: LoopHandle<'static, Self>,
     ) -> io::Result<Self> {
         let display = Display::new().map_err(io::Error::other)?;
         let handle = display.handle();
-        output.create_global::<State>(&handle);
         SinglePixelBufferState::new::<State>(&handle);
         ViewporterState::new::<State>(&handle);
-        let mut state = State {
+        PresentationState::new::<State>(&handle, MONOTONIC);
+        let state = State {
             compositor: CompositorState::new::<State>(&handle),
             shell: XdgShellState::new::<State>(&handle),
             shm: ShmState::new::<State>(&handle, Vec::new()),
             dmabuf: offer_dmabuf(backend.renderer(), &handle),
             backend,
             event_loop,
-            output,
+            screens: Vec::new(),
+            next_output: 1,
+            leaving: Vec::new(),
             windows: Vec::new(),
-            is_frame_due: false,
-            is_waiting: false,
         };
-        state.schedule_frame();
         Ok(Self { display, state })
+    }
+
+    /// Starts to show an output, which `create` makes from its number.
+    pub(crate) fn add_output(&mut self, create: impl FnOnce(u32) -> Output) -> OutputId {
+        let state = &mut self.state;
+        let id = OutputId(state.next_output);
+        state.next_output += 1;
+        let output = create(id.0);
+        let global = output.create_global::<State>(&self.display.handle());
+        if let Backend::Headless(memory) = &mut state.backend {
+            memory.add(output.clone());
+        }
+        let transform = state.backend.transform();
+        state
+            .screens
+            .push(Screen::new(id, output, global, transform));
+        state.move_windows(None, Some(id));
+        id
+    }
+
+    /// Stops showing an output. Its windows go to another one.
+    pub(crate) fn remove_output(&mut self, id: OutputId, now: Duration) {
+        let state = &mut self.state;
+        let Some(index) = state.screens.iter().position(|screen| screen.id == id) else {
+            return;
+        };
+        let screen = state.screens.remove(index);
+        if let Backend::Headless(memory) = &mut state.backend {
+            memory.remove(&screen.output);
+        }
+        self.display
+            .handle()
+            .disable_global::<State>(screen.global.clone());
+        state.leaving.push((now + GRACE, screen.global.clone()));
+        let next = state.screens.first().map(|screen| screen.id);
+        state.move_windows(Some(id), next);
     }
 
     /// Adds the client at the other end of `stream`.
@@ -110,17 +155,14 @@ impl Compositor {
         self.display.as_fd().try_clone_to_owned()
     }
 
-    /// Handles every request that has arrived and sends the replies. Returns
-    /// the number of requests.
+    /// Handles every request that has arrived and returns their number.
     ///
     /// # Errors
     ///
     /// Fails when the connection to the clients as a whole breaks. A client
     /// that misbehaves is disconnected and does not cause an error.
     pub fn dispatch(&mut self) -> io::Result<usize> {
-        let requests = self.display.dispatch_clients(&mut self.state)?;
-        self.flush()?;
-        Ok(requests)
+        self.display.dispatch_clients(&mut self.state)
     }
 
     /// Sends the clients everything that waits for them.
@@ -132,64 +174,109 @@ impl Compositor {
         self.display.flush_clients()
     }
 
-    /// Whether somebody has to call [`draw_frame`](Self::draw_frame) for an
-    /// output that has no display. This is so once for each frame.
-    pub(crate) fn start_waiting(&mut self) -> bool {
-        let is_due = self.state.is_frame_due && !self.state.is_waiting;
-        self.state.is_waiting |= is_due;
-        is_due
-    }
-
-    /// Shows the present state, and tells every client that asked for it that
-    /// now is a good time to draw again.
+    /// Does everything whose time has come, and draws the outputs that changed
+    /// and can take a frame.
     ///
     /// # Errors
     ///
-    /// Fails when the picture cannot be drawn or shown.
-    pub fn draw_frame(&mut self, now: Duration) -> Result<(), DrawError> {
-        self.state.is_frame_due = false;
-        self.state.is_waiting = false;
-        let (backend, output, surfaces) = self.scene();
-        backend.draw(output, surfaces)?;
-        for window in &self.state.windows {
-            let output = &self.state.output;
-            send_frames_surface_tree(window.wl_surface(), output, now, None, |_, _| {
-                Some(output.clone())
-            });
+    /// Fails when nothing can be drawn any more. A frame that is lost is tried
+    /// again and is no error.
+    pub(crate) fn run(&mut self, now: Duration) -> Result<(), DrawError> {
+        let State {
+            screens,
+            backend,
+            windows,
+            leaving,
+            ..
+        } = &mut self.state;
+        for screen in screens {
+            let surfaces = surfaces(windows, screen.id);
+            screen.elapse(backend, surfaces.clone(), now);
+            if screen.is_due() && backend.is_ready() {
+                screen.draw(backend, surfaces, now)?;
+            }
         }
+        leaving.retain(|(until, global)| {
+            let is_over = *until <= now;
+            if is_over {
+                self.display.handle().remove_global::<State>(global.clone());
+            }
+            !is_over
+        });
         Ok(())
     }
 
-    /// The backend, the output, and the surfaces of all windows from the
-    /// topmost one to the lowest.
-    pub(crate) fn scene(
-        &mut self,
-    ) -> (
-        &mut Backend,
-        &Output,
-        impl Iterator<Item = &WlSurface> + use<'_>,
-    ) {
-        let State {
-            backend,
-            output,
-            windows,
-            ..
-        } = &mut self.state;
-        let surfaces = windows.iter().rev().map(ToplevelSurface::wl_surface);
-        (backend, output, surfaces)
+    /// The time at which [`run`](Self::run) has something to do, even when no
+    /// request arrives.
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        let screens = self.state.screens.iter().filter_map(Screen::deadline);
+        screens
+            .chain(self.state.leaving.iter().map(|(until, _)| *until))
+            .min()
+    }
+
+    /// Notes that the window which shows the output is done with the last
+    /// frame.
+    pub(crate) fn refreshed(&mut self, now: Duration) {
+        let state = &mut self.state;
+        if let Backend::Nested(nested) = &mut state.backend {
+            nested.refreshed();
+        }
+        for screen in &mut state.screens {
+            screen.shown(&mut state.backend, now);
+        }
     }
 
     /// Follows a change of the window that shows the output.
     pub(crate) fn resize(&mut self, size: Size<i32, Physical>, scale: f64) {
-        if let Backend::Nested(nested) = &self.state.backend {
-            nested.fit(&self.state.output, size, scale);
+        let state = &mut self.state;
+        let transform = state.backend.transform();
+        for screen in &mut state.screens {
+            if let Backend::Nested(nested) = &state.backend {
+                nested.fit(&screen.output, size, scale);
+            }
+            screen.fit(transform);
         }
         for window in &self.state.windows {
             self.state.fill_output(window);
-            window.send_pending_configure();
+            window.toplevel.send_pending_configure();
         }
-        self.state.schedule_frame();
     }
+
+    pub(crate) fn screens(&self) -> &[Screen] {
+        &self.state.screens
+    }
+
+    /// The backend, an output, and the surfaces of its windows. Returns nothing
+    /// when the output is gone.
+    pub(crate) fn scene(
+        &mut self,
+        id: OutputId,
+    ) -> Option<(&mut Backend, &Output, impl Surfaces<'_>)> {
+        let State {
+            backend,
+            screens,
+            windows,
+            ..
+        } = &mut self.state;
+        let screen = screens.iter().find(|screen| screen.id == id)?;
+        Some((backend, &screen.output, surfaces(windows, id)))
+    }
+}
+
+/// A window and the output that shows it.
+#[derive(Debug)]
+struct Window {
+    toplevel: ToplevelSurface,
+    output: Option<OutputId>,
+}
+
+fn surfaces(windows: &[Window], output: OutputId) -> impl Surfaces<'_> {
+    windows
+        .iter()
+        .rev()
+        .filter(move |window| window.output == Some(output))
+        .map(|window| window.toplevel.wl_surface())
 }
 
 #[derive(Debug)]
@@ -200,10 +287,10 @@ struct State {
     dmabuf: DmabufState,
     backend: Backend,
     event_loop: LoopHandle<'static, Compositor>,
-    output: Output,
-    windows: Vec<ToplevelSurface>,
-    is_frame_due: bool,
-    is_waiting: bool,
+    screens: Vec<Screen>,
+    next_output: u32,
+    leaving: Vec<(Duration, GlobalId)>,
+    windows: Vec<Window>,
 }
 
 /// Lets clients share GPU buffers, when a GPU does the drawing and can read
@@ -238,18 +325,43 @@ fn offer_dmabuf(renderer: &GlesRenderer, handle: &DisplayHandle) -> DmabufState 
 }
 
 impl State {
-    fn schedule_frame(&mut self) {
-        if !self.is_frame_due {
-            self.is_frame_due = true;
-            self.backend.schedule();
+    /// Lets an output draw again.
+    fn change(&mut self, output: Option<OutputId>) {
+        let mut screens = self.screens.iter_mut();
+        if let Some(screen) = screens.find(|screen| Some(screen.id) == output) {
+            screen.change();
         }
     }
 
-    /// Asks a window to take the size of the output.
-    fn fill_output(&self, window: &ToplevelSurface) {
-        let (size, scale) = render::extent(&self.output);
+    /// Gives all windows of one output to another.
+    fn move_windows(&mut self, from: Option<OutputId>, to: Option<OutputId>) {
+        for window in self.windows.iter_mut().filter(|it| it.output == from) {
+            window.output = to;
+        }
+        for window in self.windows.iter().filter(|it| it.output == to) {
+            self.fill_output(window);
+            if window.toplevel.is_initial_configure_sent() {
+                window.toplevel.send_pending_configure();
+            }
+        }
+        self.change(to);
+    }
+
+    /// The output with the fewest windows.
+    fn emptiest_output(&self) -> Option<OutputId> {
+        let ids = self.screens.iter().map(|screen| screen.id);
+        ids.min_by_key(|id| surfaces(&self.windows, *id).count())
+    }
+
+    /// Asks a window to take the size of its output.
+    fn fill_output(&self, window: &Window) {
+        let mut screens = self.screens.iter();
+        let Some(screen) = screens.find(|screen| Some(screen.id) == window.output) else {
+            return;
+        };
+        let (size, scale) = render::extent(&screen.output);
         let size = size.to_f64().to_logical(scale).to_i32_round();
-        window.with_pending_state(|state| {
+        window.toplevel.with_pending_state(|state| {
             state.size = Some(size);
             state.states.set(xdg_toplevel::State::Activated);
         });
@@ -314,13 +426,32 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
-        let window = self.windows.iter().find(|w| w.wl_surface() == surface);
-        if let Some(window) = window
-            && !window.is_initial_configure_sent()
-        {
-            window.send_configure();
+        if is_sync_subsurface(surface) {
+            return;
         }
-        self.schedule_frame();
+        with_surface_tree_downward(
+            surface,
+            (),
+            |_, _, ()| TraversalAction::DoChildren(()),
+            |_, states, ()| feedback::collect(states),
+            |_, _, ()| true,
+        );
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let mut windows = self.windows.iter();
+        let Some(window) = windows.find(|window| *window.toplevel.wl_surface() == root) else {
+            return;
+        };
+        if root == *surface && !window.toplevel.is_initial_configure_sent() {
+            window.toplevel.send_configure();
+        }
+        self.change(window.output);
+    }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        feedback::forget(surface);
     }
 }
 
@@ -363,13 +494,20 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.fill_output(&surface);
-        self.windows.push(surface);
+        let window = Window {
+            toplevel: surface,
+            output: self.emptiest_output(),
+        };
+        self.fill_output(&window);
+        self.windows.push(window);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        self.windows.retain(|window| *window != surface);
-        self.schedule_frame();
+        let mut windows = self.windows.iter();
+        if let Some(index) = windows.position(|window| window.toplevel == surface) {
+            let window = self.windows.remove(index);
+            self.change(window.output);
+        }
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {

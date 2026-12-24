@@ -8,7 +8,7 @@
 mod client;
 mod harness;
 
-pub use client::{Client, Configure, GpuBuffer, GpuMemory, Window};
+pub use client::{Client, Configure, GpuBuffer, GpuMemory, Sighting, Window};
 pub use harness::{ClientId, Harness};
 pub use transom::gl::Device;
-pub use transom::headless::{Picture, VirtualOutput};
+pub use transom::headless::{Counts, OutputId, Picture, VirtualOutput};

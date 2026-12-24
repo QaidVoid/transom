@@ -10,6 +10,7 @@ const BACKGROUND: [u8; 4] = [0, 0, 0, 255];
 
 fn harness(scale: f64) -> Harness {
     Harness::new(VirtualOutput {
+        position: (0, 0),
         width: 300,
         height: 200,
         scale,
@@ -88,17 +89,4 @@ fn closing_a_window_reveals_the_one_below() {
     harness[client].close(top);
 
     assert_eq!(harness.picture().pixel(150, 100), opaque(RED));
-}
-
-#[test]
-fn a_client_may_draw_again_once_the_output_refreshes() {
-    let mut harness = harness(1.0);
-    let client = harness.connect();
-    let window = open_and_fill(&mut harness, client, RED);
-
-    harness.advance(Duration::from_millis(16));
-    assert!(harness[client].frames(window).is_empty());
-
-    harness.advance(Duration::from_millis(1));
-    assert_eq!(harness[client].frames(window), [16]);
 }

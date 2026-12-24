@@ -6,7 +6,7 @@ use std::{
 
 use transom::{
     gl::Device,
-    headless::{Headless, Picture, VirtualOutput},
+    headless::{Counts, Headless, OutputId, Picture, VirtualOutput},
 };
 
 use crate::Client;
@@ -24,9 +24,8 @@ pub struct ClientId(usize);
 pub struct Harness {
     compositor: Headless,
     clients: Vec<Client>,
-    frame_time: Duration,
+    output: OutputId,
     now: Duration,
-    next_frame: Duration,
 }
 
 impl Harness {
@@ -47,15 +46,48 @@ impl Harness {
     ///
     /// Panics when the device cannot be used.
     pub fn on_device(output: VirtualOutput, device: &Device) -> Self {
-        let frame_time = Duration::from_secs(1000) / output.refresh;
+        let mut compositor = Headless::new(device)
+            .unwrap_or_else(|error| panic!("the compositor did not start: {error}"));
         Self {
-            compositor: Headless::new(output, device)
-                .unwrap_or_else(|error| panic!("the compositor did not start: {error}")),
+            output: compositor.add_output(output),
+            compositor,
             clients: Vec::new(),
-            frame_time,
             now: Duration::ZERO,
-            next_frame: frame_time,
         }
+    }
+
+    /// The output that the compositor started with.
+    pub fn first_output(&self) -> OutputId {
+        self.output
+    }
+
+    /// Adds another output.
+    pub fn add_output(&mut self, output: VirtualOutput) -> OutputId {
+        self.compositor.add_output(output)
+    }
+
+    /// Takes an output away.
+    pub fn remove_output(&mut self, output: OutputId) {
+        self.compositor.remove_output(output, self.now);
+    }
+
+    /// Lets an output refuse the next frames.
+    pub fn refuse(&mut self, output: OutputId, frames: u32) {
+        self.compositor.refuse(output, frames);
+    }
+
+    /// Lets the next frame of an output come this many refreshes too late.
+    pub fn delay(&mut self, output: OutputId, refreshes: u32) {
+        self.compositor.delay(output, refreshes);
+    }
+
+    /// What became of the frames of an output.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the output is gone.
+    pub fn counts(&self, output: OutputId) -> Counts {
+        self.compositor.counts(output).expect("the output exists")
     }
 
     /// Connects a new client.
@@ -86,7 +118,7 @@ impl Harness {
             }
             let requests = self
                 .compositor
-                .dispatch()
+                .dispatch(self.now)
                 .expect("the compositor handles requests");
             let events: usize = self.clients.iter_mut().map(Client::exchange).sum();
             if requests == 0 && events == 0 {
@@ -95,34 +127,76 @@ impl Harness {
         }
     }
 
-    /// Moves the clock forward. The output shows a frame each time its refresh
-    /// interval passes.
+    /// Moves the clock forward and lets everything happen in its time.
     ///
     /// # Panics
     ///
     /// Panics when a client is disconnected.
     pub fn advance(&mut self, duration: Duration) {
-        self.settle();
         let end = self.now + duration;
-        while self.next_frame <= end {
-            self.now = self.next_frame;
-            self.next_frame += self.frame_time;
-            self.compositor
-                .refresh(self.now)
-                .expect("the compositor announces a frame");
-            self.settle();
-        }
+        self.settle();
+        while self.step(end) {}
         self.now = end;
     }
 
-    /// Returns what the output shows once everybody has settled.
+    /// Moves the clock forward until every output shows the latest state.
     ///
     /// # Panics
     ///
-    /// Panics when the output cannot be drawn.
-    pub fn picture(&mut self) -> Picture {
+    /// Panics when an output still changes after ten seconds, or when a client
+    /// is disconnected.
+    pub fn show(&mut self) {
         self.settle();
-        self.compositor.picture().expect("the output can be drawn")
+        let end = self.now + Duration::from_secs(10);
+        while !self.compositor.is_idle() {
+            assert!(self.step(end), "an output did not come to rest");
+        }
+    }
+
+    /// Moves the clock to the next event that is not later than `end`. Returns
+    /// whether there was one.
+    fn step(&mut self, end: Duration) -> bool {
+        let Some(next) = self.compositor.deadline().filter(|next| *next <= end) else {
+            return false;
+        };
+        assert!(next > self.now, "the compositor missed a deadline");
+        self.now = next;
+        self.settle();
+        true
+    }
+
+    /// What the first output shows once it has come to rest.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`show`](Self::show).
+    pub fn picture(&mut self) -> Picture {
+        self.show();
+        self.visible(self.output)
+    }
+
+    /// What an output shows at this moment.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the output is gone or has not shown a frame yet.
+    pub fn visible(&mut self, output: OutputId) -> Picture {
+        self.compositor
+            .picture(output)
+            .expect("the picture can be read")
+            .expect("the output has shown a frame")
+    }
+
+    /// The present state of an output, drawn from nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the output is gone or cannot be drawn.
+    pub fn full_redraw(&mut self, output: OutputId) -> Picture {
+        self.compositor
+            .full_redraw(output)
+            .expect("the output can be drawn")
+            .expect("the output exists")
     }
 }
 

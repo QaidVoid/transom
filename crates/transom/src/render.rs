@@ -11,7 +11,7 @@ use smithay::{
                 Kind,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             },
-            gles::{GlesError, GlesRenderer, GlesTexture},
+            gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
         },
     },
     output::Output,
@@ -34,6 +34,9 @@ pub enum DrawError {
     /// The finished picture could not be shown.
     #[error("the picture could not be shown")]
     Show(#[from] SwapBuffersError),
+    /// The display did not take the finished picture.
+    #[error("the display refused the picture")]
+    Refused,
 }
 
 /// What an output shows at one moment.
@@ -69,11 +72,20 @@ pub(crate) fn extent(output: &Output) -> (Size<i32, Physical>, f64) {
     (mode.size, output.current_scale().fractional_scale())
 }
 
+/// The surfaces of windows, from the topmost one to the lowest. What belongs to
+/// a surface comes with it.
+pub(crate) trait Surfaces<'a>: Iterator<Item = &'a WlSurface> + Clone {}
+
+impl<'a, T: Iterator<Item = &'a WlSurface> + Clone> Surfaces<'a> for T {}
+
+/// Everything that is drawn, from the topmost element to the lowest.
+pub(crate) type Elements = [WaylandSurfaceRenderElement<GlesRenderer>];
+
 /// Turns the surfaces and everything that belongs to them into something that
 /// can be drawn.
 pub(crate) fn elements<'a>(
     renderer: &mut GlesRenderer,
-    surfaces: impl Iterator<Item = &'a WlSurface>,
+    surfaces: impl Surfaces<'a>,
     scale: f64,
 ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
     let mut elements = Vec::new();
@@ -88,11 +100,19 @@ pub(crate) fn elements<'a>(
     elements
 }
 
-/// Draws an output into memory.
+/// The number of pixels in a list of areas.
+pub(crate) fn pixels(areas: Option<&Vec<Rectangle<i32, Physical>>>) -> u64 {
+    let sizes = areas.into_iter().flatten().map(|area| area.size);
+    sizes
+        .map(|size| u64::from(size.w.unsigned_abs()) * u64::from(size.h.unsigned_abs()))
+        .sum()
+}
+
+/// Draws an output from nothing.
 pub(crate) fn picture<'a>(
     renderer: &mut GlesRenderer,
     output: &Output,
-    surfaces: impl Iterator<Item = &'a WlSurface>,
+    surfaces: impl Surfaces<'a>,
 ) -> Result<Picture, DrawError> {
     let (size, scale) = extent(output);
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
@@ -106,8 +126,17 @@ pub(crate) fn picture<'a>(
         &elements,
         BACKGROUND,
     )?;
-    let mapping =
-        renderer.copy_framebuffer(&target, Rectangle::from_size(buffer_size), Fourcc::Abgr8888)?;
+    read(renderer, &target, size)
+}
+
+/// Copies a finished picture.
+pub(crate) fn read(
+    renderer: &mut GlesRenderer,
+    target: &GlesTarget<'_>,
+    size: Size<i32, Physical>,
+) -> Result<Picture, DrawError> {
+    let area = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+    let mapping = renderer.copy_framebuffer(target, area, Fourcc::Abgr8888)?;
     Ok(Picture {
         width: usize::try_from(size.w).expect("a width is never negative"),
         height: usize::try_from(size.h).expect("a height is never negative"),

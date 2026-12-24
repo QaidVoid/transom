@@ -2,18 +2,15 @@
 
 use smithay::{
     backend::{
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{Frame, Renderer, damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEventLoop, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-    reexports::{
-        wayland_server::protocol::wl_surface::WlSurface,
-        winit::{dpi::LogicalSize, window::WindowAttributes},
-    },
+    reexports::winit::{dpi::LogicalSize, window::WindowAttributes},
     utils::{Physical, Size, Transform},
 };
 
-use crate::render::{self, DrawError};
+use crate::render::{self, DrawError, Elements};
 
 /// The refresh rate in thousandths of a hertz when the other session does not
 /// say one.
@@ -23,6 +20,7 @@ const USUAL_REFRESH: i32 = 60_000;
 #[derive(Debug)]
 pub(crate) struct Nested {
     window: WinitGraphicsBackend<GlesRenderer>,
+    is_ready: bool,
 }
 
 impl Nested {
@@ -32,7 +30,11 @@ impl Nested {
             .with_title("Transom")
             .with_surface_size(LogicalSize::new(1280.0, 800.0));
         let (window, events) = winit::init_from_attributes(attributes)?;
-        Ok((Self { window }, events))
+        let nested = Self {
+            window,
+            is_ready: false,
+        };
+        Ok((nested, events))
     }
 
     /// The output that the window stands for.
@@ -79,27 +81,53 @@ impl Nested {
         self.window.renderer()
     }
 
-    pub(crate) fn schedule(&self) {
-        self.window.window().request_redraw();
+    /// Whether the window can take a frame. When it cannot, this asks it for a
+    /// call of [`refreshed`](Self::refreshed).
+    pub(crate) fn is_ready(&self) -> bool {
+        if !self.is_ready {
+            self.window.window().request_redraw();
+        }
+        self.is_ready
     }
 
-    pub(crate) fn draw<'a>(
+    /// Notes that the other session is done with the last frame.
+    pub(crate) fn refreshed(&mut self) {
+        self.is_ready = true;
+    }
+
+    /// Draws what changed into the window and returns the number of pixels.
+    pub(crate) fn present(
         &mut self,
         output: &Output,
-        surfaces: impl Iterator<Item = &'a WlSurface>,
-    ) -> Result<(), DrawError> {
-        let (size, scale) = render::extent(output);
+        damage: &mut OutputDamageTracker,
+        elements: &Elements,
+        is_complete: bool,
+    ) -> Result<u64, DrawError> {
+        let age = self.buffer_age(render::extent(output).0)?;
+        let age = if is_complete { 0 } else { age };
+        let areas = {
+            let (renderer, mut target) = self.window.bind()?;
+            damage
+                .render_output(renderer, &mut target, age, elements, render::BACKGROUND)?
+                .damage
+        };
+        self.is_ready = false;
+        self.window.submit(areas.map(Vec::as_slice))?;
+        self.window.window().request_redraw();
+        Ok(render::pixels(areas))
+    }
+
+    /// How many frames ago the next buffer of the window was drawn, or zero
+    /// when its content is useless.
+    ///
+    /// The window tells that only while it is the target of drawing, so this
+    /// starts with a frame in which nothing happens.
+    fn buffer_age(&mut self, size: Size<i32, Physical>) -> Result<usize, DrawError> {
         {
             let (renderer, mut target) = self.window.bind()?;
-            let elements = render::elements(renderer, surfaces, scale);
-            OutputDamageTracker::new(size, scale, Transform::Flipped180).render_output(
-                renderer,
-                &mut target,
-                0,
-                &elements,
-                render::BACKGROUND,
-            )?;
+            let frame = renderer.render(&mut target, size, Transform::Normal)?;
+            let _nothing = frame.finish()?;
         }
-        Ok(self.window.submit(None)?)
+        Ok(self.window.buffer_age().unwrap_or(0))
     }
 }

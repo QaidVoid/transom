@@ -1,0 +1,326 @@
+//! When outputs draw, how much of them, and what clients learn about it.
+
+use std::time::Duration;
+
+use arbtest::arbitrary::{Result, Unstructured};
+use transom_test::{ClientId, Harness, Sighting, VirtualOutput, Window};
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const WHITE: [u8; 3] = [255, 255, 255];
+const REFRESH: Duration = Duration::from_millis(10);
+
+/// An output that refreshes every ten milliseconds.
+const OUTPUT: VirtualOutput = VirtualOutput {
+    position: (0, 0),
+    width: 64,
+    height: 48,
+    scale: 1.0,
+    refresh: 100_000,
+};
+
+fn open(harness: &mut Harness, client: ClientId) -> Window {
+    let window = harness[client].open_window();
+    harness.settle();
+    harness[client].acknowledge(window);
+    window
+}
+
+/// A client with a red window that fills the output, once everything rests.
+fn red_window() -> (Harness, ClientId, Window) {
+    let mut harness = Harness::new(OUTPUT);
+    let client = harness.connect();
+    let window = open(&mut harness, client);
+    harness[client].draw(window, 64, 48, RED);
+    harness.show();
+    (harness, client, window)
+}
+
+/// Lets a client draw a new picture each time it is asked to.
+fn play(harness: &mut Harness, client: ClientId, window: Window, time: Duration) -> usize {
+    let before = harness[client].frames(window).len();
+    let mut seen = before;
+    for step in 0..time.as_millis() {
+        harness.advance(Duration::from_millis(1));
+        let frames = harness[client].frames(window).len();
+        if frames > seen {
+            seen = frames;
+            let color = if step % 2 == 0 { RED } else { BLUE };
+            harness[client].draw(window, 64, 48, color);
+        }
+    }
+    seen - before
+}
+
+#[test]
+fn an_output_draws_once_for_each_change_and_never_without_one() {
+    let (mut harness, client, window) = red_window();
+    let output = harness.first_output();
+    let before = harness.counts(output);
+
+    harness[client].draw(window, 64, 48, BLUE);
+    harness.advance(Duration::from_secs(60));
+    assert_eq!(harness.visible(output).pixel(5, 5), [0, 0, 255, 255]);
+    harness[client].draw(window, 64, 48, WHITE);
+    harness.advance(Duration::from_secs(60));
+
+    let after = harness.counts(output);
+    assert_eq!(after.drawn - before.drawn, 2);
+    assert_eq!(after.skipped, before.skipped);
+}
+
+#[test]
+fn a_blinking_cursor_repaints_only_its_own_area() {
+    let (mut harness, client, window) = red_window();
+    let output = harness.first_output();
+    harness.show();
+    for _ in 0..3 {
+        harness[client].paint(window, (20, 10), (2, 8), WHITE);
+        harness.show();
+    }
+    let before = harness.counts(output).pixels;
+
+    for color in [RED, WHITE, RED, WHITE] {
+        harness[client].paint(window, (20, 10), (2, 8), color);
+        harness.show();
+    }
+
+    assert_eq!(harness.counts(output).pixels - before, 4 * 2 * 8);
+}
+
+#[test]
+fn a_picture_is_seen_at_the_next_refresh() {
+    let (mut harness, client, window) = red_window();
+    let pictures = harness[client].sightings(window).len();
+    let frames = harness[client].frames(window).len();
+    let Some(Sighting::Seen(start)) = harness[client].sightings(window)[pictures - 1] else {
+        panic!("the first picture was seen");
+    };
+    harness.advance(Duration::from_millis(4));
+
+    harness[client].draw(window, 64, 48, BLUE);
+    harness.advance(Duration::from_millis(5));
+    assert_eq!(harness[client].sightings(window)[pictures], None);
+    assert_eq!(harness[client].frames(window).len(), frames);
+    harness.advance(Duration::from_millis(1));
+
+    let seen = Sighting::Seen(start + REFRESH);
+    assert_eq!(harness[client].sightings(window)[pictures], Some(seen));
+    assert_eq!(harness[client].frames(window).len(), frames + 1);
+}
+
+#[test]
+fn only_pictures_that_reached_the_display_count_as_seen() {
+    let (mut harness, client, window) = red_window();
+    let first = harness[client].sightings(window).len();
+
+    harness[client].draw(window, 64, 48, BLUE);
+    harness.settle();
+    harness[client].draw(window, 64, 48, WHITE);
+    harness.settle();
+    harness[client].draw(window, 64, 48, RED);
+    harness.show();
+
+    let sightings = &harness[client].sightings(window)[first..];
+    let [
+        Some(Sighting::Seen(blue)),
+        Some(Sighting::Unseen),
+        Some(Sighting::Seen(red)),
+    ] = sightings
+    else {
+        panic!("only the picture in the middle was never seen, but got {sightings:?}");
+    };
+    assert_eq!(*red - *blue, REFRESH);
+}
+
+#[test]
+fn a_refused_frame_is_drawn_again_without_a_new_change() {
+    let (mut harness, client, window) = red_window();
+    let output = harness.first_output();
+    let first = harness[client].sightings(window).len();
+
+    harness.refuse(output, 3);
+    harness[client].paint(window, (0, 0), (8, 8), BLUE);
+    harness.show();
+
+    assert_eq!(harness.counts(output).refused, 3);
+    assert_eq!(harness.visible(output), harness.full_redraw(output));
+    let sighting = harness[client].sightings(window)[first];
+    assert!(matches!(sighting, Some(Sighting::Seen(_))), "{sighting:?}");
+}
+
+#[test]
+fn a_refused_picture_that_was_replaced_was_never_seen() {
+    let (mut harness, client, window) = red_window();
+    let output = harness.first_output();
+    let first = harness[client].sightings(window).len();
+
+    harness.refuse(output, 1);
+    harness[client].draw(window, 64, 48, BLUE);
+    harness.settle();
+    harness[client].draw(window, 64, 48, WHITE);
+    harness.show();
+
+    let sightings = &harness[client].sightings(window)[first..];
+    assert_eq!(sightings[0], Some(Sighting::Unseen));
+    assert!(matches!(sightings[1], Some(Sighting::Seen(_))));
+}
+
+#[test]
+fn a_late_frame_counts_the_refreshes_it_missed() {
+    let (mut harness, client, window) = red_window();
+    let output = harness.first_output();
+    harness.delay(output, 3);
+    harness[client].draw(window, 64, 48, BLUE);
+    harness.show();
+    assert_eq!(harness.counts(output).missed, 3);
+}
+
+#[test]
+fn a_client_that_draws_nothing_may_still_ask_when_to_draw() {
+    let (mut harness, client, window) = red_window();
+    let output = harness.first_output();
+    let drawn = harness.counts(output).drawn;
+    let before = harness[client].frames(window).len();
+
+    for asked in 1..=5 {
+        harness[client].ask(window);
+        harness.advance(REFRESH);
+        assert_eq!(harness[client].frames(window).len(), before + asked);
+    }
+
+    assert_eq!(harness.counts(output).drawn, drawn);
+}
+
+#[test]
+fn a_hidden_window_draws_about_once_a_second() {
+    let (mut harness, client, hidden) = red_window();
+    let above = open(&mut harness, client);
+    harness[client].draw(above, 64, 48, BLUE);
+    harness.show();
+    harness[client].draw(hidden, 64, 48, WHITE);
+
+    let frames = play(&mut harness, client, hidden, Duration::from_secs(5));
+
+    assert!((4..=5).contains(&frames), "it was asked {frames} times");
+}
+
+#[test]
+fn every_output_refreshes_at_its_own_rate() {
+    let mut harness = Harness::new(OUTPUT);
+    let fast = harness.add_output(VirtualOutput {
+        position: (64, 0),
+        refresh: 250_000,
+        ..OUTPUT
+    });
+    let (slow_client, fast_client) = (harness.connect(), harness.connect());
+    let slow_window = open(&mut harness, slow_client);
+    let fast_window = open(&mut harness, fast_client);
+    harness[slow_client].draw(slow_window, 64, 48, RED);
+    harness[fast_client].draw(fast_window, 64, 48, RED);
+    harness.show();
+    let slow = harness.first_output();
+    let before = [slow, fast].map(|output| harness.counts(output).drawn);
+
+    for _ in 0..100 {
+        for (client, window) in [(slow_client, slow_window), (fast_client, fast_window)] {
+            let color = if harness[client].frames(window).len() % 2 == 0 {
+                RED
+            } else {
+                BLUE
+            };
+            harness[client].draw(window, 64, 48, color);
+        }
+        harness.advance(Duration::from_millis(2));
+    }
+
+    let after = [slow, fast].map(|output| harness.counts(output).drawn);
+    assert!((19..=21).contains(&(after[0] - before[0])), "{after:?}");
+    assert!((49..=51).contains(&(after[1] - before[1])), "{after:?}");
+}
+
+#[test]
+fn the_windows_of_a_lost_output_go_to_another() {
+    let mut harness = Harness::new(OUTPUT);
+    let client = harness.connect();
+    let window = open(&mut harness, client);
+    harness[client].draw(window, 64, 48, RED);
+    harness.show();
+    let other = harness.add_output(VirtualOutput {
+        position: (64, 0),
+        width: 32,
+        ..OUTPUT
+    });
+    harness.show();
+    let first = harness[client].sightings(window).len();
+
+    harness[client].draw(window, 64, 48, BLUE);
+    harness.settle();
+    harness.remove_output(harness.first_output());
+    harness.show();
+
+    assert_eq!(
+        harness[client].sightings(window)[first],
+        Some(Sighting::Unseen)
+    );
+    assert_eq!(harness.visible(other).pixel(5, 5), [0, 0, 255, 255]);
+    let configure = harness[client].configure(window).map(|it| it.width);
+    assert_eq!(configure, Some(32));
+}
+
+/// Lets clients, windows and the display do anything for a while.
+fn disorder(harness: &mut Harness, input: &mut Unstructured<'_>) -> Result<()> {
+    let client = harness.connect();
+    let output = harness.first_output();
+    let mut windows = Vec::new();
+    for _ in 0..input.int_in_range(1..=40)? {
+        let color = [input.arbitrary()?, input.arbitrary()?, input.arbitrary()?];
+        match input.int_in_range(0..=9)? {
+            0 if windows.len() < 4 => {
+                let window = open(harness, client);
+                let (width, height) = (input.int_in_range(8..=70)?, input.int_in_range(8..=50)?);
+                harness[client].draw(window, width, height, color);
+                windows.push((window, width, height));
+            }
+            1 if !windows.is_empty() => {
+                let window = windows.swap_remove(input.choose_index(windows.len())?);
+                harness[client].close(window.0);
+            }
+            2 => harness.refuse(output, input.int_in_range(1..=3)?),
+            3 => harness.delay(output, input.int_in_range(1..=3)?),
+            4 | 5 => harness.advance(Duration::from_millis(input.int_in_range(1..=25)?)),
+            _ if !windows.is_empty() => {
+                let (window, width, height) = *input.choose(&windows)?;
+                let (x, y) = (
+                    input.int_in_range(0..=width - 1)?,
+                    input.int_in_range(0..=height - 1)?,
+                );
+                let size = (
+                    input.int_in_range(1..=width - x)?,
+                    input.int_in_range(1..=height - y)?,
+                );
+                harness[client].paint(window, (x, y), size, color);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn drawing_only_what_changed_looks_the_same_as_drawing_everything() {
+    arbtest::arbtest(|input| {
+        let mut harness = Harness::new(OUTPUT);
+        disorder(&mut harness, input)?;
+        harness.show();
+        let output = harness.first_output();
+        assert!(
+            harness.visible(output) == harness.full_redraw(output),
+            "the display shows something else than the windows"
+        );
+        Ok(())
+    })
+    .size_min(1 << 9)
+    .size_max(1 << 11)
+    .budget_ms(3_000);
+}

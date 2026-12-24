@@ -1681,6 +1681,7 @@ version = "0.1.0"
 name = "transom-test"
 version = "0.1.0"
 dependencies = [
+ "arbtest",
  "rustix 1.1.7",
  "smithay",
  "transom",
