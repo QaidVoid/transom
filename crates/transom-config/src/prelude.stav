@@ -1,0 +1,253 @@
+## The settings of Transom.
+struct Config {
+  ## The workspaces that always exist, by their name.
+  workspaces:            Map<Str, FixedWorkspace> = {} block workspace
+  ## Whether further workspaces come and go as they are used.
+  dynamic_workspaces:    Bool = true
+  ## Whether the window below the pointer gets the focus without a click.
+  focus_follows_pointer: Bool = false
+  ## How windows are arranged.
+  layout:                Layout = {}
+  ## What the keys do, such as `binds."Mod+Q" = close_window`.
+  binds:                 Map<Str, Action> = {}
+  ## Programs that Transom starts, by a name of your choice.
+  programs:              Map<Str, Program> = {} block program
+  ## The names of the programs that start with the session, in this order.
+  startup:               List<Str> = []
+  ## Environment variables for every program that Transom starts.
+  env:                   Map<Str, Str> = {}
+
+  check len(toSet(map(values(self.workspaces), fn(w: FixedWorkspace) = w.number))) == len(
+    self.workspaces,
+  ) : "two workspaces have the same number"
+  check len(toSet(self.startup ++ keys(self.programs))) == len(
+    self.programs,
+  ) : "`startup` names a program that is not in `programs`"
+}
+
+## A workspace that always exists.
+struct FixedWorkspace {
+  ## Its number, which gives its place among the others.
+  number: Int where 1..=9999
+  ## The output it belongs to, by its connector, such as `DP-1`.
+  output: Option<Str>
+  ## Its layout, if it is not the usual one.
+  layout: Option<LayoutName>
+}
+
+## A program that Transom starts.
+struct Program {
+  ## The program and its arguments.
+  command:   List<Str> where nonEmpty
+  ## The privileged protocols that it may use.
+  protocols: Set<Protocol> = []
+}
+
+## A protocol that lets a program see or control more than its own windows.
+type Protocol =
+  | capture
+  | virtual_input
+  | input_method
+  | data_control
+  | layer_shell
+  | session_lock
+  | foreign_windows
+  | gamma
+  | output_management
+  | security_context
+
+## How windows are arranged.
+struct Layout {
+  ## The layout of a workspace for which nobody chose another one.
+  usual:    LayoutName = scroller
+  gaps:     Gaps = {}
+  scroller: Scroller = {}
+  tile:     Tile = {}
+}
+
+## A layout.
+##
+## `scroller` has columns on an endless strip, `tile` a master area with a
+## stack beside it, `monocle` shows one window at a time, and in `floating`
+## every window floats.
+type LayoutName = scroller | tile | monocle | floating
+
+## The space around windows, in logical pixels.
+struct Gaps {
+  ## Between two windows.
+  inner:           Int where 0..=1000 = 8
+  ## Between the windows and the edge of the output.
+  outer:           Int where 0..=1000 = 8
+  ## Whether a window that is alone has no gaps.
+  none_when_alone: Bool = false
+}
+
+## The settings of the scroller.
+struct Scroller {
+  ## The width of a new column.
+  default_width:  Length = share(0.5)
+  ## The widths to choose from, from narrow to wide.
+  preset_widths:  List<Length> where nonEmpty = [share(1.0 / 3.0), share(0.5), share(2.0 / 3.0)]
+  ## The heights to choose from, from low to high.
+  preset_heights: List<Length> where nonEmpty = [share(1.0 / 3.0), share(0.5), share(2.0 / 3.0)]
+  ## When the focused column goes to the center.
+  centering:      Centering = never
+  ## Whether a column that is alone is always centered.
+  center_single:  Bool = false
+}
+
+## When the focused column goes to the center. With `on_overflow` it does when
+## it does not fit beside the one that had the focus before.
+type Centering = never | always | on_overflow
+
+## The settings of the tile layout.
+struct Tile {
+  ## Where the master area is.
+  side:          Direction = left
+  ## The part of the space that the master area has.
+  share:         Float where 0.05..=0.95 = 0.55
+  ## How many windows the master area has.
+  masters:       Int where 1..=100 = 1
+  ## Whether a new window becomes the first master. Otherwise it goes to the
+  ## stack.
+  new_is_master: Bool = false
+}
+
+type Direction = left | right | up | down
+
+## A length, as a part of the space or in logical pixels.
+type Length =
+  | share(fraction: Float where 0.01..=10.0)
+  | px(pixels: Int where 1..=65535)
+
+## A change of a length. A negative number makes it shorter.
+type Resize =
+  | to(length: Length)
+  | by_share(fraction: Float where -10.0..=10.0)
+  | by_px(pixels: Int where -65535..=65535)
+
+## A step from one window to another. `first` and `last` are the ends of the
+## layout.
+type Step = left | right | up | down | first | last
+
+## Toward the end, or toward the start.
+type Way = forward | backward
+
+type Switch = on | off | toggle
+
+## A way to say which workspace is meant. `last` is the one that was shown
+## before the current one.
+type Workspace =
+  | current
+  | next
+  | previous
+  | last
+  | number(number: Int where 1..=9999)
+  | named(name: Str)
+  | on(output: Output)
+
+## A way to say which output is meant. `next` goes from left to right and
+## starts again at the end.
+type Output =
+  | next
+  | toward(direction: Direction)
+  | named(name: Str)
+
+## A window other than the focused one. `last` had the focus before, and
+## `urgent` asked for attention last.
+type OtherWindow = last | urgent
+
+## Where a pinned window is shown.
+type PinTo =
+  | output
+  | everywhere
+  | workspaces(workspaces: List<Workspace> where nonEmpty)
+
+## A place on one axis. The number is the distance to the left or upper edge,
+## to the center, or to the right or lower edge.
+type Anchor =
+  | start(pixels: Int where -65535..=65535 = 0)
+  | center(pixels: Int where -65535..=65535 = 0)
+  | end(pixels: Int where -65535..=65535 = 0)
+
+## The width and height of a floating window.
+struct FloatSize { width: Length, height: Length }
+
+## Something that a key can do. Where an action is about a window, it is the
+## focused one.
+type Action =
+  ## Shows a workspace on its output.
+  | show_workspace(workspace: Workspace)
+  ## Sends the window to a workspace, alone or with its whole group.
+  | send_to_workspace(workspace: Workspace, whole_group: Bool = false, follow: Bool = true)
+  ## Moves a workspace by one step in the order of its output.
+  | move_workspace(way: Way, workspace: Workspace = current)
+  ## Moves a workspace to another output and shows it there.
+  | send_workspace_to_output(output: Output, workspace: Workspace = current)
+  ## Gives a workspace a name, or takes it away without one.
+  | rename_workspace(name: Option<Str> = none, workspace: Workspace = current)
+  ## Keeps a dynamic workspace also when it is empty, or stops keeping it.
+  | toggle_keep_workspace(workspace: Workspace = current)
+  ## Gives a workspace another layout.
+  | set_layout(layout: LayoutName, workspace: Workspace = current)
+  ## Moves the view of the scroller to the right by a number of pixels.
+  | move_view(pixels: Int where -65535..=65535, workspace: Workspace = current)
+  ## Asks the window to close.
+  | close_window
+  ## Gives the focus to the window one step away.
+  | focus(step: Step, across_outputs: Bool = false)
+  ## Gives the focus to another window wherever it is.
+  | focus_window(window: OtherWindow)
+  ## Goes from the tiled windows to the floating ones, or back.
+  | focus_other_layer
+  ## Shows or hides the window of a scratchpad.
+  | scratchpad(name: Str, switch: Switch = toggle)
+  ## Puts the window into a scratchpad and hides it.
+  | put_in_scratchpad(name: Str)
+  ## Takes the window out of its scratchpad.
+  | take_from_scratchpad
+  ## Shows the window on more than its own workspace.
+  | pin(to: PinTo)
+  | unpin
+  ## Moves the window by one step, alone or with its whole group.
+  | move(direction: Direction, whole_group: Bool = false)
+  ## Moves the group of the window to the end of the layout, or the start.
+  | move_to_edge(way: Way)
+  ## Takes the first window of the next group into this one.
+  | take_next_in
+  ## Moves the last window of the group into a new one after it.
+  | put_last_out
+  | width(change: Resize)
+  | height(change: Resize)
+  ## Goes to the next width of `preset_widths`.
+  | cycle_width(way: Way = forward)
+  ## Goes to the next height of `preset_heights`.
+  | cycle_height(way: Way = forward)
+  ## Lets the window share the height with the others again.
+  | reset_height
+  ## Fills the whole width, or returns to the width before.
+  | toggle_full_width
+  ## Takes the width that the groups in view leave free.
+  | fill_width
+  ## Shows one window of the group at a time, or all of them.
+  | toggle_tabbed
+  ## Changes places with the first master.
+  | promote
+  ## Changes how many windows the master area has.
+  | add_masters(count: Int where -100..=100)
+  ## Moves the view so that the group is in the center.
+  | center
+  ## Moves the view so that all groups in view are in the center.
+  | center_visible
+  | float(switch: Switch = toggle)
+  ## Gives a floating window a place, and a size if there is one.
+  | place(x: Anchor, y: Anchor, size: Option<FloatSize> = none)
+  ## Moves a floating window to the right and down.
+  | move_by(right: Int where -65535..=65535, down: Int where -65535..=65535)
+  ## Puts the window above the other floating ones.
+  | raise
+  ## Puts the window below the other floating ones.
+  | lower
+  | maximize(switch: Switch = toggle)
+  | fullscreen(switch: Switch = toggle)
+  | minimize(switch: Switch = toggle)

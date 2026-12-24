@@ -1,0 +1,58 @@
+//! The settings as the rest of the compositor reads them.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+use transom_core::{Action, Settings};
+
+/// Everything that a user can configure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// The settings of the workspaces and layouts.
+    pub settings: Settings,
+    /// What the keys do.
+    pub binds: BTreeMap<String, Action>,
+    /// The programs that can be started, by name.
+    pub programs: BTreeMap<String, Program>,
+    /// The names of the programs that start with the session, in their order.
+    /// Each of them is in [`programs`](Self::programs).
+    pub startup: Vec<String>,
+    /// Environment variables for every started program.
+    pub env: BTreeMap<String, String>,
+}
+
+/// A program that Transom starts.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    /// The program and its arguments, at least one.
+    pub command: Vec<String>,
+    /// The privileged protocols that it may use.
+    pub protocols: BTreeSet<Protocol>,
+}
+
+/// A protocol that lets a program see or control more than its own windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    /// Reading what the screen or a window shows.
+    Capture,
+    /// Keyboards and pointers that a program controls.
+    VirtualInput,
+    /// Composing text for other programs.
+    InputMethod,
+    /// Reading and writing the clipboard at any time.
+    DataControl,
+    /// Panels, wallpapers and other surfaces outside of windows.
+    LayerShell,
+    /// Locking the session.
+    SessionLock,
+    /// Listing and controlling the windows of other programs.
+    ForeignWindows,
+    /// Changing the colors of an output.
+    Gamma,
+    /// Changing modes, places and power of outputs.
+    OutputManagement,
+    /// Creating connections for sandboxed programs.
+    SecurityContext,
+}

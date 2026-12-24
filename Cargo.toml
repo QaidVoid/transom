@@ -19,6 +19,7 @@ publish = false
 arbitrary = { version = "1.5", default-features = false }
 arbtest = "0.3"
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+serde = { version = "1.0", features = ["derive"] }
 smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12", default-features = false, features = [
   "backend_drm",
   "backend_egl",
@@ -33,8 +34,11 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62
   "use_system_lib",
   "wayland_frontend",
 ] }
+stav = "=0.6.0"
+stav-caps = "=0.6.0"
 thiserror = "2.0"
 transom = { path = "crates/transom" }
+transom-core = { path = "crates/transom-core" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 
