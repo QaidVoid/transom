@@ -8,7 +8,10 @@
     reason = "Smithay marks the creation of displays and renderers as unsafe"
 )]
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use smithay::backend::{
     egl::{self, EGLContext, EGLDevice, EGLDisplay},
@@ -63,18 +66,36 @@ impl Device {
     }
 }
 
+/// Every EGL display that was opened. They stay open until the process ends.
+///
+/// Smithay terminates a display with its last user, without a lock. A new user
+/// on another thread could then get one that ends at the same moment.
+static OPEN: Mutex<Vec<EGLDisplay>> = Mutex::new(Vec::new());
+
 /// Creates a renderer that needs no display.
 ///
-/// Two properties make the unsafe calls sound. Nothing else in the process
-/// terminates EGL displays, so the display stays valid for as long as Smithay
-/// uses it. The context is created here and moved into the renderer, so it
-/// cannot be current on another thread.
+/// Two properties make the unsafe calls sound. Nothing in the process
+/// terminates an EGL display, because this module keeps all of them open, so
+/// the display stays valid for as long as Smithay uses it. The context is
+/// created here and moved into the renderer, so it cannot be current on another
+/// thread.
 ///
 /// # Errors
 ///
 /// Fails when GL cannot be set up on the device.
 pub fn renderer(device: &Device) -> Result<GlesRenderer, CreateError> {
-    let display = unsafe { EGLDisplay::new(device.0.clone()) }?;
-    let context = EGLContext::new(&display)?;
+    let context = EGLContext::new(&display(&device.0)?)?;
     Ok(unsafe { GlesRenderer::new(context) }?)
+}
+
+/// Opens the display of a device, or uses the one that is open already.
+fn display(device: &EGLDevice) -> Result<EGLDisplay, egl::Error> {
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let display = unsafe { EGLDisplay::new(device.clone()) }?;
+    let handle = display.get_display_handle();
+    let is_it = |other: &EGLDisplay| Arc::ptr_eq(&other.get_display_handle(), &handle);
+    if !open.iter().any(is_it) {
+        open.push(display.clone());
+    }
+    Ok(display)
 }
