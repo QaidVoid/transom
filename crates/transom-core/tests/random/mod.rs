@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arbitrary::{Result, Unstructured};
 use transom_core::{
-    Action, Anchor, Axis, Centering, Change, Direction, FixedWorkspace, FloatCommand, Gaps, Grip,
-    Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId, OutputIdentity,
-    OutputRef, Permissions, Pin, PinTo, Placement, Plan, Point, Rect, ScrollerSettings, Settings,
-    Size, Spot, State, Step, Switch, TileSettings, ViewChange, Window, WindowCommand, WindowId,
-    WindowRef, WindowState, WorkspaceId, WorkspaceRef,
+    Action, Anchor, Axis, Centering, Change, Direction, DragKind, FixedWorkspace, FloatCommand,
+    Gaps, Grip, Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId,
+    OutputIdentity, OutputRef, Permissions, Pin, PinTo, Placement, Plan, Point, Rect,
+    ScrollerSettings, Settings, Size, Spot, State, Step, Switch, TileSettings, ViewChange, Window,
+    WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId, WorkspaceRef,
 };
 
 /// The furthest that a window can be from the middle.
@@ -25,8 +25,6 @@ pub(crate) struct Desk {
     state: State,
     settings: Settings,
     windows: BTreeSet<WindowId>,
-    /// The window that somebody drags. It stays on its output meanwhile.
-    held: Option<WindowId>,
     /// How often each pair of actions had its effect and was undone.
     pub(crate) undone: BTreeMap<&'static str, usize>,
 }
@@ -37,8 +35,10 @@ pub(crate) fn run(bytes: Bytes) -> Result<Desk> {
     while !bytes.is_empty() {
         let input = desk.input(bytes)?;
         desk.apply(input);
-        if bytes.ratio(1, 4)? {
-            desk.undo(bytes)?;
+        match bytes.int_in_range(0..=7)? {
+            0 | 1 => desk.undo(bytes)?,
+            2 => desk.drag(bytes)?,
+            _ => {}
         }
     }
     Ok(desk)
@@ -68,9 +68,7 @@ impl Desk {
             (Ok(changes), Input::WindowOpened(_)) => self.windows.extend(changes.new_window),
             (Ok(_), Input::WindowClosed(window)) => {
                 self.windows.remove(window);
-                self.held = self.held.filter(|held| held != window);
             }
-            (Ok(_), Input::WindowHeld(window)) => self.held = *window,
             (Ok(_), Input::Configured(settings)) => self.settings = settings.clone(),
             _ => {}
         }
@@ -228,6 +226,26 @@ fn plan(state: &State, id: WorkspaceId) -> Plan {
     plan
 }
 
+/// The rectangle that begins or ends where the old one does, apart from the
+/// edge that was dragged.
+fn expected(old: Rect, new: Rect, grip: Grip) -> Rect {
+    let left = match grip {
+        Grip::Start => old.right() - new.width(),
+        Grip::None | Grip::End => old.left(),
+    };
+    Rect::new(left, new.top(), new.width(), new.height())
+}
+
+/// Fails with the lines that differ.
+fn assert_same(one: &State, other: &State) {
+    if one != other {
+        let [one, other] = [one, other].map(|state| format!("{state:#?}"));
+        let differ = one.lines().zip(other.lines()).filter(|(a, b)| a != b);
+        let differ: Vec<_> = differ.take(20).collect();
+        panic!("a drag that ended where it began changed something: {differ:#?}");
+    }
+}
+
 fn ancestors(state: &State, id: WindowId) -> impl Iterator<Item = (WindowId, &Window)> {
     let next = |id: WindowId| state.window(id).map(|window| (id, window));
     std::iter::successors(next(id), move |(_, window)| next(window.parent?)).take(100)
@@ -300,7 +318,7 @@ impl Desk {
                 |id: &WorkspaceId| listed.contains(id) || window.scratchpad.is_some();
             shown.filter(is_candidate).count() > 1
         };
-        self.held.is_some() || self.state.windows().any(|(_, window)| has_choice(window))
+        self.state.drag().is_some() || self.state.windows().any(|(_, window)| has_choice(window))
     }
 
     /// Where every window of the shown workspaces is. The view of a scroller
@@ -532,6 +550,20 @@ fn number(bytes: Bytes) -> Result<i32> {
     bytes.choose(&NUMBERS).copied()
 }
 
+/// A point that is often on an output.
+fn point(bytes: Bytes) -> Result<Point> {
+    if bytes.ratio(1, 20)? {
+        return Ok(Point {
+            x: number(bytes)?,
+            y: number(bytes)?,
+        });
+    }
+    Ok(Point {
+        x: bytes.int_in_range(-100..=4000)?,
+        y: bytes.int_in_range(-100..=2000)?,
+    })
+}
+
 fn size(bytes: Bytes) -> Result<Size> {
     Ok(Size {
         width: number(bytes)?,
@@ -757,6 +789,12 @@ impl Desk {
     fn input(&self, bytes: Bytes) -> Result<Input> {
         let window = self.some_window(bytes)?;
         let output = self.some_output(bytes)?;
+        if self.state.drag().is_some() && bytes.ratio(1, 2)? {
+            return Ok(match bytes.int_in_range(0..=3)? {
+                0 => Input::DragEnded,
+                _ => Input::DragMoved(point(bytes)?),
+            });
+        }
         Ok(match (bytes.int_in_range(0..=59)?, output, window) {
             (0 | 1, ..) => {
                 let identity = identity(bytes)?;
@@ -806,7 +844,7 @@ impl Desk {
                 is_modal: bytes.arbitrary()?,
             },
             (19, _, Some(window)) => Input::WindowUrgent(window),
-            (20, ..) => Input::WindowHeld(window),
+            (20, _, Some(window)) => self.drag_of(bytes, window)?,
             (21 | 22, Some(output), _) => Input::Pointer {
                 output,
                 window,
@@ -819,6 +857,110 @@ impl Desk {
             },
             _ => by_user(self.action(bytes, window)?),
         })
+    }
+
+    /// The start of a drag at some point of a window.
+    fn drag_of(&self, bytes: Bytes, window: WindowId) -> Result<Input> {
+        let plan = self.plan(self.window(window).at);
+        let rect = plan.placement(window).map(|placement| placement.rect);
+        let rect = rect.unwrap_or_default();
+        let share = |bytes: Bytes, length: i32| -> Result<i32> {
+            Ok(length / 16 * bytes.int_in_range(0..=15)?)
+        };
+        let grips = [Grip::None, Grip::Start, Grip::End];
+        Ok(Input::DragStarted {
+            window,
+            kind: match bytes.int_in_range(0..=3)? {
+                0 | 1 => DragKind::Move,
+                2 => DragKind::Resize(None),
+                _ => DragKind::Resize(Some([*bytes.choose(&grips)?, *bytes.choose(&grips)?])),
+            },
+            at: Point {
+                x: rect.left() + share(bytes, rect.width())?,
+                y: rect.top() + share(bytes, rect.height())?,
+            },
+        })
+    }
+
+    /// Drags a window on a copy, once back to where the drag began and once to
+    /// some other place.
+    fn drag(&mut self, bytes: Bytes) -> Result<()> {
+        let Some(window) = self.state.focused_window() else {
+            return Ok(());
+        };
+        let start = self.drag_of(bytes, window)?;
+        let Input::DragStarted { at, .. } = start else {
+            return Ok(());
+        };
+        let mut still = self.state.clone();
+        if still.apply(start).is_err() {
+            return Ok(());
+        }
+        let mut moved = still.clone();
+        let mut tell = |input: Input| {
+            let result = moved.apply(input.clone());
+            assert!(result.is_ok(), "{input:?} {result:?}");
+            moved.clone()
+        };
+        let goal = point(bytes)?;
+        tell(Input::DragMoved(point(bytes)?));
+        let there = tell(Input::DragMoved(goal));
+        tell(Input::DragMoved(at));
+        let back = tell(Input::DragEnded);
+        still.apply(Input::DragEnded).expect("a window is dragged");
+        let mut outputs = self.state.outputs();
+        let below = outputs.find(|(_, output)| output.area.contains(at));
+        let home = self.window(window).at;
+        if below.is_none_or(|(_, output)| output.shown() == Some(home)) {
+            assert_same(&back, &still);
+            *self.undone.entry("drag").or_default() += 1;
+        }
+        self.drop_there(window, goal, &there);
+        Ok(())
+    }
+
+    /// Checks where a window is after it was dropped, or resized.
+    fn drop_there(&self, window: WindowId, goal: Point, there: &State) {
+        let mut after = there.clone();
+        after.apply(Input::DragEnded).expect("a window is dragged");
+        let taken = after.window(window).expect("the window is open");
+        let place = |state: &State| {
+            let at = state.window(window).expect("the window is open").at;
+            plan(state, at).placement(window).map(|it| it.rect)
+        };
+        let is_within = |rect: Rect, area: Rect| {
+            rect.common(area) == i64::from(rect.width()) * i64::from(rect.height())
+        };
+        let mut outputs = after.outputs();
+        let output = outputs.find(|(_, output)| output.area.contains(goal));
+        if let (Some(hand), Some((_, output))) = (there.in_hand(), output) {
+            assert_eq!(output.shown(), Some(taken.at), "it is somewhere else");
+            let dropped = place(&after).map(Rect::size) == Some(hand.rect.size());
+            if dropped && is_within(hand.rect, output.usable) {
+                assert_eq!(place(&after), Some(hand.rect), "it left the pointer");
+            }
+        }
+        let drag = there.drag().expect("a window is dragged");
+        let grips = drag
+            .grips
+            .filter(|_| taken.is_floating && taken.size.is_none());
+        let output = self.state.workspace(taken.at).and_then(|it| it.output);
+        let output = output.and_then(|output| self.state.output(output));
+        let places = place(&self.state).zip(place(there));
+        if let (Some([x, _]), Some(output), Some((old, new))) = (grips, output, places)
+            && is_within(old, output.usable)
+            && is_within(new, output.usable)
+            && is_within(expected(old, new, x), output.usable)
+        {
+            assert!(
+                x == Grip::Start || new.left() == old.left(),
+                "{old:?} {new:?} {drag:?}"
+            );
+            assert!(
+                x == Grip::End || new.right() == old.right(),
+                "{old:?} {new:?} {drag:?}"
+            );
+        }
     }
 
     fn action(&self, bytes: Bytes, window: Option<WindowId>) -> Result<Action> {

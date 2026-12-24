@@ -4,6 +4,7 @@ mod backend;
 pub mod compositor;
 mod cursor;
 mod cursor_theme;
+mod drag;
 mod feedback;
 pub mod gl;
 pub mod headless;

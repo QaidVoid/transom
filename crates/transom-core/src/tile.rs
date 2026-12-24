@@ -247,6 +247,21 @@ impl Tile {
         }
     }
 
+    /// Moves a window next to another one. Every place keeps its size.
+    fn put(&mut self, window: WindowId, target: Target) {
+        let (near, is_after) = match target {
+            Target::Default(_) => return,
+            Target::Beside(near, Direction::Left | Direction::Up) => (near, false),
+            Target::Beside(near, _) | Target::With(near) => (near, true),
+        };
+        let place = self.position(window);
+        if let Some(place) = place.filter(|_| near != window && self.position(near).is_some()) {
+            self.order.remove(place);
+            let near = self.position(near).unwrap_or_default();
+            self.order.insert(near + usize::from(is_after), window);
+        }
+    }
+
     fn reveal(&mut self, window: WindowId) {
         let is_master = |window| self.position(window) < Some(self.masters());
         if let Some(before) = self.revealed
@@ -293,6 +308,18 @@ impl Layout for Tile {
             LayoutCommand::Reveal(window) | LayoutCommand::Use(window) => self.reveal(window),
             LayoutCommand::View(_) => {}
             LayoutCommand::Window(window, command) => self.change(window, command, input),
+            LayoutCommand::Put(window, target) => self.put(window, target),
+            LayoutCommand::Resize { window, grips, by } => {
+                let axes = [(Axis::Horizontal, by.x), (Axis::Vertical, by.y)];
+                for ((axis, by), grip) in axes.into_iter().zip(grips) {
+                    let mut plan = Plan::default();
+                    self.arrange(input, &mut plan);
+                    let line = plan.line_at(window, axis, grip).filter(|_| by != 0);
+                    if let Some(index) = line {
+                        self.command(&LayoutCommand::MoveBoundary { index, by }, input);
+                    }
+                }
+            }
             LayoutCommand::MoveBoundary { mut index, by } => {
                 let (axis, sides) = (self.axis(), self.sides(input).0);
                 if let [masters, stack] = &sides[..] {
@@ -374,14 +401,27 @@ impl Layout for Tile {
         Some(across.map_or(next, |placement| placement.window))
     }
 
+    /// A window goes before or after the one below the pointer, whichever keeps
+    /// it in the area of that one.
     fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target> {
         let hit = hovered(plan, dragged, at)?;
         let middle = hit.rect.center();
-        let side = match self.axis() {
-            Axis::Horizontal if at.y < middle.y => Direction::Up,
-            Axis::Horizontal => Direction::Down,
-            Axis::Vertical if at.x < middle.x => Direction::Left,
-            Axis::Vertical => Direction::Right,
+        let is_after = match self.axis() {
+            Axis::Horizontal => at.y >= middle.y,
+            Axis::Vertical => at.x >= middle.x,
+        };
+        let present = self.order.iter();
+        let mut present = present.filter(|window| plan.placement(**window).is_some());
+        let is_master =
+            present.clone().position(|other| *other == hit.window) < Some(self.masters());
+        let mut others = present.by_ref().filter(|window| !dragged.contains(window));
+        let place = others.position(|other| *other == hit.window)?;
+        let is_beside = |is_after| (place + usize::from(is_after) < self.masters()) == is_master;
+        let side = match (self.axis(), is_after == is_beside(is_after)) {
+            (Axis::Horizontal, false) => Direction::Up,
+            (Axis::Horizontal, true) => Direction::Down,
+            (Axis::Vertical, false) => Direction::Left,
+            (Axis::Vertical, true) => Direction::Right,
         };
         Some(Target::Beside(hit.window, side))
     }

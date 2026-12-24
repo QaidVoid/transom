@@ -32,6 +32,6 @@ pub use layout::{
 };
 pub use permission::{ActionKind, Allowed, Permissions};
 pub use scroller::{Centering, ScrollerSettings};
-pub use state::{Output, Pin, State, Window};
+pub use state::{Drag, DragKind, Landing, Output, Pin, State, Window};
 pub use tile::TileSettings;
 pub use workspace::{MAX_WORKSPACE_NUMBER, Workspace};

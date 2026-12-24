@@ -1,6 +1,7 @@
 //! An endless strip of columns that scrolls sideways.
 
 use crate::{
+    floating::Grip,
     geometry::{Axis, Direction, Point, Rect, Share, divide},
     id::WindowId,
     layout::{
@@ -524,6 +525,68 @@ impl Scroller {
         }
     }
 
+    /// Moves a window next to another one, which stays where it is.
+    fn put(&mut self, window: WindowId, target: Target, input: &Arrangement<'_>) {
+        let (Target::Beside(near, _) | Target::With(near)) = target else {
+            return;
+        };
+        let (Some(index), Some(other)) = (self.column_of(window), self.column_of(near)) else {
+            return;
+        };
+        if window == near {
+            return;
+        }
+        let before = self.clone();
+        self.anchor(other, input);
+        let width = self.columns[index].width;
+        if let Some(mut group) = self.take(window, false) {
+            group.width = width;
+            self.insert(group, target, input);
+        }
+        let order = |scroller: &Self| -> Vec<_> {
+            let columns = scroller.columns.iter();
+            columns.map(|column| column.windows.clone()).collect()
+        };
+        if order(self) == order(&before) {
+            *self = before;
+        } else {
+            self.is_free &= self.revealed != Some(window);
+        }
+    }
+
+    /// Drags edges of a window. A column gets wider or narrower on the side of
+    /// its edge, and the lines between its rows move.
+    fn drag(&mut self, window: WindowId, [x, y]: [Grip; 2], by: Point, input: &Arrangement<'_>) {
+        let Some(index) = self.column_of(window) else {
+            return;
+        };
+        let shown = self.shown(input);
+        let shown = shown.iter().find(|column| column.index == index);
+        if let Some(column) = shown.filter(|_| x != Grip::None && by.x != 0) {
+            let more = match x {
+                Grip::Start => by.x.saturating_neg(),
+                _ => by.x,
+            };
+            let width = column.width.saturating_add(more).max(1);
+            let width = Length::share_of(width, input.area.width(), input.gap);
+            self.set_width(index, width);
+            let width = self.width(&self.columns[index], input);
+            let left = match x {
+                Grip::Start => column.right() - i64::from(width),
+                _ => column.left,
+            };
+            self.look_at(index, left);
+        }
+        let mut plan = Plan::default();
+        self.arrange(input, &mut plan);
+        if let Some(index) = plan
+            .line_at(window, Axis::Vertical, y)
+            .filter(|_| by.y != 0)
+        {
+            self.command(&LayoutCommand::MoveBoundary { index, by: by.y }, input);
+        }
+    }
+
     fn change_view(&mut self, change: ViewChange, input: &Arrangement<'_>) {
         match change {
             ViewChange::Hold => {
@@ -606,6 +669,8 @@ impl Layout for Scroller {
             }
             LayoutCommand::Window(window, command) => self.change(window, command, input),
             LayoutCommand::View(change) => self.change_view(change, input),
+            LayoutCommand::Put(window, target) => self.put(window, target, input),
+            LayoutCommand::Resize { window, grips, by } => self.drag(window, grips, by, input),
             LayoutCommand::MoveBoundary { mut index, by } => {
                 for column in self.shown(input) {
                     if index == 0 {

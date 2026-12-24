@@ -298,7 +298,8 @@ impl State {
         self.tell_modifiers();
     }
 
-    /// Does what a bind says. The matcher has changed the mode already.
+    /// Does what a bind says. The matcher has changed the mode already, and
+    /// only a button can drag a window.
     pub(crate) fn run(&mut self, commands: &[Command]) {
         for command in commands {
             match command {
@@ -306,7 +307,7 @@ impl State {
                 Command::Start(start) => self.starts.push(start.clone()),
                 Command::UseLayout(choice) => self.choose_layout(choice),
                 Command::ToggleInhibit => self.toggle_inhibit(),
-                Command::EnterMode(_) | Command::LeaveMode => {}
+                Command::EnterMode(_) | Command::LeaveMode | Command::Drag(_) => {}
             }
         }
     }
@@ -418,8 +419,10 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
-        self.cursor.set_image(image);
-        self.change_cursor();
+        if self.pointer.drag.is_none() {
+            self.cursor.set_image(image);
+            self.change_cursor();
+        }
     }
 }
 

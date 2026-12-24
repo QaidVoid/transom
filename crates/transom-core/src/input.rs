@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use crate::{
     builtin::LayoutKind,
     floating::{FloatCommand, Limits, Spot},
-    geometry::{Direction, Rect, Size},
+    geometry::{Direction, Point, Rect, Size},
     id::{OutputId, WindowId, WorkspaceId},
     layout::{Gaps, Step, ViewChange, WindowCommand},
     permission::{ActionKind, Permissions},
     scroller::ScrollerSettings,
+    state::DragKind,
     tile::TileSettings,
 };
 
@@ -59,9 +60,20 @@ pub enum Input {
     },
     /// A window wants attention.
     WindowUrgent(WindowId),
-    /// Somebody drags or resizes this window, or none any more. A pinned one
-    /// stays on its output that long.
-    WindowHeld(Option<WindowId>),
+    /// Somebody takes hold of a window to move or resize it by hand. It gets
+    /// the focus, and a pinned one stays on its output until it is let go.
+    DragStarted {
+        /// The window.
+        window: WindowId,
+        /// What happens to it.
+        kind: DragKind,
+        /// Where the pointer is among the outputs.
+        at: Point,
+    },
+    /// The pointer that holds a window moved to this place among the outputs.
+    DragMoved(Point),
+    /// The window is let go where the pointer is.
+    DragEnded,
     /// The start of a program for a scratchpad ended.
     ScratchpadStarted {
         /// The name of the scratchpad.
@@ -519,6 +531,12 @@ pub enum Refusal {
     /// The window does not exist.
     #[error("there is no such window")]
     NoSuchWindow,
+    /// The window is not in view, or it fills too much to be moved or resized.
+    #[error("this window cannot be dragged now")]
+    NotDraggable,
+    /// Nobody holds a window.
+    #[error("no window is dragged")]
+    NothingDragged,
     /// The window would belong to itself, directly or through others.
     #[error("a window cannot belong to itself")]
     OwnParent,

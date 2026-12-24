@@ -59,7 +59,7 @@ use wayland_protocols::{
         xdg_popup::{self, XdgPopup},
         xdg_positioner::{Anchor, ConstraintAdjustment, Gravity, XdgPositioner},
         xdg_surface::{self, XdgSurface},
-        xdg_toplevel::{self, XdgToplevel},
+        xdg_toplevel::{self, ResizeEdge, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
     },
 };
@@ -107,6 +107,8 @@ pub struct Configure {
     pub is_fullscreen: bool,
     /// Whether all its edges touch others.
     pub has_tiled_edges: bool,
+    /// Whether the user drags one of its edges.
+    pub is_resizing: bool,
     serial: u32,
 }
 
@@ -283,6 +285,29 @@ impl Client {
     pub fn set_geometry(&mut self, window: Window, at: (i32, i32), size: (i32, i32)) {
         let role = &self.state.windows[window.0].role;
         role.set_window_geometry(at.0, at.1, size.0, size.1);
+    }
+
+    /// Asks for the user to move a window with the pointer. `press` is the
+    /// number of the button that started this.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no seat.
+    pub fn start_move(&mut self, window: Window, press: u32) {
+        let seat = self.state.globals.seat.as_ref().expect("there is a seat");
+        self.state.windows[window.0].toplevel._move(seat, press);
+    }
+
+    /// Asks for the user to resize a window with the pointer. `press` is the
+    /// number of the button that started this.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there is no seat.
+    pub fn start_resize(&mut self, window: Window, edge: ResizeEdge, press: u32) {
+        let seat = self.state.globals.seat.as_ref().expect("there is a seat");
+        let toplevel = &self.state.windows[window.0].toplevel;
+        toplevel.resize(seat, press, edge);
     }
 
     /// Asks for a window to be maximized, or not any more.
@@ -1153,6 +1178,7 @@ impl Dispatch<XdgToplevel, Window> for State {
                     is_maximized: states.contains(&xdg_toplevel::State::Maximized),
                     is_fullscreen: states.contains(&xdg_toplevel::State::Fullscreen),
                     has_tiled_edges: EDGES.iter().all(|edge| states.contains(edge)),
+                    is_resizing: states.contains(&xdg_toplevel::State::Resizing),
                     serial: 0,
                 };
             }

@@ -82,20 +82,6 @@ impl State {
         changes.windows = true;
     }
 
-    /// Keeps which window is dragged or resized.
-    pub(super) fn hold(
-        &mut self,
-        window: Option<WindowId>,
-        changes: &mut Changes,
-    ) -> Result<(), Refusal> {
-        if window.is_some_and(|window| !self.windows.contains_key(&window)) {
-            return Err(Refusal::NoSuchWindow);
-        }
-        changes.windows |= self.held != window;
-        self.held = window;
-        Ok(())
-    }
-
     /// Gives windows another home. A pin to a list of workspaces gets it too.
     pub(super) fn change_home(
         &mut self,
@@ -179,7 +165,10 @@ impl State {
             .collect();
         let present = shown.iter().find(|(_, workspace)| *workspace == window.at);
         let chosen = shown.iter().find(|(id, _)| Some(*id) == self.chosen);
-        let is_held = self.held.is_some_and(|held| self.root(held) == id);
+        let is_held = self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| self.root(drag.window) == id);
         let held = present.filter(|_| is_held);
         let presenter = held.or(chosen).or(present).or(shown.first());
         presenter.map_or(base, |(_, workspace)| *workspace)

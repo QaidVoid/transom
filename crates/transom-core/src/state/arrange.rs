@@ -251,11 +251,18 @@ impl State {
     }
 
     pub(super) fn scene(&self, id: WorkspaceId) -> Scene {
+        self.scene_with(id, None)
+    }
+
+    /// What the layout of a workspace would have to work with if another
+    /// window were one of its tiles and had the focus.
+    pub(super) fn scene_with(&self, id: WorkspaceId, other: Option<WindowId>) -> Scene {
         let info = |id: WindowId| WindowInfo {
             id,
             min: self.windows[&id].limits.min,
         };
         let tiled = self.by_use(id).filter(|id| !self.windows[id].is_floating);
+        let tiled = tiled.filter(|id| Some(*id) != other).chain(other);
         let mut windows: Vec<_> = tiled.map(info).collect();
         windows.sort_unstable_by_key(|window| window.id);
         let gaps = self.settings.gaps;
@@ -264,7 +271,7 @@ impl State {
             area,
             gap,
             windows,
-            focused: self.last_tile(id),
+            focused: other.or_else(|| self.last_tile(id)),
         }
     }
 
@@ -283,14 +290,16 @@ impl State {
     }
 
     /// Brings the tile that was used last into view on every workspace. When a
-    /// dialog is selected, this is its parent. A selected floating window that
-    /// a maximized one covers is raised.
+    /// dialog is selected, this is its parent. While a tile is dragged, the
+    /// view waits for that to end. A selected floating window that a maximized
+    /// one covers is raised.
     pub(super) fn bring_into_view(&mut self, changes: &mut Changes) {
         let hosted = self.workspaces.iter();
         let hosted = hosted.filter(|(_, workspace)| workspace.output.is_some());
         let hosted: Vec<_> = hosted.map(|(id, _)| *id).collect();
         for id in hosted {
-            if let Some(window) = self.last_tile(id) {
+            let last = self.last_tile(id);
+            if let Some(window) = last.filter(|window| !self.is_led(id, *window)) {
                 self.command(id, LayoutCommand::Reveal(window), changes);
             }
             let selected = self.selected_window(id);

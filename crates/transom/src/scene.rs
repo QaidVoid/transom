@@ -26,6 +26,9 @@ pub(crate) struct Shown {
     /// The width of the line around it.
     pub(crate) border: i32,
     pub(crate) frame: Frame,
+    /// Whether it has the size that the user gives it with the pointer, even
+    /// when its picture has another one.
+    pub(crate) is_led: bool,
 }
 
 impl Scene {
@@ -41,7 +44,18 @@ impl Scene {
         shown.map(|shown| shown.placement.window)
     }
 
-    /// Where a window is shown.
+    /// Shows a window above all others on some outputs and nowhere else.
+    pub(crate) fn lift(&mut self, window: &Shown, is_on: impl Fn(OutputId) -> bool) {
+        for (output, shown) in &mut self.outputs {
+            shown.retain(|other| other.placement.window != window.placement.window);
+            if is_on(*output) {
+                shown.push(window.clone());
+            }
+        }
+    }
+
+    /// Where a window is shown. One that the user moves across outputs is on
+    /// several.
     pub(crate) fn find(&self, window: WindowId) -> Option<(OutputId, &Shown)> {
         self.outputs.iter().find_map(|(output, shown)| {
             let mut shown = shown.iter();
@@ -80,6 +94,7 @@ impl Space {
 #[derive(Debug)]
 pub(crate) struct Ghost {
     pub(crate) window: WindowId,
+    pub(crate) output: OutputId,
     pub(crate) surface: WlSurface,
     pub(crate) space: Space,
     pub(crate) picture: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,

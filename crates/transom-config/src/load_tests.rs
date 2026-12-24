@@ -5,9 +5,9 @@ use std::{
 };
 
 use transom_core::{
-    Action, ActionKind, Anchor, Centering, Change, Direction, FixedWorkspace, FloatCommand, Gaps,
-    LayoutKind, Length, MAX_WORKSPACE_NUMBER, OutputIdentity, OutputRef, PinTo, Point,
-    ScrollerSettings, Settings, Spot, Step, Switch, TileSettings, ViewChange, WindowCommand,
+    Action, ActionKind, Anchor, Centering, Change, Direction, DragKind, FixedWorkspace,
+    FloatCommand, Gaps, LayoutKind, Length, MAX_WORKSPACE_NUMBER, OutputIdentity, OutputRef, PinTo,
+    Point, ScrollerSettings, Settings, Spot, Step, Switch, TileSettings, ViewChange, WindowCommand,
     WindowRef, WindowState, WorkspaceRef,
 };
 
@@ -523,6 +523,8 @@ fn every_action_can_be_bound() {
             Command::EnterMode("resize".into()),
         ),
         ("leave_mode", Command::LeaveMode),
+        ("drag_to_move", Command::Drag(DragKind::Move)),
+        ("drag_to_resize", Command::Drag(DragKind::Resize(None))),
         (
             "use_keyboard_layout(next)",
             Command::UseLayout(LayoutChoice::Next),
@@ -541,15 +543,16 @@ fn every_action_can_be_bound() {
     let mut text =
         String::from("program bar { command = [\"bar\"] }\nmode resize { timeout_ms = 1000 }\n");
     for (index, (action, _)) in table.iter().enumerate() {
-        writeln!(text, "binds.\"code:{index}\" = {action}").expect("a string takes any text");
+        writeln!(text, "binds.\"button:{}\" = {action}", index + 300)
+            .expect("a string takes any text");
     }
     let binds = valid(&text).binds.main;
     assert_eq!(binds.len(), table.len());
     for bind in binds {
-        let Trigger::Code(index) = bind.keys[0].trigger else {
-            panic!("every key is a code")
+        let Trigger::Button(code) = bind.keys[0].trigger else {
+            panic!("everything is bound to a button")
         };
-        let (text, command) = &table[index as usize];
+        let (text, command) = &table[code as usize - 300];
         assert_eq!(&*bind.commands, std::slice::from_ref(command), "{text}");
     }
 
@@ -790,6 +793,16 @@ fn a_mode_has_to_have_a_way_out() {
     let text = error("mode resize { binds.\"h\" = width(by_px(-10)) }");
     assert!(text.contains("nothing leaves the mode `resize`"), "{text}");
     valid("mode a { binds.\"b\" = enter_mode(\"b\") }\nmode b { timeout_ms = 1000 }");
+}
+
+#[test]
+fn only_a_button_can_drag_a_window() {
+    for keys in ["Mod+D", "Mod+ScrollUp", "Mod+MouseLeft, Mod+D"] {
+        let text = error(&format!("binds.\"{keys}\" = drag_to_move"));
+        let message = "only a mouse button can drag a window";
+        assert!(text.contains(message), "{text}");
+    }
+    valid("binds.\"Mod+K, Mod+MouseRight\" = drag_to_resize");
 }
 
 #[test]

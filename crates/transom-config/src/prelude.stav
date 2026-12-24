@@ -450,6 +450,12 @@ type Action =
   | enter_mode(name: Str)
   ## Goes back to the usual binds.
   | leave_mode
+  ## Moves the window below the pointer until the button goes up. A tiled one
+  ## goes to the place in the layout where it is dropped.
+  | drag_to_move
+  ## Moves the nearest edge or corner of the window below the pointer until the
+  ## button goes up.
+  | drag_to_resize
   ## Uses another layout of `keyboard.layouts`.
   | use_keyboard_layout(layout: OtherLayout)
   ## Takes the keys of the binds back from a window that asked for them, or lets

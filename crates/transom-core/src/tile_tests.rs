@@ -325,7 +325,8 @@ fn a_window_is_dropped_before_or_after_the_one_below_it() {
         desk.layout.drop_target(&desk.plan(), &dragged, at)
     };
     let beside = |name, direction| Some(Target::Beside(desk.window(name), direction));
-    assert_eq!(target(600, 50), beside('b', Direction::Up));
+    assert_eq!(target(600, 350), beside('c', Direction::Up));
     assert_eq!(target(600, 590), beside('c', Direction::Down));
-    assert_eq!(target(505, 50), None);
+    assert_eq!(target(509, 590), beside('c', Direction::Down));
+    assert_eq!(target(495, 50), None);
 }

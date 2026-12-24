@@ -190,7 +190,7 @@ impl State {
         let list = &mut self.popups.list;
         list.retain(|popup| popup.surface.wl_surface() != surface);
         self.dismiss_popups(|popup| popup.parent == *surface);
-        self.change(self.windows.output_of(&window));
+        self.change(&window);
     }
 
     /// Follows a commit of the main surface of a popup.

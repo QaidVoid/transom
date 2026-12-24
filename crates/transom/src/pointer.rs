@@ -14,7 +14,7 @@ use smithay::{
     reexports::wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
 };
-use transom_config::{Answer, Press};
+use transom_config::{Answer, Command, Press};
 use transom_core::{Direction, Input, OutputId, WindowId};
 
 use crate::{
@@ -40,7 +40,10 @@ pub(crate) struct Pointer {
     /// outputs.
     target: Option<Target>,
     /// The buttons whose press a client may know about.
-    held: Vec<u32>,
+    pub(crate) held: Vec<Held>,
+    /// The button that holds a window which the user moves or resizes. Until it
+    /// goes up, no client has the pointer.
+    pub(crate) drag: Option<u32>,
     /// The client whose surfaces all get the pointer although a button is held,
     /// because it opened a menu with that one.
     roams: Option<Client>,
@@ -51,6 +54,13 @@ pub(crate) struct Pointer {
 }
 
 type Target = (WlSurface, Point<f64, Logical>);
+
+/// A button that is held.
+#[derive(Debug)]
+pub(crate) struct Held {
+    code: u32,
+    serial: Serial,
+}
 
 /// A movement of a wheel, or of fingers on a touchpad.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -140,10 +150,20 @@ impl Pointer {
             handle: seat.add_pointer(),
             target: None,
             held: Vec::new(),
+            drag: None,
             roams: None,
             over: None,
             turned: [0; 2],
         }
+    }
+
+    /// The button whose press had this number, when it is still held on a
+    /// surface of the client.
+    pub(crate) fn held_since(&self, serial: Serial, client: Option<&Client>) -> Option<u32> {
+        let (holder, _) = self.target.as_ref()?;
+        let mut held = self.held.iter();
+        let held = held.find(|held| held.serial == serial)?;
+        (holder.client().as_ref() == client).then_some(held.code)
     }
 }
 
@@ -161,8 +181,11 @@ impl State {
                 screen.change();
             }
         }
+        self.follow_drag(location);
         let (output, hit) = self.hit(location);
-        let is_free = self.pointer.held.is_empty() && self.popups.owner().is_none();
+        let is_free = self.pointer.held.is_empty()
+            && self.pointer.drag.is_none()
+            && self.popups.owner().is_none();
         let over = output.map(|output| (output, hit.window));
         let target = self.target(hit.surface);
         self.point_at(target, location, now);
@@ -194,7 +217,7 @@ impl State {
     }
 
     /// What lies at a place in the frames that can be seen at this moment.
-    fn hit(&self, location: Point<f64, Logical>) -> (Option<OutputId>, Hit) {
+    pub(crate) fn hit(&self, location: Point<f64, Logical>) -> (Option<OutputId>, Hit) {
         let mut screens = self.screens.iter();
         let screen = screens.find(|screen| screen.bounds().contains(location));
         let Some(screen) = screen else {
@@ -210,8 +233,12 @@ impl State {
 
     /// The surface that gets the pointer when `below` is under it. While a
     /// button is held, that is the one on which it was pressed, or none when
-    /// that one is gone. While a menu is open, only its client gets it.
+    /// that one is gone. While a menu is open, only its client gets it, and
+    /// while the user drags a window, nobody does.
     fn target(&self, below: Option<Target>) -> Option<Target> {
+        if self.pointer.drag.is_some() {
+            return None;
+        }
         let is_held = !self.pointer.held.is_empty();
         let roams = self.pointer.roams.clone().filter(|_| is_held);
         if roams.is_some() || !is_held {
@@ -289,13 +316,13 @@ impl State {
         self.repeat_binds(now);
         self.wake_cursor(now);
         self.aim(now);
-        if self.passes(code, is_pressed, now) {
+        let serial = SERIAL_COUNTER.next_serial();
+        if self.passes(code, is_pressed, serial, now) {
             let state = match is_pressed {
                 true => ButtonState::Pressed,
                 false => ButtonState::Released,
             };
             let handle = self.pointer.handle.clone();
-            let serial = SERIAL_COUNTER.next_serial();
             let target = self.pointer.target.as_ref();
             self.presses
                 .note(serial, target.map(|(surface, _)| surface));
@@ -313,32 +340,54 @@ impl State {
         self.tell_modifiers();
     }
 
+    /// Ends what the held buttons began. No client learns about their release,
+    /// so none may have the pointer.
+    pub(crate) fn forget_buttons(&mut self, now: Duration) {
+        let handle = self.pointer.handle.clone();
+        for held in std::mem::take(&mut self.pointer.held) {
+            let event = ButtonEvent {
+                serial: SERIAL_COUNTER.next_serial(),
+                time: input_time(now),
+                button: held.code,
+                state: ButtonState::Released,
+            };
+            handle.button(self, &event);
+        }
+        handle.frame(self);
+    }
+
     /// Whether a button goes to a client and not to a bind. The first one that
     /// does also picks the window.
-    fn passes(&mut self, code: u32, is_pressed: bool, now: Duration) -> bool {
+    fn passes(&mut self, code: u32, is_pressed: bool, serial: Serial, now: Duration) -> bool {
+        let is_known = self.pointer.held.iter().any(|held| held.code == code);
         if !is_pressed {
-            let held = &mut self.pointer.held;
-            let is_known = held.contains(&code);
-            held.retain(|it| *it != code);
+            self.release_drag(code);
+            self.pointer.held.retain(|held| held.code != code);
             return self.keyboard.release_button(code, self.is_nested()) && is_known;
         }
-        if self.pointer.held.contains(&code) {
+        if is_known {
             return false;
         }
         match self
             .keyboard
             .press(Press::Button(code), self.is_nested(), now)
         {
+            Answer::Pass if self.pointer.drag.is_some() => false,
             Answer::Pass => {
                 if self.pointer.held.is_empty() {
                     self.click(now);
                 }
                 self.pointer.roams = None;
-                self.pointer.held.push(code);
+                self.pointer.held.push(Held { code, serial });
                 true
             }
             Answer::Take => false,
             Answer::Run(commands) => {
+                for command in commands.iter() {
+                    if let Command::Drag(kind) = command {
+                        self.drag_below(*kind, code, now);
+                    }
+                }
                 self.run(&commands);
                 false
             }
@@ -347,7 +396,7 @@ impl State {
 
     /// Closes the menus that are not below the pointer, and picks the window
     /// that is.
-    fn click(&mut self, now: Duration) {
+    pub(crate) fn click(&mut self, now: Duration) {
         let hit = self.cursor.location().map(|location| self.hit(location));
         let owner = self.popups.owner();
         let surface = hit.as_ref().and_then(|(_, hit)| hit.surface.as_ref());

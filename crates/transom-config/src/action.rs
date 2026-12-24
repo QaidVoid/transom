@@ -2,8 +2,9 @@
 
 use serde::Deserialize;
 use transom_core::{
-    Action, Anchor, Change, Direction, FloatCommand, Length, OutputIdentity, OutputRef, PinTo,
-    Point, Spot, Step, Switch, ViewChange, WindowCommand, WindowRef, WindowState, WorkspaceRef,
+    Action, Anchor, Change, Direction, DragKind, FloatCommand, Length, OutputIdentity, OutputRef,
+    PinTo, Point, Spot, Step, Switch, ViewChange, WindowCommand, WindowRef, WindowState,
+    WorkspaceRef,
 };
 
 use crate::{
@@ -138,6 +139,8 @@ pub(crate) enum Source {
         layout: Layout,
     },
     ToggleInhibit,
+    DragToMove,
+    DragToResize,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +258,8 @@ impl From<Source> for Command {
             Source::LeaveMode => return Self::LeaveMode,
             Source::UseKeyboardLayout { layout } => return Self::UseLayout(layout.into()),
             Source::ToggleInhibit => return Self::ToggleInhibit,
+            Source::DragToMove => return Self::Drag(DragKind::Move),
+            Source::DragToResize => return Self::Drag(DragKind::Resize(None)),
             Source::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.into()),
             Source::SendToWorkspace {
                 workspace,

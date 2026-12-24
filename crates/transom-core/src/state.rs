@@ -1,6 +1,7 @@
 //! The whole model, and the one way to change it.
 
 mod arrange;
+mod drag;
 mod focus;
 mod outputs;
 mod pins;
@@ -9,6 +10,8 @@ mod windows;
 mod workspaces;
 
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use self::drag::{Drag, DragKind, Landing};
 
 use crate::{
     floating::{Grip, Limits, Spot},
@@ -38,8 +41,7 @@ pub struct State {
     windows: BTreeMap<WindowId, Window>,
     active: Option<OutputId>,
     chosen: Option<OutputId>,
-    /// The window that somebody drags or resizes.
-    held: Option<WindowId>,
+    drag: Option<Drag>,
     /// The scratchpads that have a window or wait for one, by name.
     scratchpads: BTreeMap<String, Scratchpad>,
     /// How many programs were started for scratchpads.
@@ -158,7 +160,7 @@ impl State {
             windows: BTreeMap::new(),
             active: None,
             chosen: None,
-            held: None,
+            drag: None,
             scratchpads: BTreeMap::new(),
             starts: 0,
             moments: 0,
@@ -197,9 +199,12 @@ impl State {
                 self.update(window, &mut changes, |window| window.limits = limits)?;
             }
             Input::WindowSized { window, size } => {
+                let drag = self.drag.as_ref().filter(|drag| drag.window == window);
+                let is_dragged = drag.is_some_and(|drag| drag.grips.is_some());
                 self.update(window, &mut changes, |window| {
                     window.size = Some(size);
-                    if window.is_floating && !window.is_maximized && !window.is_fullscreen {
+                    let is_filling = window.is_maximized || window.is_fullscreen;
+                    if window.is_floating && !is_filling && !is_dragged {
                         window.natural = Some(size);
                     }
                 })?;
@@ -210,7 +215,11 @@ impl State {
                 is_modal,
             } => self.set_parent(window, parent, is_modal, &mut changes)?,
             Input::WindowUrgent(window) => self.make_urgent(window, &mut changes)?,
-            Input::WindowHeld(window) => self.hold(window, &mut changes)?,
+            Input::DragStarted { window, kind, at } => {
+                self.start_drag(window, kind, at, &mut changes)?;
+            }
+            Input::DragMoved(to) => self.move_drag(to, &mut changes)?,
+            Input::DragEnded => self.end_drag(&mut changes)?,
             Input::ScratchpadStarted {
                 name,
                 number,
@@ -229,6 +238,7 @@ impl State {
             } => self.act(action, origin, &permissions, &mut changes)?,
         }
         self.settle(&mut changes);
+        self.check_drag(&mut changes);
         let after = (self.active, self.focused_window());
         self.choose_output(is_for_user && after != (before.0, before.2));
         self.present_pins(before.2, &mut changes);

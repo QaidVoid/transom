@@ -70,7 +70,14 @@ impl Layout for Monocle {
                     _ => {}
                 }
             }
-            LayoutCommand::View(_) | LayoutCommand::MoveBoundary { .. } => {}
+            LayoutCommand::Put(window, target) => {
+                if let Some(group) = self.take(window, false) {
+                    self.insert(group, target, input);
+                }
+            }
+            LayoutCommand::View(_)
+            | LayoutCommand::Resize { .. }
+            | LayoutCommand::MoveBoundary { .. } => {}
         }
         *self != before
     }

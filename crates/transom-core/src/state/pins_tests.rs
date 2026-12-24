@@ -1,6 +1,7 @@
 use crate::{
-    Action, FloatCommand, Input, LayoutKind, NewWindow, OutputId, OutputRef, PinTo, Point, Rect,
-    Settings, Step, Switch, WindowCommand, WindowId, WindowRef, WindowState, WorkspaceRef,
+    Action, DragKind, FloatCommand, Input, LayoutKind, NewWindow, OutputId, OutputRef, PinTo,
+    Point, Rect, Settings, Step, Switch, WindowCommand, WindowId, WindowRef, WindowState,
+    WorkspaceRef,
     state::tests::{Desk, desk_with_panel, fixed, focus, number, screen},
 };
 
@@ -292,14 +293,19 @@ fn a_held_window_stays_on_its_output_until_that_goes_away() {
     let (mut desk, [left, right]) = two_outputs();
     let window = desk.open_as(floating());
     pin(&mut desk, window, Some(PinTo::Everywhere));
-    desk.apply(Input::WindowHeld(Some(window)));
+    let at = desk.rect(window).center();
+    desk.apply(Input::DragStarted {
+        window,
+        kind: DragKind::Move,
+        at,
+    });
     look_at(&mut desk, right);
     assert_eq!(shown_at(&desk, window), Some(1));
     desk.unplug(left);
     assert!(shown_at(&desk, window).is_some());
     let left = desk.plug("A");
     look_at(&mut desk, left);
-    desk.apply(Input::WindowHeld(None));
+    desk.apply(Input::DragEnded);
     look_at(&mut desk, right);
     let shown = desk.state.output(right).unwrap().shown().unwrap();
     assert_eq!(shown_at(&desk, window), Some(desk.number(shown)));

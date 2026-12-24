@@ -98,7 +98,6 @@ impl State {
         if let Some(name) = &window.scratchpad {
             self.scratchpads.remove(name);
         }
-        self.held = self.held.filter(|held| *held != id);
         let mut orphans = Vec::new();
         for (other, child) in &mut self.windows {
             if child.parent == Some(id) {

@@ -261,7 +261,10 @@ impl Layout for Tree {
                     group.selected = window;
                 }
             }
-            LayoutCommand::View(_) | LayoutCommand::Window(..) => {}
+            LayoutCommand::View(_)
+            | LayoutCommand::Window(..)
+            | LayoutCommand::Put(..)
+            | LayoutCommand::Resize { .. } => {}
             LayoutCommand::MoveBoundary { mut index, by } => {
                 root.resize(input.area, input, &mut index, by);
             }

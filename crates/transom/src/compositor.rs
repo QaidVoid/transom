@@ -62,12 +62,14 @@ use smithay::{
 };
 use tracing::{debug, info, warn};
 use transom_config::{Config, Start};
-use transom_core::{Action, Input, NewOutput, Origin, OutputId, OutputIdentity, WindowState};
+use transom_core::{
+    Action, DragKind, Input, NewOutput, Origin, OutputId, OutputIdentity, WindowState,
+};
 
 use crate::{
     backend::Backend,
     cursor::{self, Cursor, Defaults},
-    feedback,
+    drag, feedback,
     keyboard::Keyboard,
     pointer::{Pointer, Scroll},
     popups::Popups,
@@ -308,6 +310,7 @@ impl Compositor {
         if is_changed {
             self.state.follow_windows();
         }
+        self.state.check_drag();
         self.state.focus_keyboard();
         self.state.elapse(is_changed, now);
         self.state.aim(now);
@@ -453,7 +456,7 @@ fn surfaces<'a>(
     let cursor = cursor.surface().filter(|_| has_pointer);
     let id = screen.id;
     let popups = popups.surfaces().filter_map(move |(popup, window)| {
-        let is_here = windows.output_of(window) == Some(id);
+        let is_here = windows.is_on(window, id);
         is_here.then_some(popup)
     });
     windows.surfaces(id).chain(popups).chain(cursor)
@@ -566,11 +569,12 @@ impl State {
         Ok(())
     }
 
-    /// Lets an output draw again.
-    pub(crate) fn change(&mut self, output: Option<OutputId>) {
-        let mut screens = self.screens.iter_mut();
-        if let Some(screen) = screens.find(|screen| Some(screen.id) == output) {
-            screen.change();
+    /// Lets the outputs draw again that a window is on.
+    pub(crate) fn change(&mut self, window: &WlSurface) {
+        for screen in &mut self.screens {
+            if self.windows.is_on(window, screen.id) {
+                screen.change();
+            }
         }
     }
 
@@ -696,8 +700,8 @@ impl CompositorHandler for State {
         if self.cursor.surface() == Some(&root) {
             self.change_cursor();
         }
-        let window = self.popups.window_of(&root).unwrap_or(&root);
-        self.change(self.windows.output_of(window));
+        let window = self.popups.window_of(&root).cloned();
+        self.change(&window.unwrap_or(root));
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
@@ -789,6 +793,21 @@ impl XdgShellHandler for State {
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         let state = WindowState::Fullscreen;
         self.windows.requested(&surface, state, false, None);
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, serial: Serial) {
+        self.drag_requested(&surface, DragKind::Move, serial);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _: WlSeat,
+        serial: Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        let kind = DragKind::Resize(Some(drag::grips(edges)));
+        self.drag_requested(&surface, kind, serial);
     }
 
     fn ack_configure(&mut self, surface: WlSurface, _: Configure) {

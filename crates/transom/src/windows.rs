@@ -25,9 +25,9 @@ use smithay::{
 use tracing::{debug, info};
 use transom_config::{Identity, Live, Matching, Opening, Rules, Situation};
 use transom_core::{
-    Action, Anchor, Change, Changes, Definition, FloatCommand, Input, Limits, NewWindow, Origin,
-    OutputId, OutputRef, Permissions, Plan, Rect, Spot, State as Model, Switch, WindowCommand,
-    WindowId, WindowRef, WindowState, WorkspaceRef,
+    Action, Anchor, Change, Changes, Definition, FloatCommand, Input, Landing, Limits, NewWindow,
+    Origin, OutputId, OutputRef, Permissions, Placement, Plan, Rect, Spot, State as Model, Switch,
+    WindowCommand, WindowId, WindowRef, WindowState, WorkspaceRef,
 };
 
 use crate::{
@@ -48,6 +48,12 @@ const UNFOCUSED: [f32; 4] = [0.24, 0.26, 0.30, 1.0];
 
 /// The color of the line around the windows of a client that does not answer.
 const STUCK: [f32; 4] = [0.92, 0.34, 0.30, 1.0];
+
+/// The color that lies above the place where a dragged tile would go.
+const LANDING: [f32; 4] = [0.09, 0.16, 0.24, 0.25];
+
+/// The width of the line around that place.
+const LANDING_LINE: i32 = 2;
 
 /// How long a client may take to answer before it counts as stuck.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -79,6 +85,9 @@ pub(crate) struct Windows {
     border: i32,
     list: Vec<Window>,
     questions: Vec<Question>,
+    /// The place that a dragged tile would take, and what shows it.
+    landing: Option<Landing>,
+    landing_frame: Frame,
     /// Whether the windows may have to be told something.
     is_stale: bool,
 }
@@ -105,6 +114,9 @@ struct Window {
     resized: Option<Serial>,
     /// Whether the outputs did not wait any longer for that size.
     is_late: bool,
+    /// Whether the user gives it another size with the pointer. It is then
+    /// asked for one size at a time, and nobody waits for it.
+    is_led: bool,
     /// Whether its client took its picture away, but the commit that does so
     /// is not applied yet.
     is_leaving: bool,
@@ -144,6 +156,10 @@ struct Wish {
     is_maximized: bool,
     is_fullscreen: bool,
     has_tiled_edges: bool,
+    /// Whether the user drags one of its edges.
+    is_resizing: bool,
+    /// Whether another size would come from the user who drags something.
+    can_be_led: bool,
 }
 
 impl Windows {
@@ -161,6 +177,8 @@ impl Windows {
             border: config.border,
             list: Vec::new(),
             questions: Vec::new(),
+            landing: None,
+            landing_frame: Frame::new(FOCUSED),
             is_stale: false,
         }
     }
@@ -208,6 +226,17 @@ impl Windows {
         self.tell(self::action(action, origin));
     }
 
+    /// Lets the user take hold of a window. Returns whether that is possible.
+    pub(crate) fn start_drag(&mut self, id: WindowId, input: Input) -> bool {
+        self.tell(input);
+        let has_started = self.model.drag().is_some_and(|drag| drag.window == id);
+        let window = self.list.iter_mut().find(|it| it.id == Some(id));
+        if let Some(window) = window.filter(|_| has_started) {
+            window.is_settled = true;
+        }
+        has_started
+    }
+
     pub(crate) fn add(&mut self, toplevel: ToplevelSurface) {
         self.list.push(Window {
             toplevel,
@@ -222,6 +251,7 @@ impl Windows {
             sent: None,
             resized: None,
             is_late: false,
+            is_led: false,
             is_leaving: false,
             is_waiting: false,
             frame: Frame::new(UNFOCUSED),
@@ -241,11 +271,17 @@ impl Windows {
         windows.position(|window| window.toplevel.wl_surface() == surface)
     }
 
-    /// The output that a surface belongs to, whether or not it can be seen.
-    /// One that can be seen belongs to the output that shows it, even when it
-    /// will go to another one in a moment.
-    pub(crate) fn output_of(&self, root: &WlSurface) -> Option<OutputId> {
-        self.home(&self.list[self.position(root)?])
+    /// Whether a surface belongs to an output, no matter if it can be seen
+    /// there. One that can be seen belongs to the outputs that show it, even
+    /// when it will go to another one in a moment.
+    pub(crate) fn is_on(&self, root: &WlSurface, output: OutputId) -> bool {
+        let index = self.position(root);
+        index.is_some_and(|index| self.belongs_to(&self.list[index], output))
+    }
+
+    fn belongs_to(&self, window: &Window, output: OutputId) -> bool {
+        let mut shown = self.scene.on(output).iter();
+        shown.any(|it| Some(it.placement.window) == window.id) || self.home(window) == Some(output)
     }
 
     fn home(&self, window: &Window) -> Option<OutputId> {
@@ -270,7 +306,7 @@ impl Windows {
     pub(crate) fn surfaces(&self, output: OutputId) -> impl Iterator<Item = &WlSurface> + Clone {
         self.list
             .iter()
-            .filter(move |window| self.home(window) == Some(output))
+            .filter(move |window| self.belongs_to(window, output))
             .map(|window| window.toplevel.wl_surface())
     }
 
@@ -306,6 +342,7 @@ impl Windows {
             return;
         }
         window.is_late &= window.missing().is_some();
+        self.is_stale |= window.is_led;
         match (window.id, has_picture) {
             (None, false) => self.prepare(index),
             (None, true) => self.map(index),
@@ -337,6 +374,8 @@ impl Windows {
             is_maximized: false,
             is_fullscreen: false,
             has_tiled_edges: false,
+            is_resizing: false,
+            can_be_led: false,
         };
         self.list[index].fulfil(wish.unwrap_or(bare));
     }
@@ -383,6 +422,7 @@ impl Windows {
         window.sent = None;
         window.resized = None;
         window.is_late = false;
+        window.is_led = false;
         window.is_settled = false;
         window.created = self.now;
         if let Some(id) = window.id.take() {
@@ -592,6 +632,9 @@ impl Windows {
             window.size.is_none() && window.spot.is_none_or(|spot| spot.size.is_none());
         let has_focus = model.focused_window() == Some(id);
         let live = self.live(model, client, id);
+        let drag = model.drag();
+        let is_held = drag.is_some_and(|drag| drag.window == id);
+        let is_resize = drag.is_some_and(|drag| drag.grips.is_some());
         Some(Wish {
             size: (!is_free || !is_unknown).then(|| content(rect, border).size()),
             is_free,
@@ -602,6 +645,8 @@ impl Windows {
             is_maximized: window.is_maximized,
             is_fullscreen: window.is_fullscreen,
             has_tiled_edges: live.has_tiled_edges.unwrap_or(!window.is_floating),
+            is_resizing: is_held && is_resize,
+            can_be_led: is_held || is_resize,
         })
     }
 
@@ -692,16 +737,17 @@ impl Windows {
         let Some((id, window)) = window.and_then(|window| Some((window.id?, window))) else {
             return;
         };
-        let Some((output, shown)) = self.scene.find(id) else {
+        let Some((output_id, shown)) = self.scene.find(id) else {
             return;
         };
-        let Some((output, scale)) = self.model.output(output).zip(scale(output)) else {
+        let Some((output, scale)) = self.model.output(output_id).zip(scale(output_id)) else {
             return;
         };
         if self.ghosts.iter().all(|ghost| ghost.window != id) {
             let (space, at) = self.space(window, shown, output, scale);
             self.ghosts.push(Ghost {
                 window: id,
+                output: output_id,
                 surface: surface.clone(),
                 space,
                 picture: render::surface(renderer, surface, at, scale, Kind::Unspecified),
@@ -747,17 +793,38 @@ impl Windows {
         }
         let scene = self.compose();
         let visible: BTreeSet<_> = self.scene.windows().chain(scene.windows()).collect();
-        let windows = self.list.iter().filter(|window| !window.is_late);
+        let windows = self.list.iter();
+        let windows = windows.filter(|window| !window.is_late && !window.is_led);
         let missing = windows.filter_map(|window| {
             let id = window.id.filter(|id| visible.contains(id))?;
             Some((id, window.missing()?))
         });
         let scene = self.transactions.add(scene, missing, self.now);
         let is_visible = scene.is_some();
-        if let Some(scene) = scene {
-            self.show(scene);
+        match (scene, self.in_hand()) {
+            (Some(scene), _) => self.show(scene),
+            (None, Some(shown)) => self.scene.lift(&shown, reached(&self.model, &shown)),
+            (None, None) => {}
         }
-        is_visible
+        let landing = self.model.landing();
+        let has_moved = std::mem::replace(&mut self.landing, landing) != landing;
+        is_visible || has_moved || self.model.in_hand().is_some()
+    }
+
+    /// The window that the user moves above all others.
+    fn in_hand(&self) -> Option<Shown> {
+        self.shown(&self.model.in_hand()?)
+    }
+
+    fn shown(&self, placement: &Placement) -> Option<Shown> {
+        let mut windows = self.list.iter();
+        let window = windows.find(|window| window.id == Some(placement.window))?;
+        Some(Shown {
+            placement: *placement,
+            border: window.border,
+            frame: window.frame.clone(),
+            is_led: window.is_led,
+        })
     }
 
     /// What the outputs should show.
@@ -770,16 +837,11 @@ impl Windows {
                 self.model.arrange(workspace, &mut plan);
             }
             let visible = plan.placements.iter().filter(|it| it.is_visible);
-            let shown = visible.filter_map(|placement| {
-                let is_it = |window: &&Window| window.id == Some(placement.window);
-                let window = self.list.iter().find(is_it)?;
-                Some(Shown {
-                    placement: *placement,
-                    border: window.border,
-                    frame: window.frame.clone(),
-                })
-            });
+            let shown = visible.filter_map(|placement| self.shown(placement));
             scene.outputs.push((id, shown.collect()));
+        }
+        if let Some(shown) = self.in_hand() {
+            scene.lift(&shown, reached(&self.model, &shown));
         }
         scene
     }
@@ -794,7 +856,10 @@ impl Windows {
     ) -> (Space, Point<i32, Physical>) {
         let (outside, inside) = self.areas(window, shown, output);
         let picture = geometry(window.toplevel.wl_surface());
-        let at = (inside.loc - picture.loc).to_f64().to_physical(scale);
+        let taken = framed(picture.size, shown.border);
+        let covered = on_output(self.model.covered(&shown.placement, taken), output);
+        let start = covered.loc + Point::from((shown.border, shown.border));
+        let at = (start - picture.loc).to_f64().to_physical(scale);
         (Space::new(outside, inside, scale), at.to_i32_round())
     }
 
@@ -809,6 +874,7 @@ impl Windows {
         let taken = framed(picture.size, shown.border);
         let given = shown.placement.rect;
         let size = match (window.is_late, window.has_acknowledged()) {
+            _ if shown.is_led => given.size(),
             (false, _) => taken,
             (true, true) => transom_core::Size {
                 width: taken.width.min(given.width()),
@@ -817,13 +883,8 @@ impl Windows {
             (true, false) => given.size(),
         };
         let covered = self.model.covered(&shown.placement, size);
-        let origin = Point::from((output.area.left(), output.area.top()));
-        let on_output = |rect| {
-            let rect = rectangle(rect);
-            Rectangle::new(rect.loc - origin, rect.size)
-        };
-        let inside = on_output(content(covered, shown.border));
-        (on_output(covered), inside)
+        let inside = on_output(content(covered, shown.border), output);
+        (on_output(covered, output), inside)
     }
 
     /// Notes what the pointer can hit on an output, in the order of
@@ -832,10 +893,13 @@ impl Windows {
         let Some(output) = self.model.output(id) else {
             return;
         };
+        let on = id;
         for shown in self.scene.on(id).iter().rev() {
             let id = shown.placement.window;
             if let Some(ghost) = self.ghosts.iter().find(|ghost| ghost.window == id) {
-                targets.add_area(None, ghost.space.outside);
+                if ghost.output == on {
+                    targets.add_area(None, ghost.space.outside);
+                }
                 continue;
             }
             let mut windows = self.list.iter();
@@ -843,9 +907,10 @@ impl Windows {
                 continue;
             };
             let (space, at) = self.space(window, shown, output, scale);
-            let part = window.is_late.then_some(space.inside);
+            let is_cut = window.is_late || shown.is_led;
+            let part = is_cut.then_some(space.inside);
             targets.add_surface(id, window.toplevel.wl_surface(), at, part);
-            match window.is_late {
+            match is_cut {
                 true => targets.add_area(Some(id), space.outside),
                 false => targets.add_line(id, space),
             }
@@ -864,11 +929,21 @@ impl Windows {
         let Some(output) = self.model.output(id) else {
             return;
         };
+        if let Some(landing) = self.landing.filter(|landing| landing.output == id) {
+            let space = |rect| on_output(rect, output);
+            let rect = landing.rect;
+            let space = Space::new(space(rect), space(rect.shrink(LANDING_LINE)), scale);
+            self.landing_frame.draw(space, elements);
+            elements.push(self.landing_frame.fill(space, LANDING));
+        }
+        let on = id;
         for shown in self.scene.on(id).iter().rev() {
             let id = shown.placement.window;
             if let Some(ghost) = self.ghosts.iter().find(|ghost| ghost.window == id) {
-                elements.extend(ghost.picture.iter().map(Element::from));
-                shown.frame.draw(ghost.space, elements);
+                if ghost.output == on {
+                    elements.extend(ghost.picture.iter().map(Element::from));
+                    shown.frame.draw(ghost.space, elements);
+                }
                 continue;
             }
             let mut windows = self.list.iter();
@@ -878,13 +953,13 @@ impl Windows {
             let (space, at) = self.space(window, shown, output, scale);
             let surface = window.toplevel.wl_surface();
             let picture = render::surface(renderer, surface, at, scale, Kind::Unspecified);
-            if window.is_late {
+            if window.is_late || shown.is_led {
                 let parts = picture.into_iter().filter_map(|surface| {
                     CropRenderElement::from_element(surface, scale, space.inside)
                 });
                 elements.push(shown.frame.cover(space));
                 elements.extend(parts.map(Element::from));
-                if !window.has_acknowledged() {
+                if shown.is_led || !window.has_acknowledged() {
                     elements.push(shown.frame.fill(space, UNFOCUSED));
                 }
             } else {
@@ -1092,6 +1167,10 @@ impl Window {
         let is_answered = has_picture && self.has_answered();
         let is_taken = is_answered && wish.size == Some(taken);
         let is_content = wish.is_free && (is_asked || is_taken);
+        self.is_led = wish.can_be_led && (self.is_led || !(is_content || is_asked));
+        if self.is_led && self.missing().is_some() {
+            return;
+        }
 
         self.toplevel.with_pending_state(|state| {
             let mut set = |flag, is_on| {
@@ -1104,6 +1183,7 @@ impl Window {
             set(xdg_toplevel::State::Activated, wish.has_focus);
             set(xdg_toplevel::State::Maximized, wish.is_maximized);
             set(xdg_toplevel::State::Fullscreen, wish.is_fullscreen);
+            set(xdg_toplevel::State::Resizing, wish.is_resizing);
             for edge in EDGES {
                 set(edge, wish.has_tiled_edges);
             }
@@ -1251,6 +1331,21 @@ fn content(rect: Rect, border: i32) -> Rect {
         length(rect.width()),
         length(rect.height()),
     )
+}
+
+/// The outputs on which a part of a window would be.
+fn reached(model: &Model, shown: &Shown) -> impl Fn(OutputId) -> bool {
+    move |id| {
+        let output = model.output(id);
+        output.is_some_and(|output| output.area.overlaps(shown.placement.rect))
+    }
+}
+
+/// A rectangle relative to an output.
+fn on_output(rect: Rect, output: &transom_core::Output) -> Rectangle<i32, Logical> {
+    let rect = rectangle(rect);
+    let origin = Point::from((output.area.left(), output.area.top()));
+    Rectangle::new(rect.loc - origin, rect.size)
 }
 
 fn rectangle(rect: Rect) -> Rectangle<i32, Logical> {

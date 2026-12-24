@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan};
-use transom_core::{Action, Change, FloatCommand, WindowCommand, WorkspaceRef};
+use transom_core::{Action, Change, DragKind, FloatCommand, WindowCommand, WorkspaceRef};
 
 use crate::{
     action,
@@ -74,6 +74,9 @@ pub enum Command {
     EnterMode(String),
     /// Goes back to the main binds.
     LeaveMode,
+    /// Moves or resizes the window below the pointer until the button goes up.
+    /// Only a bind of a button does this.
+    Drag(DragKind),
 }
 
 /// What to start.
@@ -250,6 +253,14 @@ impl Reader<'_> {
             };
             let bind = source.with_keys(keys);
             check(self, &path, &bind.commands);
+            let drags = |command: &Command| matches!(command, Command::Drag(_));
+            let last = bind.keys.last().map(|stroke| stroke.trigger);
+            let is_button = matches!(last, Some(keys::Trigger::Button(_)));
+            if !is_button && bind.commands.iter().any(drags) {
+                let help = "bind it to a button such as `Mod+MouseLeft`";
+                let message = "only a mouse button can drag a window".to_owned();
+                self.error(&path, message, Some(help.to_owned()));
+            }
             read.push((bind, self.place(&path)));
         }
         self.report_conflicts(&read);

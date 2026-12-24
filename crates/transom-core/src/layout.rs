@@ -1,6 +1,7 @@
 //! What every layout has in common.
 
 use crate::{
+    floating::Grip,
     geometry::{Axis, Direction, Point, Rect, Size},
     id::WindowId,
 };
@@ -35,7 +36,8 @@ pub trait Layout: Clone + Eq {
     /// The window that is one step away, by the order of the layout.
     fn neighbor(&self, plan: &Plan, from: WindowId, step: Step) -> Option<WindowId>;
 
-    /// Where dragged windows would go if they were dropped at a point.
+    /// Where dragged windows would go if they were dropped at a point. This is
+    /// next to the nearest window, and nowhere above the dragged ones.
     fn drop_target(&self, plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Target>;
 }
 
@@ -255,6 +257,18 @@ pub enum LayoutCommand {
     View(ViewChange),
     /// Changes a window or its group.
     Window(WindowId, WindowCommand),
+    /// Puts a window at another place among those that it is with.
+    Put(WindowId, Target),
+    /// Drags edges of a window, which gives it another size. An edge that
+    /// cannot move stays where it is.
+    Resize {
+        /// The window.
+        window: WindowId,
+        /// The left or right edge, and the upper or lower one.
+        grips: [Grip; 2],
+        /// How far the edges move to the right and down.
+        by: Point,
+    },
     /// Moves a [`Boundary`] of the present plan.
     MoveBoundary {
         /// Its place in [`Plan::boundaries`].
@@ -372,6 +386,23 @@ impl Plan {
         }
     }
 
+    /// The line that an edge of a window touches.
+    pub(crate) fn line_at(&self, window: WindowId, axis: Axis, grip: Grip) -> Option<usize> {
+        let rect = self.placement(window)?.rect;
+        let end = |rect: Rect, axis| rect.start(axis) + rect.length(axis);
+        let across = axis.other();
+        self.boundaries.iter().position(|line| {
+            let touches = match grip {
+                Grip::None => false,
+                Grip::Start => end(line.rect, axis) == rect.start(axis),
+                Grip::End => line.rect.start(axis) == end(rect, axis),
+            };
+            let is_beside = line.rect.start(across) < end(rect, across)
+                && rect.start(across) < end(line.rect, across);
+            touches && is_beside && line.moves_sideways == (axis == Axis::Horizontal)
+        })
+    }
+
     /// The placement of a window.
     pub fn placement(&self, window: WindowId) -> Option<&Placement> {
         self.placements
@@ -444,12 +475,28 @@ pub(crate) fn move_line(lengths: &mut [i32], index: usize, by: i32) {
     lengths[index + 1] = (both - lengths[index]).max(1);
 }
 
-/// The window on top at a point, apart from those that are dragged.
+/// The visible window that is nearest to a point, or none when a dragged one is
+/// there.
 pub(crate) fn hovered(plan: &Plan, dragged: &[WindowId], at: Point) -> Option<Placement> {
-    let is_hit = |placement: &&Placement| {
-        placement.is_visible && placement.rect.contains(at) && !dragged.contains(&placement.window)
+    let away = |at: i32, start: i32, end: i32| {
+        let (at, start, end) = (i64::from(at), i64::from(start), i64::from(end));
+        (start - at).max(at - end + 1).max(0)
     };
-    plan.placements.iter().rev().find(is_hit).copied()
+    let distance = |placement: &&Placement| {
+        let rect = placement.rect;
+        let x = away(at.x, rect.left(), rect.right());
+        let y = away(at.y, rect.top(), rect.bottom());
+        x.saturating_mul(x).saturating_add(y.saturating_mul(y))
+    };
+    let visible = plan.placements.iter().rev();
+    let mut visible = visible.filter(|placement| placement.is_visible);
+    let is_dragged = |placement: &&Placement| dragged.contains(&placement.window);
+    let mut own = visible.clone().filter(is_dragged);
+    if own.any(|placement| placement.rect.contains(at)) {
+        return None;
+    }
+    let others = visible.by_ref().filter(|placement| !is_dragged(placement));
+    others.min_by_key(distance).copied()
 }
 
 /// The side of a rectangle that a point in it is closest to, measured from

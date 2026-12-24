@@ -22,3 +22,4 @@ pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_
 pub use wayland_protocols::xdg::shell::client::xdg_positioner::{
     Anchor, ConstraintAdjustment, Gravity,
 };
+pub use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
