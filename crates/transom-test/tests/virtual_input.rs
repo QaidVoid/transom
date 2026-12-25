@@ -501,3 +501,25 @@ fn no_order_of_keys_from_users_and_programs_leaves_one_behind() {
         .size_max(1 << 11)
         .budget_ms(3_000);
 }
+
+#[test]
+fn a_program_that_types_into_its_own_windows_can_crash() {
+    let mut harness = start("itself");
+    let robot = harness.connect();
+    let first = harness[robot].open_window();
+    obey(&mut harness, (robot, first));
+    let keyboard = harness[robot].add_keyboard();
+    harness[robot].send_keymap(keyboard, &keymap_of("a"), None);
+    let second = harness[robot].open_window();
+    obey(&mut harness, (robot, second));
+    harness[robot].renew_keyboard();
+    harness.settle();
+    harness.act(Action::FocusWindow(WindowRef::Last));
+    assert_eq!(harness[robot].keyboard_focus(), Some(Place::Main(first)));
+    send(&mut harness, (robot, keyboard), ONE, true);
+    harness[robot].crash();
+    harness.settle();
+    let (client, _) = open(&mut harness);
+    harness.tap(&[A]);
+    assert_eq!(harness[client].take_typed(), "a");
+}

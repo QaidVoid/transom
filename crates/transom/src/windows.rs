@@ -16,7 +16,8 @@ use smithay::{
             shell::server::{xdg_toplevel, xdg_wm_base},
         },
         wayland_server::{
-            Client, Resource, backend::protocol::ProtocolError, protocol::wl_surface::WlSurface,
+            Client, DisplayHandle, Resource, backend::protocol::ProtocolError,
+            protocol::wl_surface::WlSurface,
         },
     },
     utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
@@ -95,6 +96,8 @@ pub(crate) struct Windows {
     border: i32,
     list: Vec<Window>,
     questions: Vec<Question>,
+    /// The clients that will be ended.
+    unresponsive: Vec<Client>,
     /// The place that a dragged tile would take, and what shows it.
     landing: Option<Landing>,
     landing_frame: Frame,
@@ -191,6 +194,7 @@ impl Windows {
             border: config.border,
             list: Vec::new(),
             questions: Vec::new(),
+            unresponsive: Vec::new(),
             landing: None,
             landing_frame: Frame::new(FOCUSED),
             is_stale: false,
@@ -1202,16 +1206,8 @@ impl Windows {
         let client = window.toplevel.client();
         if self.is_stuck(&client) {
             info!("a client that does not answer is ended");
-            let surface = window.toplevel.wl_surface();
-            if let (Some(client), Some(handle)) = (surface.client(), surface.handle().upgrade()) {
-                let error = ProtocolError {
-                    code: xdg_wm_base::Error::Unresponsive.into(),
-                    object_id: 0,
-                    object_interface: String::new(),
-                    message: "the client did not answer".to_owned(),
-                };
-                client.kill(&handle.into(), error);
-            }
+            self.unresponsive
+                .extend(window.toplevel.wl_surface().client());
             return;
         }
         window.toplevel.send_close();
@@ -1221,6 +1217,20 @@ impl Windows {
                 until: self.now + PATIENCE,
                 is_late: false,
             });
+        }
+    }
+
+    /// Ends the clients that did not answer. This must not happen while a request
+    /// is handled, because the request may come from one of them.
+    pub(crate) fn end_unresponsive(&mut self, display: &DisplayHandle) {
+        for client in self.unresponsive.drain(..) {
+            let error = ProtocolError {
+                code: xdg_wm_base::Error::Unresponsive.into(),
+                object_id: 0,
+                object_interface: String::new(),
+                message: "the client did not answer".to_owned(),
+            };
+            client.kill(display, error);
         }
     }
 

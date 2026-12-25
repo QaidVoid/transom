@@ -798,3 +798,20 @@ fn suggestions_stay_on_the_output_when_the_window_moves() {
     harness.show();
     assert_eq!(corner(&mut harness), Some((120, 40)));
 }
+
+#[test]
+fn a_program_that_is_its_own_input_method_can_crash() {
+    let mut harness = start("own");
+    let client = harness.connect();
+    harness[client].become_method();
+    let window = harness[client].open_window();
+    harness[client].add_fields();
+    obey(&mut harness, (client, window));
+    use_field(&mut harness, client, Field::default());
+    assert!(harness[client].has_field_focus());
+    harness[client].crash();
+    harness.settle();
+    let (other, _) = open(&mut harness);
+    harness.tap(&[A]);
+    assert_eq!(harness[other].take_typed(), "a");
+}

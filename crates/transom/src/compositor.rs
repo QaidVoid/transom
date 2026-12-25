@@ -2,7 +2,7 @@
 //! protocols they speak.
 
 use std::{
-    io,
+    fmt, io,
     os::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
@@ -166,6 +166,7 @@ impl Compositor {
             screens: Vec::new(),
             trust: trust::Rules::new(),
             leaving: Vec::new(),
+            remains: Remains::default(),
             windows,
             layers: Layers::new(WlrLayerShellState::new::<State>(&handle)),
             popups: Popups::default(),
@@ -350,7 +351,16 @@ impl Compositor {
     /// that misbehaves is disconnected and does not cause an error.
     pub fn dispatch(&mut self, now: Duration) -> io::Result<usize> {
         self.state.windows.elapse(now);
-        self.display.dispatch_clients(&mut self.state)
+        let requests = self.display.dispatch_clients(&mut self.state)?;
+        for remove in std::mem::take(&mut self.state.remains.0) {
+            remove(&mut self.state);
+        }
+        self.end_unresponsive();
+        Ok(requests)
+    }
+
+    fn end_unresponsive(&mut self) {
+        self.state.windows.end_unresponsive(&self.display.handle());
     }
 
     /// Sends the clients everything that waits for them.
@@ -370,6 +380,7 @@ impl Compositor {
     /// Fails when nothing can be drawn any more. A frame that is lost is tried
     /// again and is no error.
     pub(crate) fn run(&mut self, now: Duration) -> Result<(), DrawError> {
+        self.end_unresponsive();
         self.state.elapse_clipboard(now);
         self.state.repeat_binds(now);
         self.state.elapse_carrying(now);
@@ -543,6 +554,22 @@ fn surfaces<'a>(
     surfaces.chain(popups).chain(cursor)
 }
 
+/// Cleans up after an object.
+type Removal = Box<dyn FnOnce(&mut State)>;
+
+/// What is left to do about the objects of clients that are gone.
+#[derive(Default)]
+struct Remains(Vec<Removal>);
+
+impl fmt::Debug for Remains {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("Remains")
+            .field(&self.0.len())
+            .finish()
+    }
+}
+
 /// Everything that requests of clients and input can change.
 #[derive(Debug)]
 pub(crate) struct State {
@@ -555,6 +582,7 @@ pub(crate) struct State {
     pub(crate) screens: Vec<Screen>,
     trust: trust::Rules,
     leaving: Vec<(Duration, GlobalId)>,
+    remains: Remains,
     pub(crate) windows: Windows,
     pub(crate) layers: Layers,
     pub(crate) popups: Popups,
@@ -1000,7 +1028,11 @@ impl SecurityContextHandler for State {
     }
 }
 
-impl<I: Resource<Request: 'static>, D: Dispatch2<I, Self>> Dispatch<I, D> for State {
+impl<I, D> Dispatch<I, D> for State
+where
+    I: Resource<Request: 'static> + 'static,
+    D: Dispatch2<I, Self> + 'static,
+{
     fn request(
         state: &mut Self,
         client: &Client,
@@ -1020,8 +1052,21 @@ impl<I: Resource<Request: 'static>, D: Dispatch2<I, Self>> Dispatch<I, D> for St
         }
     }
 
+    /// Cleans up after an object. When its whole client leaves, this waits until
+    /// nothing is left of it. Until then, some of its objects still look as if
+    /// they could be told something, which is not so.
     fn destroyed(state: &mut Self, client: ClientId, resource: &I, data: &D) {
-        data.destroyed(state, client, resource);
+        let backend = state.display.backend_handle();
+        if backend.get_client_data(client.clone()).is_ok() {
+            data.destroyed(state, client, resource);
+            return;
+        }
+        let object = resource.clone();
+        state.remains.0.push(Box::new(move |state| {
+            if let Some(data) = object.data::<D>() {
+                data.destroyed(state, client, &object);
+            }
+        }));
     }
 }
 

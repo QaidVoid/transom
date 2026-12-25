@@ -460,6 +460,29 @@ fn a_client_that_does_not_answer_can_be_ended() {
 }
 
 #[test]
+fn a_client_that_ends_itself_with_a_bind_leaves_cleanly() {
+    let text = format!("{HALVES}\nbinds.\"Mod+A\" = close_window");
+    let mut harness = configured("itself", &text);
+    let client = harness.connect();
+    open_and_fill(&mut harness, client, RED);
+    let keyboard = harness[client].add_keyboard();
+    let keymap = harness[client].keymap().0.to_owned();
+    harness[client].send_keymap(keyboard, &keymap, None);
+    harness[client].freeze();
+    for _ in 0..2 {
+        for (code, is_pressed) in [(125, true), (30, true), (30, false), (125, false)] {
+            harness[client].send_key(keyboard, code, is_pressed);
+        }
+        harness.settle();
+        harness.advance(Duration::from_secs(10));
+    }
+    assert!(harness[client].is_lost());
+    assert_eq!(area(&harness.picture(), RED), None);
+    let other = harness.connect();
+    open_and_fill(&mut harness, other, RED);
+}
+
+#[test]
 fn a_client_that_answers_is_only_asked_to_close() {
     let mut harness = configured("asked", HALVES);
     let client = harness.connect();
