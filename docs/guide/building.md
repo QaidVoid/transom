@@ -10,7 +10,7 @@ You need a stable Rust toolchain, version 1.89 or newer, together with a C compi
 - libseat
 - libudev
 - libgbm, which is part of Mesa
-- libwayland
+- libwayland, version 1.23 or newer
 - libxkbcommon
 
 Most distributions ship them in packages whose names end in `-dev` or `-devel`.

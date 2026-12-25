@@ -13,7 +13,7 @@ use transom::{
 use transom_config::{Config, Start};
 use transom_core::{Action, Origin, OutputId};
 
-use crate::Client;
+use crate::{Client, Hostile};
 
 /// Identifies a client of a [`Harness`]. Index the harness with it to reach
 /// the client.
@@ -213,6 +213,23 @@ impl Harness {
             .connect(theirs, Source::Ordinary)
             .expect("the compositor accepts a client");
         self.join(Client::new(ours, version))
+    }
+
+    /// Connects a client that may send anything. The harness does not care what
+    /// becomes of it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the client cannot connect.
+    pub fn connect_hostile(&mut self) -> Hostile {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
+        self.compositor
+            .connect(theirs, Source::Ordinary)
+            .expect("the compositor accepts a client");
+        let mut client = Hostile::new(ours);
+        self.settle();
+        client.read();
+        client
     }
 
     /// Adds a client that has connected by itself.

@@ -88,6 +88,8 @@ use crate::{
     input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
+    limits::{MAX_SANDBOXES, MAX_WAITING, Meter},
+    lines::Lines,
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
     presses::{Attention, Presses},
@@ -120,6 +122,7 @@ const MONOTONIC: u32 = 1;
 #[derive(Debug)]
 pub struct Compositor {
     display: Display<State>,
+    lines: Lines,
     state: State,
 }
 
@@ -131,6 +134,7 @@ impl Compositor {
     ) -> io::Result<Self> {
         let display = Display::new().map_err(io::Error::other)?;
         let handle = display.handle();
+        handle.set_default_max_buffer_size(MAX_WAITING);
         SinglePixelBufferState::new::<State>(&handle);
         ViewporterState::new::<State>(&handle);
         PresentationState::new::<State>(&handle, MONOTONIC);
@@ -165,6 +169,7 @@ impl Compositor {
             event_loop,
             screens: Vec::new(),
             trust: trust::Rules::new(),
+            sandboxes: Arc::default(),
             leaving: Vec::new(),
             remains: Remains::default(),
             windows,
@@ -186,7 +191,11 @@ impl Compositor {
             activation: XdgActivationState::new::<State>(&handle),
             starts: Vec::new(),
         };
-        Ok(Self { display, state })
+        Ok(Self {
+            display,
+            lines: Lines::default(),
+            state,
+        })
     }
 
     /// Starts to show an output. Returns nothing when there is one with this
@@ -250,9 +259,12 @@ impl Compositor {
             compositor: CompositorClientState::default(),
             pass: self.state.trust.pass(source),
             attention: Attention::default(),
+            meter: Meter::default(),
         };
         let mut handle = self.display.handle();
+        let line = stream.try_clone()?;
         let client = handle.insert_client(stream, Arc::new(client))?;
+        self.lines.add(&client, line);
         self.state.presses.connected(&client, &handle);
         Ok(())
     }
@@ -351,6 +363,7 @@ impl Compositor {
     /// that misbehaves is disconnected and does not cause an error.
     pub fn dispatch(&mut self, now: Duration) -> io::Result<usize> {
         self.state.windows.elapse(now);
+        self.lines.cut(&self.display.handle());
         let requests = self.display.dispatch_clients(&mut self.state)?;
         for remove in std::mem::take(&mut self.state.remains.0) {
             remove(&mut self.state);
@@ -406,6 +419,7 @@ impl Compositor {
             }
             !is_over
         });
+        self.lines.cut(&self.display.handle());
         Ok(())
     }
 
@@ -581,6 +595,8 @@ pub(crate) struct State {
     pub(crate) event_loop: LoopHandle<'static, Compositor>,
     pub(crate) screens: Vec<Screen>,
     trust: trust::Rules,
+    /// Every sandbox that can connect programs has a copy of this.
+    sandboxes: Arc<()>,
     leaving: Vec<(Duration, GlobalId)>,
     remains: Remains,
     pub(crate) windows: Windows,
@@ -799,6 +815,7 @@ struct ClientState {
     compositor: CompositorClientState,
     pass: Pass,
     attention: Attention,
+    meter: Meter,
 }
 
 impl ClientData for ClientState {}
@@ -1015,9 +1032,15 @@ impl SecurityContextHandler for State {
             app_id: context.app_id,
         };
         info!(?source, "a sandbox can connect programs");
+        if Arc::strong_count(&self.sandboxes) > MAX_SANDBOXES {
+            warn!("there are too many sandboxes for another one");
+            return;
+        }
+        let sandbox = self.sandboxes.clone();
         let result = self
             .event_loop
             .insert_source(listener, move |stream, (), compositor| {
+                let _ = &sandbox;
                 if let Err(error) = compositor.connect(stream, source.clone()) {
                     warn!(%error, "a program in a sandbox could not connect");
                 }
@@ -1044,6 +1067,8 @@ where
     ) {
         let begins_to_listen = clipboard::begins_to_listen(&request);
         data.request(state, client, resource, request, handle, init);
+        let meter = &client_state(client).meter;
+        meter.note(resource, client, handle, &state.shell);
         if begins_to_listen {
             state.offer_selections_late(client);
         }

@@ -55,6 +55,7 @@ Transom is a Wayland compositor and window manager written in Rust. These rules 
 - Use property tests for invariants over many inputs, and keep the regression file when one fails.
 - Everything parsed from another process has a fuzz target in `fuzz/`. Run one with `cargo +nightly fuzz run --target-dir target/fuzz <name>`.
 - A random test that fails prints its seed. Keep the case as a named test of the behavior that was broken.
+- After a change to how clients are handled, let hostile ones run for longer with `TRANSOM_ENDURANCE_SECONDS=600 cargo test -p transom-test --test endurance`.
 - Tests never use the display, session bus or runtime directory of the machine they run on.
 
 ## Safety on a developer's machine

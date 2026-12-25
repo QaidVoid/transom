@@ -11,6 +11,7 @@ mod client;
 mod clipboard;
 mod constraints;
 mod harness;
+mod hostile;
 mod input_method;
 mod keyboard;
 mod outputs;
@@ -25,6 +26,7 @@ pub use client::{
 pub use clipboard::{Board, Copied, Pasted, Written};
 pub use constraints::{Hold, HoldKind, Movement};
 pub use harness::{ClientId, Harness};
+pub use hostile::{Argument, Hostile};
 pub use input_method::{Field, MethodEvent};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};

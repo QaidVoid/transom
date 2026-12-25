@@ -16,6 +16,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 transom-config.workspace = true
 transom-core.workspace = true
+wayland-server.workspace = true
 
 [dev-dependencies]
 arbtest.workspace = true

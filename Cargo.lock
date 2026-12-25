@@ -1651,6 +1651,7 @@ dependencies = [
  "transom-config",
  "transom-core",
  "wayland-client",
+ "wayland-server",
 ]
 
 [[package]]
@@ -1683,6 +1684,7 @@ version = "0.1.0"
 name = "transom-test"
 version = "0.1.0"
 dependencies = [
+ "arbitrary",
  "arbtest",
  "rustix 1.1.7",
  "smithay",

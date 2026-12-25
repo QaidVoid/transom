@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+arbitrary.workspace = true
 rustix.workspace = true
 transom.workspace = true
 transom-config.workspace = true

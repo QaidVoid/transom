@@ -202,3 +202,24 @@ fn a_program_that_connects_through_a_sandbox_stays_in_it() {
         }
     }
 }
+
+#[test]
+fn a_program_cannot_open_sandboxes_without_end() {
+    let mut harness = Harness::new(OUTPUT);
+    let creator = harness.connect();
+    let mut open = |index: u32| {
+        let name = format!("transom-test-{}-many-{index}", std::process::id());
+        let address = SocketAddr::from_abstract_name(name).expect("the name is short");
+        let listener = UnixListener::bind_addr(&address).expect("the name is free");
+        let (open, end) = UnixStream::pair().expect("a socket pair can be created");
+        harness[creator].open_sandbox(&listener, &end, None, None);
+        harness.settle();
+        drop(listener);
+        UnixStream::connect_addr(&address).ok().map(|_| open)
+    };
+    let ends: Vec<_> = (0..300).map_while(&mut open).collect();
+    assert!((100..300).contains(&ends.len()), "{}", ends.len());
+    drop(ends);
+    open(300);
+    assert!(open(301).is_some());
+}
