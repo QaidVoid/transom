@@ -37,6 +37,9 @@ pub struct KeyModifiers {
 #[derive(Default)]
 pub(crate) struct Keyboard {
     state: Option<xkb::State>,
+    pub(crate) keymap: String,
+    /// How many keymaps arrived.
+    pub(crate) keymaps: usize,
     pub(crate) focus: Option<Place>,
     pub(crate) held: BTreeSet<u32>,
     pub(crate) modifiers: KeyModifiers,
@@ -83,6 +86,8 @@ impl Keyboard {
                     .expect("the keymap can be read");
                 assert_eq!(text.pop(), Some(0), "a keymap ends with a zero");
                 let text = String::from_utf8(text).expect("a keymap is text");
+                self.keymap.clone_from(&text);
+                self.keymaps += 1;
                 let context = xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
                 let keymap = xkb::Keymap::new_from_string(
                     &context,

@@ -35,6 +35,7 @@ This opens a window and starts the program inside it. The windows of programs ar
 - A new window gets the focus, unless you typed into another program after you started this one. The rule `focus` decides otherwise for some windows.
 - A program that is open already can ask for the focus. It gets it when you just pressed a key or a button in the program that sent you there. Otherwise its window is only marked as urgent. The rule `focus_requests` decides otherwise for some windows.
 - A game can lock the pointer while its window has the focus. The action `free_pointer` takes the pointer back until you click into the window again. Give it a bind before you play, for example `binds."Mod+Escape" = free_pointer`.
+- Programs can type and move the pointer for you, for example `wtype` or a server for remote control. They have a keymap of their own, and your binds work for them too. With `strict_protocols`, a program needs `virtual_input` in its list of protocols.
 - While you drag something out of a window, such as a file, the left and right edge of the output move the view of a scroller. The upper and lower edge show the previous and the next workspace. Escape cancels the drag, and then you see again what you saw before it. The settings are in `dragging`. With `dragging.raise_after_ms`, a window comes to the front when you hold something over it.
 - The log is in `~/.local/state/transom/`, in a file with the name of the session's socket. `TRANSOM_LOG=debug` writes more.
 - With `--headless`, there is no window and nothing is shown. That is meant for tests.

@@ -21,6 +21,7 @@ use crate::{
     compositor::State,
     keyboard::input_time,
     targets::{self, Hit},
+    virtual_input::Doer,
 };
 
 /// One step of a wheel, in the units of the kernel.
@@ -41,6 +42,9 @@ pub(crate) struct Pointer {
     pub(crate) target: Option<Target>,
     /// The buttons whose press a client may know about.
     pub(crate) held: Vec<Held>,
+    /// The buttons that are down, and who pressed them first. Until that one
+    /// lets go, nobody else can press them.
+    down: Vec<(u32, Doer)>,
     /// The button that holds a window which the user moves or resizes. Until it
     /// goes up, no client has the pointer.
     pub(crate) drag: Option<u32>,
@@ -156,6 +160,7 @@ impl Pointer {
             handle: seat.add_pointer(),
             target: None,
             held: Vec::new(),
+            down: Vec::new(),
             drag: None,
             roams: None,
             over: None,
@@ -353,7 +358,18 @@ impl State {
     }
 
     /// Handles a button that goes down or up. `code` is that of the kernel.
-    pub(crate) fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {
+    pub(crate) fn button(&mut self, code: u32, is_pressed: bool, doer: &Doer, now: Duration) {
+        let mut down = self.pointer.down.iter();
+        if down.any(|(it, by)| *it == code && by != doer) {
+            return;
+        }
+        self.pointer.down.retain(|(it, _)| *it != code);
+        if is_pressed {
+            self.pointer.down.push((code, doer.clone()));
+        }
+        if *doer == Doer::User {
+            self.resume();
+        }
         self.focus_keyboard();
         self.repeat_binds(now);
         self.wake_cursor(now);
@@ -460,7 +476,10 @@ impl State {
     }
 
     /// Handles a wheel or fingers on a touchpad.
-    pub(crate) fn scroll(&mut self, scroll: Scroll, now: Duration) {
+    pub(crate) fn scroll(&mut self, scroll: Scroll, doer: &Doer, now: Duration) {
+        if *doer == Doer::User {
+            self.resume();
+        }
         self.focus_keyboard();
         self.repeat_binds(now);
         self.wake_cursor(now);

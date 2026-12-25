@@ -129,11 +129,6 @@ impl Matcher {
         commands.any(|command| *command == Command::ToggleInhibit)
     }
 
-    /// Whether something is held that no window knows about.
-    pub fn holds_back(&self) -> bool {
-        !self.taken.is_empty()
-    }
-
     /// The name of the active mode.
     pub fn mode(&self) -> Option<&str> {
         self.mode.as_ref().map(|mode| mode.name.as_str())

@@ -62,6 +62,9 @@ fn access(interface: &str) -> Option<Access> {
             Access::Privileged(Protocol::DataControl)
         }
         "wp_security_context_manager_v1" => Access::Privileged(Protocol::SecurityContext),
+        "zwlr_virtual_pointer_manager_v1" | "zwp_virtual_keyboard_manager_v1" => {
+            Access::Privileged(Protocol::VirtualInput)
+        }
         "zwlr_layer_shell_v1" => Access::Privileged(Protocol::LayerShell),
         _ => return None,
     })

@@ -9,12 +9,18 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{
-            KeyboardHandle, KeyboardSource, Keycode, Keysym, KeysymHandle, Layout, ModifiersState,
-            XkbConfig, xkb,
+            KeyboardHandle, KeyboardSource, Keycode, KeymapFile, KeymapFileId, Keysym,
+            KeysymHandle, Layout, ModifiersState, XkbConfig, xkb,
         },
         pointer::CursorImageStatus,
     },
-    reexports::wayland_server::{Client, DisplayHandle, Resource, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::{
+        Client, DisplayHandle, Resource,
+        protocol::{
+            wl_keyboard::{self, WlKeyboard},
+            wl_surface::WlSurface,
+        },
+    },
     utils::{IsAlive, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
@@ -28,7 +34,7 @@ use tracing::warn;
 use transom_config::{Answer, Command, Config, Held, LayoutChoice, Matcher, Modifiers, Press};
 use transom_core::{Action, Origin};
 
-use crate::compositor::State;
+use crate::{compositor::State, virtual_input::Doer};
 
 /// The distance between the codes of the kernel and those of XKB.
 pub(crate) const XKB_OFFSET: u32 = 8;
@@ -43,10 +49,31 @@ pub(crate) struct Keyboard {
     /// Whether the settings are those of a user, who may have chosen the active
     /// layout among them.
     is_configured: bool,
-    /// The modifiers that the window with the keyboard knows about.
+    /// The modifiers of the user that the window with the keyboard knows about.
     told: ModifiersState,
+    /// The program whose keys the window with the keyboard heard last, unless
+    /// that was the user.
+    foreign: Option<Foreign>,
+    /// The codes of the keys that the window with the keyboard believes to be
+    /// down, and who pressed them. Nobody else has such a key at the same time.
+    down: Vec<(u32, Doer)>,
     /// The symbols of the pressed key. It is kept only for its memory.
     symbols: Vec<Keysym>,
+}
+
+/// What the codes of keys mean.
+#[derive(Debug, Clone)]
+pub(crate) struct Voice {
+    pub(crate) keymap: KeymapFile,
+    pub(crate) modifiers: ModifiersState,
+}
+
+/// What a client believes because a program typed into it.
+#[derive(Debug)]
+struct Foreign {
+    client: Client,
+    keymap: KeymapFileId,
+    modifiers: ModifiersState,
 }
 
 /// Marks a surface from which the user took the keys of the binds back.
@@ -79,6 +106,8 @@ impl Keyboard {
             settings,
             is_configured: false,
             told: ModifiersState::default(),
+            foreign: None,
+            down: Vec::new(),
             symbols: Vec::new(),
         })
     }
@@ -104,9 +133,18 @@ impl Keyboard {
         inhibitor.is_some_and(|it| it.is_active()) && self.matcher.has_way_out()
     }
 
+    /// The modifiers that count for a button or a wheel. Those of a program count
+    /// after it typed something, until the user does something.
+    fn modifiers_for_pointer(&self, is_nested: bool) -> Modifiers {
+        match &self.foreign {
+            Some(foreign) => modifiers(&foreign.modifiers, false),
+            None => modifiers(&self.handle.modifier_state(), is_nested),
+        }
+    }
+
     /// Finds out what to do about a button or a step of a wheel.
     pub(crate) fn press(&mut self, press: Press<'_>, is_nested: bool, now: Duration) -> Answer {
-        let modifiers = modifiers(&self.handle.modifier_state(), is_nested);
+        let modifiers = self.modifiers_for_pointer(is_nested);
         let is_inhibited = self.is_inhibited();
         self.matcher.press(press, modifiers, is_inhibited, now)
     }
@@ -119,7 +157,7 @@ impl Keyboard {
 
     /// Whether a button or a step of a wheel would belong to a bind.
     pub(crate) fn wants(&self, press: Press<'_>, is_nested: bool) -> bool {
-        let modifiers = modifiers(&self.handle.modifier_state(), is_nested);
+        let modifiers = self.modifiers_for_pointer(is_nested);
         self.matcher.wants(press, modifiers, self.is_inhibited())
     }
 
@@ -158,12 +196,55 @@ impl Keyboard {
                 add(latin);
             }
         }
+        self.press_key(code, before, now)
+    }
+
+    /// Finds out what to do about a key of a program. `code` belongs to no other
+    /// key, and `symbols` are what the program calls it.
+    pub(crate) fn decide_for_program(
+        &mut self,
+        code: u32,
+        is_pressed: bool,
+        symbols: &[Keysym],
+        [before, after]: [Modifiers; 2],
+        now: Duration,
+    ) -> Answer {
+        self.symbols.clear();
+        self.symbols.extend_from_slice(symbols);
+        if is_pressed {
+            return self.press_key(code, before, now);
+        }
+        match self.matcher.release(Held::Key(code), after) {
+            true => Answer::Pass,
+            false => Answer::Take,
+        }
+    }
+
+    fn press_key(&mut self, code: u32, modifiers: Modifiers, now: Duration) -> Answer {
         let is_inhibited = self.is_inhibited();
         let press = Press::Key {
             code,
             symbols: &self.symbols,
         };
-        self.matcher.press(press, before, is_inhibited, now)
+        self.matcher.press(press, modifiers, is_inhibited, now)
+    }
+
+    /// Takes a key from those that the window with the keyboard believes to be
+    /// down. Returns whether it was there.
+    fn lift(&mut self, code: u32, doer: &Doer) -> bool {
+        let mut down = self.down.iter();
+        let index = down.position(|(it, by)| *it == code && by == doer);
+        index.map(|index| self.down.swap_remove(index)).is_some()
+    }
+
+    /// Whether the user holds a key that the window with the keyboard does not
+    /// know about.
+    fn holds_back(&self) -> bool {
+        let is_known = |key: &Keycode| {
+            let mut down = self.down.iter();
+            down.any(|(code, doer)| *code == key.raw() && *doer == Doer::User)
+        };
+        !self.handle.pressed_keys().iter().all(is_known)
     }
 }
 
@@ -180,6 +261,7 @@ impl State {
     /// The active layout stays when the user can have chosen it and there is
     /// still one with its name.
     pub(crate) fn configure_keyboard(&mut self, config: &Config, now: Duration) {
+        self.resume();
         let keyboard = &mut self.keyboard;
         let new = &config.keyboard;
         keyboard
@@ -266,21 +348,9 @@ impl State {
         match answer {
             None => return,
             Some((Answer::Pass, is_changed)) => {
-                let time = input_time(now);
-                let serial = SERIAL_COUNTER.next_serial();
-                let focus = handle.current_focus();
-                self.presses.note(serial, focus.as_ref(), now);
-                handle.input_forward(self, code, state, serial, time, is_changed);
-                if is_changed {
-                    self.keyboard.told = handle.modifier_state();
-                }
-                let mut symbols = self.keyboard.symbols.iter();
-                let is_modifier = symbols.any(|symbol| symbol.is_modifier_key());
-                if is_pressed && !is_modifier {
-                    self.presses.typed(focus.as_ref());
-                    if self.cursor.typed() {
-                        self.change_cursor();
-                    }
+                self.pass_key(code, is_pressed, is_changed, now);
+                if is_pressed {
+                    self.typed();
                 }
             }
             Some((Answer::Take, _)) if is_cancelled => self.cancel_carrying(now),
@@ -289,6 +359,157 @@ impl State {
         }
         self.focus_keyboard();
         self.tell_modifiers();
+    }
+
+    /// Gives a key of the user to the window with the keyboard. That one does not
+    /// learn that a key goes up when somebody else pressed the same one since.
+    fn pass_key(&mut self, code: Keycode, is_pressed: bool, is_changed: bool, now: Duration) {
+        if is_pressed {
+            self.free_key(code.raw(), now);
+            self.keyboard.down.push((code.raw(), Doer::User));
+        } else if !self.keyboard.lift(code.raw(), &Doer::User) {
+            return;
+        }
+        self.resume();
+        let state = match is_pressed {
+            true => KeyState::Pressed,
+            false => KeyState::Released,
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        let handle = self.keyboard.handle.clone();
+        let focus = handle.current_focus();
+        self.presses.note(serial, focus.as_ref(), now);
+        handle.input_forward(self, code, state, serial, input_time(now), is_changed);
+        if is_changed {
+            self.keyboard.told = handle.modifier_state();
+        }
+    }
+
+    /// Notes that the last key typed something, unless it is a modifier.
+    pub(crate) fn typed(&mut self) {
+        let mut symbols = self.keyboard.symbols.iter();
+        if symbols.any(|symbol| symbol.is_modifier_key()) {
+            return;
+        }
+        let focus = self.keyboard.handle.current_focus();
+        self.presses.typed(focus.as_ref());
+        if self.cursor.typed() {
+            self.change_cursor();
+        }
+    }
+
+    /// Gives a key of a program to the window with the keyboard. The voices are
+    /// those before and after it.
+    pub(crate) fn speak(
+        &mut self,
+        doer: &Doer,
+        code: u32,
+        is_pressed: bool,
+        [before, after]: [&Voice; 2],
+        now: Duration,
+    ) {
+        let is_known = !is_pressed && self.keyboard.lift(code, doer);
+        if is_pressed {
+            self.free_key(code, now);
+        }
+        if is_pressed || is_known {
+            self.tell_voice(before);
+            self.send_key(code, is_pressed, now);
+        }
+        if is_pressed {
+            self.keyboard.down.push((code, doer.clone()));
+        }
+        self.tell_voice(after);
+    }
+
+    /// Lets go of a key that somebody holds, before another one presses it.
+    fn free_key(&mut self, code: u32, now: Duration) {
+        let mut down = self.keyboard.down.iter();
+        let Some(index) = down.position(|(it, _)| *it == code) else {
+            return;
+        };
+        let (_, doer) = self.keyboard.down.swap_remove(index);
+        if doer == Doer::User {
+            let handle = self.keyboard.handle.clone();
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = input_time(now);
+            handle.input_forward(self, code.into(), KeyState::Released, serial, time, false);
+        } else {
+            self.send_key(code, false, now);
+        }
+    }
+
+    /// Tells the window with the keyboard about a key that is not one of the
+    /// user.
+    fn send_key(&mut self, code: u32, is_pressed: bool, now: Duration) {
+        let focus = self.keyboard.handle.current_focus();
+        let Some(client) = focus.as_ref().and_then(Resource::client) else {
+            return;
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        self.presses.note(serial, focus.as_ref(), now);
+        let state = match is_pressed {
+            true => wl_keyboard::KeyState::Pressed,
+            false => wl_keyboard::KeyState::Released,
+        };
+        let time = input_time(now).millis();
+        for keyboard in self.keyboard.handle.client_keyboards(&client) {
+            keyboard.key(serial.into(), time, code - XKB_OFFSET, state);
+        }
+    }
+
+    /// Tells the window with the keyboard what the keys of a program mean, if it
+    /// does not know that yet.
+    pub(crate) fn tell_voice(&mut self, voice: &Voice) {
+        let keyboard = &mut self.keyboard;
+        let focus = keyboard.handle.current_focus();
+        let Some(client) = focus.as_ref().and_then(Resource::client) else {
+            return;
+        };
+        let (keymap, told) = match &keyboard.foreign {
+            Some(foreign) => (foreign.keymap, foreign.modifiers),
+            None => (keyboard.handle.keymap_file().id(), keyboard.told),
+        };
+        let is_other = voice.keymap.id() != keymap;
+        let modifiers = voice.modifiers.serialized;
+        if is_other || modifiers != told.serialized {
+            let serial = SERIAL_COUNTER.next_serial().into();
+            for keyboard in keyboard.handle.client_keyboards(&client) {
+                if is_other {
+                    send_keymap(&voice.keymap, &keyboard);
+                }
+                keyboard.modifiers(
+                    serial,
+                    modifiers.depressed,
+                    modifiers.latched,
+                    modifiers.locked,
+                    modifiers.layout_effective,
+                );
+            }
+        }
+        keyboard.foreign = Some(Foreign {
+            client,
+            keymap: voice.keymap.id(),
+            modifiers: voice.modifiers,
+        });
+    }
+
+    /// Lets the client that heard a program last hear the user again. Returns
+    /// whether there was one.
+    pub(crate) fn resume(&mut self) -> bool {
+        let Some(foreign) = self.keyboard.foreign.take() else {
+            return false;
+        };
+        let handle = self.keyboard.handle.clone();
+        let keymap = handle.keymap_file();
+        if keymap.id() != foreign.keymap {
+            for keyboard in handle.client_keyboards(&foreign.client) {
+                send_keymap(&keymap, &keyboard);
+            }
+        }
+        handle.advertise_modifier_state(self);
+        self.keyboard.told = handle.modifier_state();
+        true
     }
 
     /// Lets go of every key, because nobody will say when they go up.
@@ -385,6 +606,8 @@ impl State {
     }
 
     fn give_keyboard(&mut self, owner: Option<WlSurface>) {
+        self.resume();
+        self.keyboard.down.retain(|(_, doer)| *doer == Doer::User);
         self.offer_selections(owner.as_ref());
         let handle = self.keyboard.handle.clone();
         handle.set_focus(self, owner, SERIAL_COUNTER.next_serial());
@@ -399,7 +622,9 @@ impl State {
         if modifiers.serialized != self.keyboard.told.serialized
             && !self.keyboard.matcher.is_waiting()
         {
-            handle.advertise_modifier_state(self);
+            if !self.resume() {
+                handle.advertise_modifier_state(self);
+            }
             self.keyboard.told = modifiers;
         }
     }
@@ -409,12 +634,18 @@ impl State {
     /// it will not see the release of. This tells it again without them.
     pub(crate) fn listens(&mut self, client: &Client) {
         let focus = self.keyboard.handle.current_focus();
-        let is_wrong = self.keyboard.matcher.holds_back()
+        let is_wrong = self.keyboard.holds_back()
             && focus.as_ref().and_then(Resource::client).as_ref() == Some(client);
         if is_wrong {
             self.give_keyboard(None);
             self.give_keyboard(focus);
         }
+    }
+}
+
+fn send_keymap(keymap: &KeymapFile, keyboard: &WlKeyboard) {
+    if let Err(error) = keymap.send(keyboard) {
+        warn!(%error, "a client could not get a keymap");
     }
 }
 
@@ -425,7 +656,7 @@ pub(crate) fn input_time(now: Duration) -> InputTime {
 
 /// The modifiers as binds see them. In a window of another session, Super
 /// belongs to that session, so Super and Alt change places.
-fn modifiers(state: &ModifiersState, is_nested: bool) -> Modifiers {
+pub(crate) fn modifiers(state: &ModifiersState, is_nested: bool) -> Modifiers {
     let (logo, alt) = match is_nested {
         true => (state.alt, state.logo),
         false => (state.logo, state.alt),

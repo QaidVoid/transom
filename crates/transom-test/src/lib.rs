@@ -14,6 +14,7 @@ mod harness;
 mod keyboard;
 mod outputs;
 mod pointer;
+mod virtual_input;
 
 pub use carry::CarryEvent;
 pub use client::{
@@ -28,6 +29,7 @@ pub use transom::gl::Device;
 pub use transom::headless::{Counts, Picture, Scroll, ScrollAxis, ScrollSource, VirtualOutput};
 pub use transom::trust::Source;
 pub use transom_core::OutputId;
+pub use virtual_input::{VirtualKeyboard, VirtualPointer, keymap_of};
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 pub use wayland_protocols::xdg::shell::client::xdg_positioner::{
     Anchor, ConstraintAdjustment, Gravity,

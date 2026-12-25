@@ -32,4 +32,5 @@ mod surface;
 mod targets;
 mod transaction;
 pub mod trust;
+mod virtual_input;
 mod windows;

@@ -79,7 +79,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
     clipboard::Selections, constraints::Holds, keyboard::Keyboard, outputs::Outputs,
-    pointer::Pointer,
+    pointer::Pointer, virtual_input::VirtualDevices,
 };
 
 /// Identifies a window of a [`Client`].
@@ -1184,6 +1184,13 @@ impl Client {
         self.state.keyboard.modifiers
     }
 
+    /// The keymap with which this client understands keys, and how often it got
+    /// one.
+    pub fn keymap(&self) -> (&str, usize) {
+        let keyboard = &self.state.keyboard;
+        (&keyboard.keymap, keyboard.keymaps)
+    }
+
     /// The text that was typed into this client since the last call.
     pub fn take_typed(&mut self) -> String {
         std::mem::take(&mut self.state.keyboard.typed)
@@ -1255,6 +1262,7 @@ pub(crate) struct State {
     pub(crate) outputs: Outputs,
     pub(crate) activation: Activation,
     pub(crate) holds: Holds,
+    pub(crate) virtual_devices: VirtualDevices,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1486,6 +1494,9 @@ impl Dispatch<WlRegistry, ()> for State {
         state.outputs.bind(registry, (name, &interface), handle);
         state.activation.bind(registry, (name, &interface), handle);
         state.holds.bind(registry, (name, &interface), handle);
+        state
+            .virtual_devices
+            .bind(registry, (name, &interface), handle);
         if let Some(seat) = &state.globals.seat {
             state.selections.listen(seat, handle);
         }

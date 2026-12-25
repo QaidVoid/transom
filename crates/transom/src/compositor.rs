@@ -92,6 +92,7 @@ use crate::{
     render::{self, DrawError, Element, Picture},
     screen::Screen,
     trust::{self, Pass, Source, Trust},
+    virtual_input::{self, Doer, VirtualKeyboards},
     windows::Windows,
 };
 
@@ -144,6 +145,7 @@ impl Compositor {
         PointerConstraintsState::new::<State>(&handle);
         RelativePointerManagerState::new::<State>(&handle);
         PointerWarpManager::new::<State>(&handle);
+        virtual_input::offer(&handle);
         let clipboard = Clipboard::new(&handle, &Config::default())?;
         XdgDecorationState::new::<State>(&handle);
         FractionalScaleManagerState::new::<State>(&handle);
@@ -164,6 +166,7 @@ impl Compositor {
             presses: Presses::default(),
             seats,
             keyboard,
+            virtual_keyboards: VirtualKeyboards::default(),
             pointer,
             cursor,
             clipboard,
@@ -295,12 +298,12 @@ impl Compositor {
 
     /// Handles a button that goes down or up. `code` is that of the kernel.
     pub(crate) fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {
-        self.state.button(code, is_pressed, now);
+        self.state.button(code, is_pressed, &Doer::User, now);
     }
 
     /// Handles a wheel or fingers on a touchpad.
     pub(crate) fn scroll(&mut self, scroll: Scroll, now: Duration) {
-        self.state.scroll(scroll, now);
+        self.state.scroll(scroll, &Doer::User, now);
     }
 
     /// Does what somebody asked for. Something that cannot be done changes
@@ -550,6 +553,7 @@ pub(crate) struct State {
     pub(crate) activation: XdgActivationState,
     pub(crate) seats: SeatState<Self>,
     pub(crate) keyboard: Keyboard,
+    pub(crate) virtual_keyboards: VirtualKeyboards,
     pub(crate) pointer: Pointer,
     pub(crate) cursor: Cursor,
     pub(crate) clipboard: Clipboard,
