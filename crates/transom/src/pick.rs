@@ -29,7 +29,8 @@ impl State {
         if self.pointer.pick == Pick::Open {
             return true;
         }
-        if self.pointer.drag.is_some() || self.carries() || self.ui.takes_all() {
+        let is_busy = self.pointer.drag.is_some() || self.carries() || self.ui.takes_all();
+        if is_busy || !self.lock.is_open() {
             return false;
         }
         self.dismiss_grabs();

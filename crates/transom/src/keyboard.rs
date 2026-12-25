@@ -46,7 +46,7 @@ pub(crate) const XKB_OFFSET: u32 = 8;
 pub(crate) struct Keyboard {
     pub(crate) seat: Seat<State>,
     pub(crate) handle: KeyboardHandle<State>,
-    matcher: Matcher,
+    pub(crate) matcher: Matcher,
     settings: transom_config::Keyboard,
     /// Whether the settings are those of a user, who may have chosen the active
     /// layout among them.
@@ -739,9 +739,14 @@ impl State {
         self.layers.check_focus(&self.windows);
         self.check_grabs();
         let handle = &self.keyboard.handle;
-        let owner = self.popups.focused().or(self.holder()).cloned();
+        let owner = match self.lock.is_open() {
+            true => self.popups.focused().or(self.holder()),
+            false => self.lock_focus(),
+        };
+        let owner = owner.cloned();
         let present = handle.current_focus();
-        let is_kept = self.carries() && present.as_ref().is_some_and(IsAlive::alive);
+        let is_kept =
+            self.lock.is_open() && self.carries() && present.as_ref().is_some_and(IsAlive::alive);
         if present != owner && !is_kept {
             self.give_keyboard(owner);
         }

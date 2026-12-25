@@ -33,6 +33,8 @@ pub(crate) struct Targets {
 pub(crate) enum Owner {
     Window(WindowId),
     Panel(WlSurface),
+    /// What is shown while the session is locked.
+    Lock,
 }
 
 #[derive(Debug)]
@@ -153,6 +155,7 @@ impl Targets {
                         let (window, panel) = match owner {
                             Owner::Window(window) => (Some(*window), None),
                             Owner::Panel(panel) => (None, Some(panel.clone())),
+                            Owner::Lock => (None, None),
                         };
                         return Hit {
                             window,

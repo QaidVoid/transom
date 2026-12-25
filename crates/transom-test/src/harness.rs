@@ -18,7 +18,7 @@ use crate::{Client, Hostile};
 
 /// Identifies a client of a [`Harness`]. Index the harness with it to reach
 /// the client.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClientId(usize);
 
 /// A compositor with its clients and a virtual clock.

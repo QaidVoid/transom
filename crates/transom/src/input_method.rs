@@ -333,6 +333,7 @@ impl State {
     /// with that.
     pub(crate) fn follow_writing(&mut self) {
         let focus = self.keyboard.handle.current_focus();
+        let focus = focus.filter(|_| self.lock.is_open());
         if self.writing.focus == focus {
             return;
         }

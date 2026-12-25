@@ -53,6 +53,9 @@ struct Config {
   programs:              Map<Str, Program> = {} block program
   ## The names of the programs that start with the session, in this order.
   startup:               List<Str> = []
+  ## The name of the program that locks the session. When a program that did so
+  ## dies, the session stays locked, and Transom starts this one.
+  locker:                Option<Str> = none
   ## Environment variables for every program that Transom starts.
   env:                   Map<Str, Str> = {}
   ## Whether only the programs that list `protocols` may use privileged ones.
@@ -69,6 +72,10 @@ struct Config {
   check len(toSet(self.startup ++ keys(self.programs))) == len(
     self.programs,
   ) : "`startup` names a program that is not in `programs`"
+  check self.locker == none || contains(
+    keys(self.programs),
+    self.locker ?? "",
+  ) : "`locker` names a program that is not in `programs`"
 }
 
 ## A workspace that always exists.

@@ -90,7 +90,8 @@ fn is_new(surface: &WlSurface) -> bool {
 impl State {
     /// Tells the clients of all windows, panels and popups where they are now.
     pub(crate) fn tell_outputs(&self) {
-        for host in self.windows.all().chain(self.layers.all()) {
+        let hosts = self.windows.all().chain(self.layers.all());
+        for host in hosts.chain(self.lock.all()) {
             let spread = self.spread(host);
             spread.tell(host);
             let popups = self.popups.surfaces();
@@ -112,7 +113,8 @@ impl State {
 
     fn spread(&self, host: &WlSurface) -> Spread<'_, impl Fn(&Screen) -> bool> {
         let shows = move |screen: &Screen| {
-            self.windows.is_shown(host, screen.id) || self.layers.is_on(host, screen.id)
+            let is_shown = self.windows.is_shown(host, screen.id);
+            is_shown || self.layers.is_on(host, screen.id) || self.lock.is_on(host, screen.id)
         };
         Spread::new(&self.screens, shows, self.windows.home_of(host))
     }

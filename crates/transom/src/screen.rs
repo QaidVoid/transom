@@ -101,6 +101,10 @@ pub(crate) struct Screen {
     /// The same for the frame that comes next.
     coming: Targets,
     is_coming: bool,
+    /// Whether the frame that is visible hides the session.
+    is_hiding: bool,
+    /// The same for the frame that is on the way, if there is one.
+    will_hide: Option<bool>,
     /// What clients usually learn about the memory they may share.
     offer: Option<DmabufFeedback>,
     /// The surface that fills the output. Its client learns which memory the
@@ -138,6 +142,8 @@ impl Screen {
             targets: Targets::default(),
             coming: Targets::default(),
             is_coming: false,
+            is_hiding: false,
+            will_hide: None,
             offer,
             filler: None,
         }
@@ -172,6 +178,18 @@ impl Screen {
         self.is_coming = true;
         self.coming.start(render::extent(&self.output).1);
         &mut self.coming
+    }
+
+    /// Lets the pointer hit nothing until the next frame is visible.
+    pub(crate) fn forget_targets(&mut self) {
+        self.is_coming = false;
+        self.targets.start(self.scale());
+    }
+
+    /// Whether nothing of the session can be seen here, now and with the frame
+    /// that is on the way.
+    pub(crate) fn hides_session(&self) -> bool {
+        self.is_hiding && self.will_hide != Some(false)
     }
 
     pub(crate) fn change(&mut self) {
@@ -211,6 +229,8 @@ impl Screen {
     pub(crate) fn start_over(&mut self) {
         self.feedback.drain(..).for_each(Submitted::refused);
         self.is_retry = true;
+        self.is_hiding = false;
+        self.will_hide = None;
         self.schedule.start_over();
     }
 
@@ -222,8 +242,9 @@ impl Screen {
 
     /// Draws the elements, which go from the topmost one to the lowest, and
     /// hands the frame to the display. `surfaces` are those that want to know
-    /// about it, whether or not they can be seen. The result can be read once
-    /// the frame is finished, if that is not known yet.
+    /// about it, whether or not they can be seen, and `hides` says whether the
+    /// elements hide the session. The result can be read once the frame is
+    /// finished, if that is not known yet.
     ///
     /// # Errors
     ///
@@ -234,6 +255,7 @@ impl Screen {
         backend: &mut Backend,
         elements: &[Element<'_>],
         surfaces: impl Iterator<Item = &'a WlSurface>,
+        hides: bool,
         now: Duration,
     ) -> Result<Option<OwnedFd>, DrawError> {
         let (changes, seen) = self
@@ -267,7 +289,10 @@ impl Screen {
             result = self.present(backend, elements, Way::Complete, now);
         }
         match result {
-            Ok(frame) => Ok(self.accepted(frame, backend, elements, now)),
+            Ok(frame) => {
+                self.will_hide = frame.as_ref().map(|_| hides);
+                Ok(self.accepted(frame, backend, elements, now))
+            }
             Err(error) if is_fatal(&error) => Err(error),
             Err(error) => {
                 if !self.is_retry {
@@ -420,6 +445,7 @@ impl Screen {
         match end {
             End::Shown { missed, .. } => {
                 self.counts.missed += missed;
+                self.is_hiding = self.will_hide.take().unwrap_or(false);
                 backend.show(&self.output);
             }
             End::Rested { .. } if self.is_retry => return,

@@ -93,7 +93,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
     clipboard::Selections, constraints::Holds, input_method::Texts, keyboard::Keyboard,
-    outputs::Outputs, pointer::Pointer, relations::Relations, taskbar::Taskbar,
+    locker::Locker, outputs::Outputs, pointer::Pointer, relations::Relations, taskbar::Taskbar,
     virtual_input::VirtualDevices,
 };
 
@@ -513,6 +513,21 @@ impl Client {
         self.paint(window, (0, 0), (width, height), color);
     }
 
+    /// Fills a surface with one color.
+    pub(crate) fn fill_surface(
+        &self,
+        surface: &WlSurface,
+        (width, height): (i32, i32),
+        color: [u8; 3],
+    ) {
+        let mut picture = Pixels::new(width, height);
+        picture.fill((0, 0), (width, height), color);
+        let buffer = picture.buffer(bound(&self.state.globals.shm), &self.queue.handle());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, width, height);
+        surface.commit();
+    }
+
     /// Binds something that the compositor offers.
     pub(crate) fn bind_offer<T>(&self, version: u32) -> T
     where
@@ -705,6 +720,7 @@ impl Client {
             Place::Panel(panel) => Some(&state.panels[panel.0].surface),
             Place::Cursor => state.cursor.as_ref(),
             Place::Suggestions => state.texts.suggestions(),
+            Place::Cover(cover) => Some(state.locker.surface(cover)),
         }
     }
 
@@ -1142,7 +1158,7 @@ impl Client {
         let parent = match parent {
             Place::Popup(parent) => Some(&state.popups[parent.0].role),
             Place::Main(window) | Place::Child(window) => Some(&state.windows[window.0].role),
-            Place::Panel(_) | Place::Cursor | Place::Suggestions => None,
+            Place::Panel(_) | Place::Cursor | Place::Suggestions | Place::Cover(_) => None,
         };
         let surface = bound(&globals.compositor).create_surface(&handle, ());
         let role = bound(&globals.shell).get_xdg_surface(&surface, &handle, popup);
@@ -1441,6 +1457,7 @@ pub(crate) struct State {
     pub(crate) texts: Texts,
     pub(crate) relations: Relations,
     pub(crate) taskbar: Taskbar,
+    pub(crate) locker: Locker,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1489,6 +1506,7 @@ impl State {
         popup
             .or(panel.map(|(id, _)| Place::Panel(id)))
             .or(suggestions.then_some(Place::Suggestions))
+            .or(self.locker.cover_of(surface).map(Place::Cover))
             .or_else(window)
     }
 }

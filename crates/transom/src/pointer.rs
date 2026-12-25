@@ -214,7 +214,7 @@ impl State {
         let over = output.map(|output| (output, hit.window));
         let target = self.target(hit.surface);
         self.point_at(target, location, now);
-        if is_free && self.pointer.over != over {
+        if is_free && self.lock.is_open() && self.pointer.over != over {
             self.pointer.over = over;
             if let Some((output, window)) = over {
                 self.windows.tell(Input::Pointer {
@@ -461,7 +461,8 @@ impl State {
                 false
             }
             Answer::Pass => {
-                if self.pointer.held.is_empty() && !self.is_locked() {
+                let is_first = self.pointer.held.is_empty() && !self.is_locked();
+                if is_first && self.lock.is_open() {
                     self.click(now);
                 }
                 self.pointer.freed = None;

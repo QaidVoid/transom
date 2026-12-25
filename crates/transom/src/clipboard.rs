@@ -420,6 +420,7 @@ impl State {
     /// about that before it gets the keyboard.
     pub(crate) fn offer_selections(&self, owner: Option<&WlSurface>) {
         let seat = &self.keyboard.seat;
+        let owner = owner.filter(|_| self.lock.is_open());
         let client = owner.and_then(Resource::client);
         set_data_device_focus::<Self>(&self.display, seat, client.clone());
         set_primary_focus::<Self>(&self.display, seat, client);

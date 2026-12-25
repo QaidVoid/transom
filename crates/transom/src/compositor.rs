@@ -96,6 +96,7 @@ use crate::{
     layers::{self, Layers},
     limits::{MAX_SANDBOXES, MAX_WAITING, Meter, OWN_ERROR},
     lines::Lines,
+    lock::Lock,
     monitors::{Head, Monitors, Names},
     offers,
     pointer::{Pointer, Scroll},
@@ -229,6 +230,7 @@ impl Compositor {
             ui: Ui::default(),
             devices: Devices::default(),
             taskbars: Taskbars::new(&handle),
+            lock: Lock::new(&handle),
             has_news: true,
             is_over: false,
         };
@@ -345,6 +347,7 @@ impl Compositor {
             self.state.configure_clipboard(config);
         }
         self.state.dragging = config.dragging;
+        self.state.lock.configure(config.locker.as_ref());
         if is_new(|old, new| old.devices == new.devices) {
             self.state.devices.configure(&config.devices);
         }
@@ -570,6 +573,7 @@ impl Compositor {
         if self.state.follow_monitors(now) {
             self.show_refused(now);
         }
+        self.state.follow_lock(now);
         self.state.elapse(now);
         let freed = std::mem::take(&mut self.state.freed);
         self.release(freed);
@@ -589,6 +593,7 @@ impl Compositor {
         self.state.check_hold(now);
         self.state.tell_cursor();
         self.state.draw(now)?;
+        self.state.confirm_lock();
         self.state.overlooked.check(now);
         self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
@@ -670,6 +675,7 @@ impl Compositor {
             .chain(self.state.recovery.deadline())
             .chain(self.state.openings())
             .chain(self.state.ui.deadline())
+            .chain(self.state.lock.deadline())
             .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
     }
@@ -766,12 +772,13 @@ impl Compositor {
             popups,
             cursor,
             ui,
+            lock,
             ..
         } = &mut self.state;
         let screen = screens.iter().find(|screen| screen.id == id)?;
         ui.render(id);
         let hosts = Hosts { windows, layers };
-        let own = (cursor, &*ui);
+        let own = (cursor, &*ui, &*lock);
         let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
         let picture = render::picture(backend.renderer(), &screen.output, &elements);
         Some(picture)
@@ -784,7 +791,7 @@ fn elements<'a>(
     screen: &Screen,
     hosts: Hosts<'a>,
     popups: &Popups,
-    (cursor, ui): (&mut Cursor, &'a Ui),
+    (cursor, ui, lock): (&mut Cursor, &'a Ui, &Lock),
     now: Duration,
 ) -> Vec<Element<'a>> {
     let Hosts { windows, layers } = hosts;
@@ -792,6 +799,10 @@ fn elements<'a>(
     let (above, below) = layers::around(windows, id);
     let mut elements = Vec::new();
     cursor.elements(renderer, screen.bounds(), scale, &mut elements);
+    if !lock.is_open() {
+        lock.elements(renderer, screen, &mut elements);
+        return elements;
+    }
     ui.elements(renderer, id, scale, &mut elements);
     popups.elements(renderer, hosts, id, scale, &mut elements);
     layers.elements(renderer, above, id, scale, &mut elements);
@@ -830,6 +841,7 @@ fn surfaces<'a>(
     hosts: Hosts<'a>,
     popups: &'a Popups,
     cursor: &'a Cursor,
+    lock: &'a Lock,
 ) -> impl Iterator<Item = &'a WlSurface> + use<'a> {
     let mut location = cursor.location().into_iter();
     let has_pointer = location.any(|location| screen.bounds().contains(location));
@@ -841,7 +853,8 @@ fn surfaces<'a>(
     });
     let Hosts { windows, layers } = hosts;
     let surfaces = windows.surfaces(id).chain(layers.surfaces(id));
-    surfaces.chain(popups).chain(cursor)
+    let session = surfaces.chain(popups).filter(|_| lock.is_open());
+    session.chain(lock.surfaces(id)).chain(cursor)
 }
 
 /// Cleans up after an object.
@@ -910,6 +923,7 @@ pub(crate) struct State {
     pub(crate) ui: Ui,
     pub(crate) devices: Devices,
     pub(crate) taskbars: Taskbars,
+    pub(crate) lock: Lock,
     /// Whether other programs may learn something new, apart from windows.
     pub(crate) has_news: bool,
     /// Whether the user wants to end the session.
@@ -981,11 +995,12 @@ impl State {
             cursor,
             monitors,
             ui,
+            lock,
             ..
         } = self;
         let hosts = Hosts { windows, layers };
         let pictures = screens.iter().map(|screen| {
-            let own = (&mut *cursor, &*ui);
+            let own = (&mut *cursor, &*ui, &*lock);
             let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
             (screen.output.clone(), elements)
         });
@@ -1043,6 +1058,7 @@ impl State {
             cursor,
             monitors,
             ui,
+            lock,
             ..
         } = self;
         let hosts = Hosts { windows, layers };
@@ -1057,15 +1073,20 @@ impl State {
             let (id, scale) = (screen.id, screen.scale());
             let (above, below) = layers::around(windows, id);
             let targets = screen.coming_targets();
-            popups.aim(hosts, id, scale, targets);
-            layers.aim(above, id, scale, targets);
-            windows.aim(id, scale, targets);
-            layers.aim(below, id, scale, targets);
-            ui.render(id);
-            let own = (&mut *cursor, &*ui);
+            if lock.is_open() {
+                popups.aim(hosts, id, scale, targets);
+                layers.aim(above, id, scale, targets);
+                windows.aim(id, scale, targets);
+                layers.aim(below, id, scale, targets);
+                ui.render(id);
+            } else {
+                lock.aim(id, targets);
+            }
+            let own = (&mut *cursor, &*ui, &*lock);
             let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
-            let surfaces = surfaces(screen, hosts, popups, cursor);
-            if let Some(finished) = screen.draw(backend, &elements, surfaces, now)?
+            let surfaces = surfaces(screen, hosts, popups, cursor, lock);
+            if let Some(finished) =
+                screen.draw(backend, &elements, surfaces, !lock.is_open(), now)?
                 && !measure(event_loop, finished, id, now)
             {
                 screen.finished(now);
@@ -1080,11 +1101,14 @@ impl State {
     /// Lets the outputs draw again that a window or panel is on.
     pub(crate) fn change(&mut self, host: &WlSurface) {
         let State {
-            windows, layers, ..
+            windows,
+            layers,
+            lock,
+            ..
         } = self;
         let hosts = Hosts { windows, layers };
         for screen in &mut self.screens {
-            if hosts.is_on(host, screen.id) {
+            if hosts.is_on(host, screen.id) || lock.is_on(host, screen.id) {
                 screen.change();
             }
         }

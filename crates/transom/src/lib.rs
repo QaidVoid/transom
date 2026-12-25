@@ -26,6 +26,7 @@ mod keyboard;
 mod layers;
 mod limits;
 mod lines;
+mod lock;
 pub mod log;
 mod memory;
 mod modes;

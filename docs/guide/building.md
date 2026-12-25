@@ -117,6 +117,24 @@ Tablets move the pointer only when they report places like a mouse. Pens and tou
 
 A change with `confirm` goes away after 15 seconds unless `keep_outputs` follows. This also happens when you turn off the last monitor, so you cannot lock yourself out.
 
+## Locking the session
+
+Any lock screen that uses the `ext-session-lock-v1` protocol works. Start it with a bind:
+
+```stav
+program locker { command = ["swaylock"] }
+locker = "locker"
+bind "Mod+Escape" { run = [start_program("locker")] }
+```
+
+From the moment it asks, windows get no keys and no clicks. It learns that the session is locked when every monitor that you can see shows the lock screen or a plain color. A monitor that you plug in later starts covered.
+
+- When the lock screen crashes, the session stays locked. Transom starts the program that `locker` names again, at most every five seconds. Without `locker`, you have to start one from another terminal.
+- A bind works on the lock screen only with `when_locked = true`. That is useful for the volume keys.
+- To lock before the machine sleeps, use a lock screen that returns once the session is locked: `swaylock -f && loginctl suspend`. This needs no systemd, because elogind has the same command.
+- Start Transom with `exec transom` when you log in on a terminal. Otherwise your shell is open there if Transom ever ends while the session is locked.
+- With `strict_protocols`, the lock screen needs `session_lock` in its list of protocols.
+
 ## The checks
 
 One script runs the formatter, the linter, the tests, the API documentation and this site.

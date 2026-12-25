@@ -36,6 +36,7 @@ use wayland_protocols::{
     ext::{
         data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1,
         foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
+        session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1,
         workspace::v1::client::ext_workspace_manager_v1::ExtWorkspaceManagerV1,
     },
     wp::{
@@ -97,7 +98,7 @@ const SHARED: u32 = 1 << 18;
 const REMEMBERED: usize = 16;
 
 /// Everything that the compositor offers.
-fn known() -> [&'static Interface; 44] {
+fn known() -> [&'static Interface; 45] {
     [
         WlCompositor::interface(),
         WlDataDeviceManager::interface(),
@@ -107,6 +108,7 @@ fn known() -> [&'static Interface; 44] {
         WlSubcompositor::interface(),
         ExtDataControlManagerV1::interface(),
         ExtForeignToplevelListV1::interface(),
+        ExtSessionLockManagerV1::interface(),
         ExtWorkspaceManagerV1::interface(),
         WpAlphaModifierV1::interface(),
         WpCommitTimingManagerV1::interface(),
@@ -524,7 +526,8 @@ impl Hostile {
     }
 
     /// Does something. Often that is allowed, because a client that is
-    /// disconnected right away finds nothing.
+    /// disconnected right away finds nothing. It never locks the session, which
+    /// would rightly take that away from the others.
     ///
     /// # Errors
     ///
@@ -537,7 +540,9 @@ impl Hostile {
             0..=29 => {
                 let (name, interface, version) = *input.choose(&self.globals)?;
                 let version = input.int_in_range(1..=version)?;
-                self.bind_as(name, interface, version);
+                if interface.name != ExtSessionLockManagerV1::interface().name {
+                    self.bind_as(name, interface, version);
+                }
             }
             30..=36 if self.windows.len() < 8 => {
                 self.open_window();

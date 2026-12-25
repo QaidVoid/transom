@@ -119,6 +119,7 @@ fn every_setting_reaches_the_model() {
         program bar { command = ["bar", "--top"], protocols = [layer_shell, capture] }
         program sound { command = ["sound"] }
         startup = ["sound", "bar"]
+        locker = "bar"
         env { EDITOR = "vi" }
         clipboard { primary = false, keep = false }
         notices.mistakes = false
@@ -310,6 +311,7 @@ fn every_setting_reaches_the_model() {
             ("sound".into(), program(&["sound"], None)),
         ]),
         startup: vec!["sound".into(), "bar".into()],
+        locker: Some("bar".into()),
         env: BTreeMap::from([("EDITOR".into(), "vi".into())]),
         strict_protocols: true,
         sandbox_grants: vec![SandboxGrant {
@@ -840,9 +842,11 @@ fn the_largest_number_of_a_workspace_is_that_of_the_model() {
 }
 
 #[test]
-fn a_program_that_starts_with_the_session_has_to_exist() {
-    let text = error("startup = [\"bar\"]");
-    assert!(text.contains("a program that is not in"), "{text}");
+fn a_program_that_starts_by_itself_has_to_exist() {
+    for setting in ["startup = [\"bar\"]", "locker = \"bar\""] {
+        let text = error(setting);
+        assert!(text.contains("a program that is not in"), "{text}");
+    }
 }
 
 #[test]

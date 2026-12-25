@@ -84,6 +84,8 @@ pub(crate) struct Ui {
     held: Option<(Notice, Vec<u32>)>,
     /// The view that knows that the pointer is over it.
     hovered: Option<Notice>,
+    /// Whether nobody can see or use the views, because the session is locked.
+    pub(crate) is_hidden: bool,
 }
 
 struct App {
@@ -322,22 +324,23 @@ impl Ui {
 
     /// Whether one of the views wants to have all input.
     pub(crate) fn takes_all(&self) -> bool {
-        self.is_shown(Notice::Quit)
+        !self.is_hidden && self.is_shown(Notice::Quit)
     }
 
     /// Whether the list of all binds is shown.
     pub(crate) fn lists_binds(&self) -> bool {
-        self.is_shown(Notice::Binds)
+        !self.is_hidden && self.is_shown(Notice::Binds)
     }
 
     /// Whether the pointer belongs to a view when it is at this place among the
     /// outputs.
     pub(crate) fn takes_pointer(&self, location: Point<f64, Logical>) -> bool {
-        self.takes_all() || self.held.is_some() || self.view_at(location).is_some()
+        let is_held = self.held.is_some() && !self.is_hidden;
+        self.takes_all() || is_held || self.view_at(location).is_some()
     }
 
     fn view_at(&self, location: Point<f64, Logical>) -> Option<Notice> {
-        let mut views = self.views.iter().rev();
+        let mut views = self.views.iter().rev().filter(|_| !self.is_hidden);
         let view = views.find(|view| view.body().contains(location) || view.notice == Notice::Quit);
         view.map(|view| view.notice)
     }
@@ -474,7 +477,7 @@ impl Ui {
 
     /// Whether something on an output has changed since it was drawn.
     pub(crate) fn is_moving(&self, output: OutputId) -> bool {
-        let Some(app) = &self.app else {
+        let Some(app) = self.app.as_ref().filter(|_| !self.is_hidden) else {
             return false;
         };
         let mut views = self.views.iter();
@@ -627,7 +630,7 @@ impl State {
         } else if self.ui.takes_pointer(location) {
             self.ui.press(code, location, now);
             true
-        } else if self.ui.is_shown(Notice::Binds) {
+        } else if self.ui.lists_binds() {
             self.close_notice(Notice::Binds, now);
             true
         } else {

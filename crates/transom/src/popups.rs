@@ -347,6 +347,7 @@ impl State {
         let is_free = self.layers.exclusive(&self.windows).is_none();
         let may_focus =
             self.holder() == Some(&popup.host) || (is_free && self.layers.is_panel(&popup.host));
+        let may_focus = may_focus && self.lock.is_open();
         if !is_on_top || !may_focus || !self.presses.has(serial, client.as_ref()) {
             debug!("a popup without a reason was refused");
             self.dismiss_popups(|popup| popup.surface.wl_surface() == surface);

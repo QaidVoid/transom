@@ -211,6 +211,16 @@ impl Backend {
         }
     }
 
+    /// Whether a person can see the outputs, unless the monitors sleep. A window
+    /// that takes no frame at present still shows the last one.
+    pub(crate) fn is_seen(&self) -> bool {
+        match self {
+            Self::Headless(memory) => memory.is_ready(),
+            Self::Nested(_) => true,
+            Self::Displays(displays) => displays.is_ready(),
+        }
+    }
+
     /// Whether a frame can be drawn now. When it cannot, this asks the display
     /// to say when it can.
     pub(crate) fn is_ready(&self) -> bool {
