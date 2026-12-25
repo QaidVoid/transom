@@ -211,6 +211,31 @@ impl Schedule {
         };
     }
 
+    /// Notes that an output without a display has a new picture, which counts as
+    /// shown at `until`.
+    pub(crate) fn pretend(&mut self, until: Duration) {
+        self.phase = Phase::Showing {
+            expected: until,
+            until: Some(until),
+            is_changed: false,
+        };
+    }
+
+    /// Lets the picture that nobody draws count as shown at the next refresh, if
+    /// that is earlier.
+    pub(crate) fn hurry(&mut self, now: Duration) {
+        let next = self.next_refresh(now);
+        if let Phase::Showing {
+            expected,
+            until: Some(until),
+            ..
+        } = &mut self.phase
+            && next < *until
+        {
+            (*expected, *until) = (next, next);
+        }
+    }
+
     /// Notes that the display showed the frame that was on the way. Returns
     /// nothing when there was none.
     pub(crate) fn shown(&mut self, at: Duration) -> Option<End> {

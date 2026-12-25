@@ -16,11 +16,16 @@ pub struct Gpu {
     pub ignored: Vec<PathBuf>,
 }
 
-/// The settings of the outputs that fit. At least one of the first four is
-/// there, and all that are there have to fit.
+/// The settings of the outputs that fit, or of a virtual one. For a monitor, at
+/// least one of `connector`, `make`, `model` and `serial` is there, and all that
+/// are there have to fit.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputSettings {
+    /// Whether this creates an output without a monitor. Its name is that of
+    /// the settings, and the next four are missing.
+    #[serde(rename = "virtual")]
+    pub is_virtual: bool,
     /// Its connector, such as `DP-1`.
     pub connector: Option<String>,
     /// The maker of the monitor, as it reports it.
@@ -45,6 +50,7 @@ pub struct OutputSettings {
 impl Default for OutputSettings {
     fn default() -> Self {
         Self {
+            is_virtual: false,
             connector: None,
             make: None,
             model: None,
@@ -112,8 +118,8 @@ pub struct OutputMode {
 }
 
 impl OutputSettings {
-    /// Whether these settings are for an output at this connector. The last
-    /// three are what its monitor reports.
+    /// Whether these settings are for the monitor at this connector. The last
+    /// three are what it reports.
     pub fn is_for(
         &self,
         connector: &str,
@@ -124,7 +130,8 @@ impl OutputSettings {
         let fits = |wanted: &Option<String>, given: Option<&str>| {
             wanted.as_deref().is_none_or(|wanted| Some(wanted) == given)
         };
-        fits(&self.connector, Some(connector))
+        !self.is_virtual
+            && fits(&self.connector, Some(connector))
             && fits(&self.make, make)
             && fits(&self.model, model)
             && fits(&self.serial, serial)

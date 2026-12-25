@@ -53,6 +53,8 @@ pub struct Output {
     pub area: Area,
     /// Whether it receives binds and new windows.
     pub is_focused: bool,
+    /// Whether it has no monitor, so only programs can see it.
+    pub is_virtual: bool,
 }
 
 /// The size of a picture and how often it changes.

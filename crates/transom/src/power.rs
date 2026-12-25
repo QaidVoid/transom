@@ -65,9 +65,11 @@ fn mode(is_dark: bool) -> Mode {
 }
 
 impl State {
-    /// Whether every monitor sleeps.
+    /// Whether every monitor sleeps. Virtual outputs never do.
     pub(crate) fn is_dark(&self) -> bool {
-        !self.screens.is_empty() && self.screens.iter().all(|screen| screen.is_dark)
+        let mut screens = self.screens.iter().filter(|screen| !screen.is_virtual);
+        let is_there = screens.clone().next().is_some();
+        is_there && screens.all(|screen| screen.is_dark)
     }
 
     /// Lets all monitors sleep until the user does something.
@@ -79,10 +81,12 @@ impl State {
     }
 
     /// Lets a monitor sleep. The user can wake it only when all others sleep as
-    /// well. A window of another session cannot sleep.
+    /// well. A window of another session cannot sleep, and neither can a virtual
+    /// output.
     fn darken(&mut self, output: OutputId) {
         let mut screens = self.screens.iter_mut();
         let screen = screens.find(|screen| screen.id == output && !screen.is_dark);
+        let screen = screen.filter(|screen| !screen.is_virtual);
         if let Some(screen) = screen.filter(|_| self.backend.can_darken()) {
             info!(output = screen.output.name(), "a monitor sleeps");
             screen.is_dark = true;
@@ -131,7 +135,8 @@ impl Dispatch2<ZwlrOutputPowerManagerV1, State> for Listed {
         let output = Output::from_resource(&output);
         let mut screens = state.screens.iter();
         let screen = screens.find(|screen| Some(&screen.output) == output.as_ref());
-        let Some(screen) = screen.filter(|_| state.backend.can_darken()) else {
+        let is_possible = |screen: &&Screen| screen.is_virtual || state.backend.can_darken();
+        let Some(screen) = screen.filter(is_possible) else {
             object.failed();
             return;
         };
@@ -161,7 +166,16 @@ impl Dispatch2<ZwlrOutputPowerV1, State> for Listed {
         let output = switches.find(|switch| switch.object == *object);
         let output = output.map(|switch| switch.output);
         match (mode, output) {
-            (WEnum::Value(Mode::Off), Some(output)) => state.darken(output),
+            (WEnum::Value(Mode::Off), Some(output)) => {
+                state.darken(output);
+                if state
+                    .screens
+                    .iter()
+                    .any(|it| it.id == output && it.is_virtual)
+                {
+                    object.mode(Mode::On);
+                }
+            }
             (WEnum::Value(Mode::On), Some(output)) => state.light(|screen| screen.id == output),
             (WEnum::Value(_), _) => {}
             (WEnum::Unknown(_), _) => object.post_error(

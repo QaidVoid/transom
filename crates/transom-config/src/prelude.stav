@@ -166,6 +166,10 @@ struct Gpu {
 ## The settings of the outputs that fit. The first four say which ones, and all
 ## that are there have to fit.
 struct OutputSettings {
+  ## Creates an output without a monitor, which has the name of these settings.
+  ## Programs can take pictures of it, such as to stream it to a tablet. It
+  ## shows 1920 by 1080 pixels at 60 hertz without a `mode`.
+  virtual:   Bool = false
   ## The connector, such as `DP-1`.
   connector: Option<Str>
   ## The maker of the monitor, in the three letters that it reports.
@@ -189,8 +193,12 @@ struct OutputSettings {
   ## any case.
   enabled:   Bool = true
 
-  check self.connector != none || self.make != none || self.model != none ||
-    self.serial != none : "say which output this is, such as with `connector`"
+  check self.virtual || self.connector != none || self.make != none ||
+    self.model != none || self.serial != none :
+    "say which output this is, such as with `connector`"
+  check !self.virtual || self.connector == none && self.make == none &&
+    self.model == none && self.serial == none :
+    "a virtual output has no monitor, so its name is that of these settings"
 }
 
 ## The size of a picture in pixels and how often it changes.
@@ -860,6 +868,20 @@ type Action =
   | keep_outputs
   ## Takes these changes back at once.
   | restore_outputs
+  ## Creates an output without a monitor until the session ends.
+  | create_virtual_output(
+      name: Str where nonEmpty,
+      width: Int where 1..=65535 = 1920,
+      height: Int where 1..=65535 = 1080,
+      refresh: Float where 1.0..=1000.0 = 60.0,
+      scale: Float where 0.5..=8.0 = 1.0,
+    )
+  ## Removes such an output. Its windows go to a monitor, and return when there
+  ## is one with this name again.
+  | remove_virtual_output(name: Str)
+  ## Brings the pointer and the focus back to the nearest monitor from a virtual
+  ## output.
+  | return_pointer
   ## Shows a list of all binds, or hides it. The next key hides it as well.
   | show_binds(switch: Switch = toggle)
   ## Ends the session and all programs in it. With `ask`, you have to confirm it.

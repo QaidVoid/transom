@@ -79,6 +79,7 @@ impl Connected {
             offers: self.info.modes().iter().map(offer).collect(),
             size: (millimeters(width), millimeters(height)),
             subpixel: self.info.subpixel().into(),
+            is_virtual: false,
         }
     }
 }

@@ -5,7 +5,7 @@ use wayland_client::{
     backend::ObjectId,
     delegate_noop,
     protocol::{
-        wl_output::WlOutput,
+        wl_output::{self, WlOutput},
         wl_registry::WlRegistry,
         wl_surface::{self, WlSurface},
     },
@@ -35,6 +35,9 @@ pub(crate) struct Outputs {
     scales: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
     areas: Option<ZxdgOutputManagerV1>,
+    /// The width, the height and the refresh rate of every mode that an output
+    /// has or had.
+    modes: Vec<(ObjectId, (i32, i32, i32))>,
     /// The place and the size of outputs, in logical pixels.
     logical: Vec<((i32, i32), (i32, i32))>,
     logical_outputs: Vec<ZxdgOutputV1>,
@@ -151,6 +154,15 @@ impl Client {
         self.outputs().list.len()
     }
 
+    /// The width, the height and the refresh rate of every mode of an output that
+    /// this client was told.
+    pub fn output_modes(&self, output: usize) -> Vec<(i32, i32, i32)> {
+        let outputs = self.outputs();
+        let output = outputs.list[output].id();
+        let modes = outputs.modes.iter().filter(|(of, _)| *of == output);
+        modes.map(|(_, mode)| *mode).collect()
+    }
+
     /// The place and the size of an output, in logical pixels.
     pub fn output_area(&self, output: usize) -> ((i32, i32), (i32, i32)) {
         self.outputs().logical[output]
@@ -236,6 +248,28 @@ impl Dispatch<WpFractionalScaleV1, ObjectId> for State {
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             state.outputs.knowledge(surface.clone()).fraction = Some(scale);
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        output: &WlOutput,
+        event: wl_output::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Mode {
+            width,
+            height,
+            refresh,
+            ..
+        } = event
+        {
+            let mode = (width, height, refresh);
+            state.outputs.modes.push((output.id(), mode));
         }
     }
 }

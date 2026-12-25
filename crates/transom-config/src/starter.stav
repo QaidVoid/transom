@@ -91,6 +91,9 @@ binds = {
   # The way out of a program that keeps all keys or the pointer.
   "Mod+Escape"       = free_pointer,
   "Mod+Shift+Escape" = toggle_inhibit,
+
+  # The way back from an output that no monitor shows.
+  "Mod+Ctrl+Escape" = return_pointer,
 }
 
 let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9]

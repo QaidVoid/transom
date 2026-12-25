@@ -39,6 +39,7 @@ binds."Mod+Q" = quit(ask = false)
 binds."ScrollUp" = change_output(current, mode(640, 480), confirm = true)
 binds."ScrollDown" = restore_outputs
 device "QEMU QEMU USB Tablet" { output = "Virtual-3" }
+output unseen { virtual = true, position = { x = 0, y = 5000 } }
 $1
 END
     mv /tmp/transom.stav.new /tmp/transom.stav

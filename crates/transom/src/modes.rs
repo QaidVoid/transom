@@ -6,6 +6,10 @@ use transom_config::OutputMode;
 /// hertz.
 const NEAR: u32 = 1_000;
 
+/// How often an output without a monitor shows another picture when nobody says
+/// it, in thousandths of a hertz.
+const USUAL_REFRESH: u32 = 60_000;
+
 /// Something that a monitor can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Offer {
@@ -26,6 +30,28 @@ impl Offer {
     }
 }
 
+impl From<OutputMode> for Offer {
+    /// The offer of an output that can show everything, at the usual rate when no
+    /// other one is wanted.
+    fn from(mode: OutputMode) -> Self {
+        Self {
+            size: (mode.width, mode.height),
+            refresh: mode.refresh.map_or(USUAL_REFRESH, thousandths),
+            is_preferred: true,
+            is_interlaced: false,
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the configuration allows 1 to 1000 hertz"
+)]
+fn thousandths(hertz: f64) -> u32 {
+    (hertz * 1000.0).round() as u32
+}
+
 /// The position of the wanted mode among the offers. Returns nothing when there
 /// is none like it.
 pub(crate) fn wanted(offers: &[Offer], mode: OutputMode) -> Option<usize> {
@@ -33,12 +59,7 @@ pub(crate) fn wanted(offers: &[Offer], mode: OutputMode) -> Option<usize> {
     let Some(refresh) = mode.refresh else {
         return offers.max_by_key(|(_, refresh)| *refresh).map(first);
     };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the configuration allows 1 to 1000 hertz"
-    )]
-    let refresh = (refresh * 1000.0).round() as u32;
+    let refresh = thousandths(refresh);
     offers
         .map(|(index, it)| (index, it.abs_diff(refresh)))
         .filter(|(_, distance)| *distance <= NEAR)

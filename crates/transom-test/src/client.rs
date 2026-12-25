@@ -24,7 +24,6 @@ use wayland_client::{
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
-        wl_output::WlOutput,
         wl_pointer::{self, WlPointer},
         wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
@@ -2142,7 +2141,6 @@ delegate_noop!(State: ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(State: ZxdgDecorationManagerV1);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ZwlrLayerShellV1);
-delegate_noop!(State: ignore WlOutput);
 delegate_noop!(State: WpSecurityContextManagerV1);
 delegate_noop!(State: WpSecurityContextV1);
 delegate_noop!(State: ignore WlBuffer);

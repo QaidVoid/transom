@@ -73,6 +73,7 @@ pub mod trust;
 mod ui;
 mod viewer;
 mod virtual_input;
+mod virtual_outputs;
 mod waits;
 mod watch;
 mod windows;

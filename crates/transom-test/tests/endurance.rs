@@ -9,6 +9,7 @@ use std::{
 
 use arbtest::arbitrary::Unstructured;
 use transom_config::Config;
+use transom_ipc::Action;
 use transom_test::{Argument, Harness, VirtualOutput};
 
 /// How many seconds the test lasts, when it should not end soon.
@@ -59,6 +60,14 @@ fn clients_that_are_gone_leave_no_memory_behind() {
     println!("the seed is {state:#x}");
     let mut harness = Harness::new(OUTPUT);
     harness.configure(&Config::default());
+    let unseen = Action::CreateVirtualOutput {
+        name: "unseen".into(),
+        width: 300,
+        height: 200,
+        refresh: 60.0,
+        scale: 1.5,
+    };
+    harness.ask(unseen, None).expect("it is created");
     let start = Instant::now();
     let mut bytes = Vec::new();
     let mut after_warmup = None;

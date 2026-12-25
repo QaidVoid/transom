@@ -33,6 +33,7 @@ fn the_first_configuration_can_do_what_one_needs_at_first() {
     assert!(has(&Command::Quit { ask: true }));
     assert!(has(&Command::FreePointer));
     assert!(has(&Command::KeepOutputs));
+    assert!(has(&Command::ReturnPointer));
     assert!(has(&Command::Start(Start::Command(vec!["foot".into()]))));
     assert!(has(&Command::Start(Start::Program("launcher".into()))));
     for number in 1..=9 {

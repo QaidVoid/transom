@@ -685,6 +685,11 @@ impl State {
             } => self.change_output(output, *change, *confirm, now)?,
             Command::KeepOutputs => self.monitors.keep(),
             Command::RestoreOutputs => self.monitors.restore(),
+            Command::CreateVirtualOutput { name, mode, scale } => {
+                self.create_virtual_output(name, *mode, *scale, now)?;
+            }
+            Command::RemoveVirtualOutput(name) => self.remove_virtual_output(name, now)?,
+            Command::ReturnPointer => self.leave_virtual_outputs(origin, now)?,
             Command::ShowBinds(switch) => {
                 let is_shown = match switch {
                     Switch::On => Some(true),

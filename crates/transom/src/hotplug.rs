@@ -14,6 +14,8 @@ use transom_core::{Input, OutputId, OutputIdentity, OutputRef};
 use crate::{
     compositor::State,
     monitors::{self, Refusal, Shown, Wish},
+    render,
+    screen::Screen,
     switching::{Outcome, Switching},
 };
 
@@ -118,7 +120,8 @@ impl State {
         let undo = self.monitors.change(changes, false, now)?;
         let wishes = self.monitors.wishes_for(changes);
         self.monitors.undo(undo);
-        let wanted: Vec<_> = wishes.into_iter().map(|wish| wish.lit).collect();
+        let wanted = wishes.into_iter().map(|wish| wish.lit);
+        let wanted: Vec<_> = wanted.filter(|lit| !lit.is_virtual).collect();
         match self.backend.test(&wanted) {
             true => Ok(()),
             false => Err(Refusal::Driver),
@@ -136,15 +139,18 @@ impl State {
         true
     }
 
-    /// Lets the graphics card do what is wanted.
+    /// Lets the graphics card do what is wanted. It has nothing to do with virtual
+    /// outputs, which are not in the outcome.
     fn switch(
         &mut self,
         wishes: &[Wish],
         now: Duration,
         apply: impl FnOnce(Switching<'_>, &[monitors::Lit]) -> Outcome,
     ) -> Outcome {
-        let wanted: Vec<_> = wishes.iter().map(|wish| wish.lit.clone()).collect();
-        let shown = self.monitors.shown.clone();
+        let wanted = wishes.iter().map(|wish| &wish.lit);
+        let wanted: Vec<_> = wanted.filter(|lit| !lit.is_virtual).cloned().collect();
+        let shown = self.monitors.shown.iter();
+        let shown: Vec<_> = shown.filter(|it| !it.lit.is_virtual).cloned().collect();
         let is_same = wanted.len() == shown.len()
             && wanted
                 .iter()
@@ -160,9 +166,10 @@ impl State {
     }
 
     /// Tells the model and the clients about the monitors that show something
-    /// now.
-    fn show_monitors(&mut self, mut wishes: Vec<Wish>, outcome: Outcome, now: Duration) {
-        let Outcome { shown, touched } = outcome;
+    /// now, and about the virtual outputs that are wanted.
+    pub(crate) fn show_monitors(&mut self, mut wishes: Vec<Wish>, outcome: Outcome, now: Duration) {
+        let Outcome { mut shown, touched } = outcome;
+        shown.extend(self.monitors.virtual_outputs(&wishes));
         let pointer = self.pointer_place();
         let mode = |wish: &Wish| shown.iter().find(|shown| shown.lit.is(&wish.lit));
         wishes.retain_mut(|wish| {
@@ -182,7 +189,16 @@ impl State {
         }
         self.arrangements.is_stale = true;
         let mut is_changed = false;
-        for (wish, place) in wishes.iter().zip(monitors::places(&wishes)) {
+        let is_other = |screen: &&Screen| {
+            let mut shown = self.monitors.shown.iter();
+            !shown.any(|shown| shown.output == screen.output)
+        };
+        let taken = self.screens.iter().filter(is_other).map(|screen| {
+            let area = render::area(&screen.output);
+            area.left() + area.width()
+        });
+        let places = monitors::places(&wishes, taken.max());
+        for (wish, place) in wishes.iter().zip(places) {
             let mut shown = self.monitors.shown.iter();
             let Some(Shown { output, .. }) = shown.find(|shown| shown.lit.is(&wish.lit)) else {
                 continue;
@@ -196,7 +212,12 @@ impl State {
                 && output.current_location() == place;
             if !is_same {
                 let scale = Scale::Fractional(wish.scale);
+                let old = output.current_mode().filter(|_| wish.lit.is_virtual);
                 output.change_current_state(Some(mode), Some(transform), Some(scale), Some(place));
+                if let Some(old) = old.filter(|old| *old != mode) {
+                    output.set_preferred(mode);
+                    output.delete_mode(old);
+                }
             }
             is_changed |= !is_same;
             match self.id_of(&output) {
@@ -220,7 +241,9 @@ impl State {
                     let identity = wish.names.identity.clone();
                     output.user_data().insert_if_missing(|| identity);
                     is_changed = true;
-                    if self.show_output(output, wish.names.clone()).is_none() {
+                    let is_virtual = wish.lit.is_virtual;
+                    let names = wish.names.clone();
+                    if self.show_output(output, names, is_virtual).is_none() {
                         warn!(
                             output = wish.lit.connector,
                             "there is such an output already"

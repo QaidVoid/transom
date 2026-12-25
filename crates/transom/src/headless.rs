@@ -109,6 +109,7 @@ impl VirtualMonitor {
             offers: offers.collect(),
             size: (0, 0),
             subpixel: Subpixel::Unknown,
+            is_virtual: false,
         }
     }
 }

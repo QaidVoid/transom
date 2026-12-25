@@ -17,7 +17,7 @@ use transom_ipc as ipc;
 use crate::{
     keyboard::LayoutChoice,
     keys::{self, Modifiers, Stroke},
-    outputs::OutputChange,
+    outputs::{OutputChange, OutputMode},
 };
 
 /// How many errors get a suggestion. Finding one is slow, and nobody reads
@@ -97,6 +97,19 @@ pub enum Command {
     KeepOutputs,
     /// Takes the changes of outputs back that would go away.
     RestoreOutputs,
+    /// Creates an output without a monitor.
+    CreateVirtualOutput {
+        /// Its name, which no other output has.
+        name: String,
+        /// Its size and refresh rate.
+        mode: OutputMode,
+        /// The number of physical pixels for each logical one.
+        scale: f64,
+    },
+    /// Removes the output with this name that was created like that.
+    RemoveVirtualOutput(String),
+    /// Brings the pointer and the focus back from a virtual output.
+    ReturnPointer,
     /// Shows a list of all binds or hides it.
     ShowBinds(Switch),
     /// Ends the session.

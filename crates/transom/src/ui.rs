@@ -435,11 +435,11 @@ impl Ui {
     }
 
     /// Lets the views react, and puts them on the outputs. A view stays on its
-    /// output, and one without any goes to the `active` one.
+    /// output, and one without any goes to `output`.
     pub(crate) fn arrange(
         &mut self,
         screens: &mut [Screen],
-        active: Option<OutputId>,
+        output: Option<OutputId>,
         now: Duration,
     ) {
         let Some(app) = &mut self.app else {
@@ -447,7 +447,7 @@ impl Ui {
         };
         app.advance(now);
         for view in &mut self.views {
-            let mut wanted = [view.output, active].into_iter().flatten();
+            let mut wanted = [view.output, output].into_iter().flatten();
             let index = wanted.find_map(|id| screens.iter().position(|screen| screen.id == id));
             if let Some(screen) = index.and_then(|index| screens.get_mut(index))
                 && view.arrange(&mut app.embedded, screen)
@@ -559,9 +559,9 @@ impl State {
 
     fn open_binds(&mut self, now: Duration) {
         let groups = views::groups(self.keyboard.binds());
-        let active = self.windows.model.active_output();
+        let output = self.output_for_notices();
         let mut screens = self.screens.iter();
-        let screen = screens.find(|screen| Some(screen.id) == active);
+        let screen = screens.find(|screen| Some(screen.id) == output);
         let screen = screen.or(self.screens.first());
         let room = screen
             .map(|screen| screen.bounds().size)
@@ -609,8 +609,8 @@ impl State {
                 Wish::Quit => self.is_over = true,
             }
         }
-        let active = self.windows.model.active_output();
-        self.ui.arrange(&mut self.screens, active, now);
+        let output = self.output_for_notices();
+        self.ui.arrange(&mut self.screens, output, now);
     }
 
     /// Tells the views where the pointer is.

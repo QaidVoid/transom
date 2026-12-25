@@ -75,7 +75,10 @@ impl Command {
             Self::TurnMonitorsOff
             | Self::ChangeOutput { .. }
             | Self::KeepOutputs
-            | Self::RestoreOutputs => Topic::Outputs,
+            | Self::RestoreOutputs
+            | Self::CreateVirtualOutput { .. }
+            | Self::RemoveVirtualOutput(_)
+            | Self::ReturnPointer => Topic::Outputs,
             Self::UseLayout(_)
             | Self::ToggleInhibit
             | Self::FreePointer
@@ -148,6 +151,11 @@ impl fmt::Display for Command {
             }
             Self::KeepOutputs => f.write_str("Keep the changes of outputs"),
             Self::RestoreOutputs => f.write_str("Take the changes of outputs back"),
+            Self::CreateVirtualOutput { name, .. } => {
+                write!(f, "Create the virtual output {name}")
+            }
+            Self::RemoveVirtualOutput(name) => write!(f, "Remove the virtual output {name}"),
+            Self::ReturnPointer => f.write_str("Return from a virtual output"),
             Self::EnterMode(name) => write!(f, "Enter the mode {name}"),
             Self::LeaveMode => f.write_str("Leave the mode"),
             Self::Drag(DragKind::Move) => f.write_str("Drag the window"),

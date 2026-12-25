@@ -235,6 +235,7 @@ fn every_setting_reaches_the_model() {
         outputs: BTreeMap::from([(
             "desk".into(),
             OutputSettings {
+                is_virtual: false,
                 connector: Some("DP-1".into()),
                 make: Some("ABC".into()),
                 model: Some("D".into()),
@@ -733,6 +734,23 @@ fn every_action_can_be_bound() {
         ("turn_monitors_off", Command::TurnMonitorsOff),
         ("keep_outputs", Command::KeepOutputs),
         ("restore_outputs", Command::RestoreOutputs),
+        ("return_pointer", Command::ReturnPointer),
+        (
+            "create_virtual_output(\"tablet\", 1280, 800, scale = 1.5)",
+            Command::CreateVirtualOutput {
+                name: "tablet".into(),
+                mode: OutputMode {
+                    width: 1280,
+                    height: 800,
+                    refresh: Some(60.0),
+                },
+                scale: 1.5,
+            },
+        ),
+        (
+            "remove_virtual_output(\"tablet\")",
+            Command::RemoveVirtualOutput("tablet".into()),
+        ),
         ("show_binds()", Command::ShowBinds(Switch::Toggle)),
         ("quit()", Command::Quit { ask: true }),
         (

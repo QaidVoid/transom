@@ -643,6 +643,11 @@ impl State {
                 surface.and_then(|surface| self.windows.home_of(surface))
             }
         };
+        let mut screens = self.screens.iter_mut();
+        let screen = screens.find(|screen| Some(screen.id) == home);
+        if let Some(screen) = screen {
+            screen.watch(now);
+        }
         let screen = home.and_then(|home| self.screen(home));
         let refresh = screen.map_or(USUAL_REFRESH, Screen::refresh);
         let is_output = matches!(

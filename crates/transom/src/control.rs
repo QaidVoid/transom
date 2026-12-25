@@ -109,6 +109,7 @@ impl Compositor {
                     height: known.area.height(),
                 },
                 is_focused: model.active_output() == Some(screen.id),
+                is_virtual: known.is_virtual,
             })
         });
         let mut outputs: Vec<_> = shown.collect();
@@ -129,6 +130,7 @@ impl Compositor {
                 turn: ipc::Turn::Upright,
                 area: ipc::Area::default(),
                 is_focused: false,
+                is_virtual: head.is_virtual,
             });
         }
         outputs.sort_by(|a, b| a.connector.cmp(&b.connector));

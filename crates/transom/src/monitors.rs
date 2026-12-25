@@ -7,7 +7,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Size, Transform},
 };
 use tracing::{info, warn};
-use transom_config::{OutputChange, OutputSettings, Turn};
+use transom_config::{OutputChange, OutputMode, OutputSettings, Turn};
 use transom_core::{OutputIdentity, OutputRef};
 
 use crate::{
@@ -18,10 +18,17 @@ use crate::{
 /// How long a change waits for somebody who says that it is good.
 const TRIAL: Duration = Duration::from_secs(15);
 
+/// What a virtual output shows when nothing else is wanted.
+const USUAL_MODE: OutputMode = OutputMode {
+    width: 1920,
+    height: 1080,
+    refresh: None,
+};
+
 /// The finest step of a scale. Programs learn about scales in this unit.
 const SCALE_STEPS: f64 = 120.0;
 
-/// A monitor that is connected.
+/// A monitor that is connected, or an output that stands for none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Head {
     /// The name of the connector, such as `DP-1`.
@@ -32,6 +39,8 @@ pub(crate) struct Head {
     /// The width and height in millimeters, or zeros.
     pub(crate) size: (i32, i32),
     pub(crate) subpixel: Subpixel,
+    /// Whether there is no monitor, so only programs can see what it shows.
+    pub(crate) is_virtual: bool,
 }
 
 /// A monitor that shows something, or should.
@@ -40,6 +49,7 @@ pub(crate) struct Lit {
     pub(crate) connector: String,
     pub(crate) monitor: Monitor,
     pub(crate) mode: Offer,
+    pub(crate) is_virtual: bool,
 }
 
 /// A monitor that shows something, and the output that stands for it.
@@ -91,10 +101,13 @@ pub(crate) struct Refused {
     pub(crate) instead: Option<Offer>,
 }
 
-/// The monitors, and what is wanted from them.
+/// The monitors, and what is wanted from them. Virtual outputs are among them,
+/// after the real ones.
 #[derive(Debug, Default)]
 pub(crate) struct Monitors {
     settings: BTreeMap<String, OutputSettings>,
+    /// The virtual outputs that the settings do not mention.
+    created: Vec<(String, OutputSettings)>,
     heads: Vec<Head>,
     pub(crate) shown: Vec<Shown>,
     by_hand: Vec<ByHand>,
@@ -125,6 +138,12 @@ pub(crate) enum Refusal {
     /// The graphics card cannot do this.
     #[error("the graphics card cannot do this")]
     Driver,
+    /// Another output has this name, or no output can have it.
+    #[error("an output cannot get this name")]
+    BadName,
+    /// The output comes from the configuration.
+    #[error("the configuration has this output, so it can only be turned off")]
+    Configured,
 }
 
 impl Head {
@@ -211,7 +230,11 @@ impl Monitors {
     pub(crate) fn configure(&mut self, settings: &BTreeMap<String, OutputSettings>) {
         if self.settings != *settings {
             self.settings.clone_from(settings);
-            self.by_hand.clear();
+            let is_created = |it: &ByHand| {
+                let mut created = self.created.iter();
+                created.any(|(name, _)| *name == it.connector)
+            };
+            self.by_hand.retain(is_created);
             self.trial = None;
             self.is_stale = true;
         }
@@ -262,6 +285,7 @@ impl Monitors {
         for (head, change) in changes {
             let head = self.heads.get(*head).ok_or(Refusal::NoSuchMonitor)?;
             if let OutputChange::Mode(mode) = change
+                && !head.is_virtual
                 && modes::wanted(&head.offers, *mode).is_none()
             {
                 return Err(Refusal::NoSuchMode);
@@ -290,7 +314,7 @@ impl Monitors {
             !changed.any(|new| new.connector == old.connector && new.monitor == old.monitor)
         });
         self.by_hand.extend(changed);
-        self.is_empty = self.enabled(false).is_empty();
+        self.is_empty = self.are_all_off();
         if confirm || self.is_empty {
             let before = self.trial.take().map(|trial| trial.before);
             self.trial = Some(Trial {
@@ -306,6 +330,75 @@ impl Monitors {
         self.by_hand = undo.by_hand;
         self.trial = undo.trial;
         self.is_empty = undo.is_empty;
+    }
+
+    /// Creates a virtual output. Another one that was removed and had this name
+    /// has no influence on it.
+    pub(crate) fn create(
+        &mut self,
+        name: &str,
+        mode: OutputMode,
+        scale: f64,
+    ) -> Result<(), Refusal> {
+        let is_taken = self.heads.iter().any(|head| head.connector == *name)
+            || self.settings.contains_key(name);
+        if is_taken || !is_usable(name) {
+            return Err(Refusal::BadName);
+        }
+        let trial = self.trial.iter_mut().map(|trial| &mut trial.before);
+        for by_hand in trial.chain([&mut self.by_hand]) {
+            by_hand.retain(|it| it.connector != *name);
+        }
+        let settings = OutputSettings {
+            is_virtual: true,
+            mode: Some(mode),
+            scale,
+            ..OutputSettings::default()
+        };
+        self.created.push((name.to_owned(), settings));
+        self.add_virtual_heads();
+        Ok(())
+    }
+
+    /// Removes a virtual output that was created.
+    pub(crate) fn remove(&mut self, name: &str) -> Result<(), Refusal> {
+        let place = self.created.iter().position(|(known, _)| known == name);
+        let Some(place) = place else {
+            let is_configured = |head: &Head| head.is_virtual && head.connector == *name;
+            return Err(match self.heads.iter().any(is_configured) {
+                true => Refusal::Configured,
+                false => Refusal::NoSuchMonitor,
+            });
+        };
+        self.created.remove(place);
+        self.add_virtual_heads();
+        Ok(())
+    }
+
+    /// Brings the virtual outputs among the monitors up to date. A monitor that
+    /// has the same name takes the place of one.
+    fn add_virtual_heads(&mut self) {
+        self.heads.retain(|head| !head.is_virtual);
+        let configured = self.settings.iter();
+        let configured = configured.filter(|(name, it)| it.is_virtual && is_usable(name));
+        let created = self.created.iter().map(|(name, settings)| (name, settings));
+        for (name, settings) in configured.chain(created) {
+            if self.heads.iter().any(|head| head.connector == *name) {
+                continue;
+            }
+            let monitor = virtual_monitor();
+            let mut by_hand = self.by_hand.iter();
+            let by_hand = by_hand.find(|it| it.connector == *name && it.monitor == monitor);
+            let settings = by_hand.map_or(settings, |it| &it.settings);
+            self.heads.push(Head {
+                connector: name.clone(),
+                monitor,
+                offers: vec![settings.mode.unwrap_or(USUAL_MODE).into()],
+                size: (0, 0),
+                subpixel: Subpixel::Unknown,
+                is_virtual: true,
+            });
+        }
     }
 
     /// Learns which monitors are connected now. Some of those that sleep look as
@@ -332,10 +425,11 @@ impl Monitors {
             }
             self.is_doubtful = true;
         }
-        if self.heads != heads {
+        if !self.heads.iter().filter(|head| !head.is_virtual).eq(&heads) {
             self.heads = heads;
             self.is_empty = false;
         }
+        self.add_virtual_heads();
     }
 
     /// The connected monitor that has this name.
@@ -359,6 +453,27 @@ impl Monitors {
             .position(|head| head.is(connector, monitor))
     }
 
+    /// The virtual outputs that show something when the outputs are as wanted.
+    pub(crate) fn virtual_outputs(&self, wishes: &[Wish]) -> Vec<Shown> {
+        let wanted = wishes.iter().map(|wish| &wish.lit);
+        let shown = wanted.filter(|lit| lit.is_virtual).filter_map(|lit| {
+            let mut shown = self.shown.iter();
+            let output = match shown.find(|shown| shown.lit.is(lit)) {
+                Some(shown) => shown.output.clone(),
+                None => {
+                    let mut heads = self.heads.iter();
+                    let head = heads.find(|head| head.is(&lit.connector, &lit.monitor));
+                    head?.output(lit.mode)
+                }
+            };
+            Some(Shown {
+                lit: lit.clone(),
+                output,
+            })
+        });
+        shown.collect()
+    }
+
     /// The settings that fit a monitor, without those by hand.
     fn configured(&self, head: &Head) -> Option<(&String, &OutputSettings)> {
         let Monitor {
@@ -366,6 +481,10 @@ impl Monitors {
             model,
             serial,
         } = &head.monitor;
+        if head.is_virtual {
+            let configured = self.settings.get_key_value(&head.connector);
+            return configured.filter(|(_, settings)| settings.is_virtual);
+        }
         self.settings.iter().find(|(_, settings)| {
             settings.is_for(
                 &head.connector,
@@ -379,9 +498,12 @@ impl Monitors {
     fn settings_of(&self, head: &Head) -> Option<&OutputSettings> {
         let mut by_hand = self.by_hand.iter();
         let by_hand = by_hand.find(|other| head.is(&other.connector, &other.monitor));
+        let mut created = self.created.iter();
+        let created = created.find(|(name, _)| head.is_virtual && *name == head.connector);
         by_hand
             .map(|other| &other.settings)
             .or_else(|| self.configured(head).map(|(_, settings)| settings))
+            .or(created.map(|(_, settings)| settings))
     }
 
     /// What a monitor is called. It is recognized by what it says about itself.
@@ -416,15 +538,22 @@ impl Monitors {
         }
     }
 
-    /// How the connected monitors should be. When the settings turn off all of
-    /// them, nobody could use the session, so all of them are on then. Only the
+    /// How the connected monitors should be. When the settings turn off all real
+    /// ones, nobody could use the session, so all of them are on then. Only the
     /// user can do that by hand.
     pub(crate) fn wishes(&self) -> Vec<Wish> {
-        let enabled = self.enabled(false);
-        match enabled.is_empty() && !self.is_empty {
-            true => self.enabled(true),
-            false => enabled,
-        }
+        let is_forced = !self.is_empty && self.are_all_off();
+        let heads = self.heads.iter();
+        heads
+            .filter_map(|head| self.wish(head, is_forced && !head.is_virtual))
+            .collect()
+    }
+
+    /// Whether there are real monitors, and the settings turn off all of them.
+    fn are_all_off(&self) -> bool {
+        let mut monitors = self.heads.iter().filter(|head| !head.is_virtual).peekable();
+        let is_on = |head: &Head| self.wish(head, false).is_some();
+        monitors.peek().is_some() && !monitors.any(is_on)
     }
 
     /// How the monitors should be when only some of them change. The others stay
@@ -446,13 +575,6 @@ impl Monitors {
             present.is_some()
         });
         wishes
-    }
-
-    fn enabled(&self, with_disabled: bool) -> Vec<Wish> {
-        let heads = self.heads.iter();
-        heads
-            .filter_map(|head| self.wish(head, with_disabled))
-            .collect()
     }
 
     /// The mode of a monitor, unless it is off.
@@ -530,6 +652,7 @@ impl Monitors {
                 connector: name.clone(),
                 monitor: head.monitor.clone(),
                 mode: head.offers[mode],
+                is_virtual: head.is_virtual,
             },
             scale: (settings.scale * SCALE_STEPS).round() / SCALE_STEPS,
             turn: settings.turn,
@@ -557,14 +680,29 @@ pub(crate) struct Undo {
     is_empty: bool,
 }
 
+/// Whether an output can have this name.
+fn is_usable(name: &str) -> bool {
+    !name.is_empty() && !name.contains(char::is_control)
+}
+
+/// What a virtual output says about itself.
+fn virtual_monitor() -> Monitor {
+    Monitor {
+        make: Some("Transom".to_owned()),
+        model: Some("Virtual output".to_owned()),
+        serial: None,
+    }
+}
+
 /// The places of the upper left corners. Monitors without a place stand to the
-/// right of all others, in their order.
-pub(crate) fn places(wishes: &[Wish]) -> Vec<Point<i32, Logical>> {
+/// right of all others, in their order. `taken` is the right edge of the outputs
+/// that are not among them.
+pub(crate) fn places(wishes: &[Wish], taken: Option<i32>) -> Vec<Point<i32, Logical>> {
     let right = |(wish, (x, _)): (&Wish, (i32, i32))| x + wish.size().w;
     let fixed = wishes
         .iter()
         .filter_map(|wish| Some((wish, wish.position?)));
-    let mut end = fixed.map(right).max().unwrap_or(0);
+    let mut end = fixed.map(right).chain(taken).max().unwrap_or(0);
     let place = |wish: &Wish| {
         let place = wish.position.unwrap_or((end, 0));
         if wish.position.is_none() {

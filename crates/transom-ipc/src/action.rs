@@ -304,6 +304,31 @@ pub enum Action {
     KeepOutputs,
     /// Takes these changes back at once.
     RestoreOutputs,
+    /// Creates an output without a monitor until the session ends.
+    CreateVirtualOutput {
+        /// Its name, which no other output has.
+        name: String,
+        /// The width in pixels.
+        #[serde(default = "usual_width")]
+        width: u16,
+        /// The height in pixels.
+        #[serde(default = "usual_height")]
+        height: u16,
+        /// The refresh rate in hertz.
+        #[serde(default = "usual_refresh")]
+        refresh: f64,
+        /// The number of physical pixels for each logical one.
+        #[serde(default = "usual_scale")]
+        scale: f64,
+    },
+    /// Removes such an output.
+    RemoveVirtualOutput {
+        /// Its name.
+        name: String,
+    },
+    /// Brings the pointer and the focus back from a virtual output to the
+    /// nearest monitor.
+    ReturnPointer,
     /// Shows a list of all binds, or hides it.
     ShowBinds {
         /// Whether it is shown.
@@ -649,6 +674,22 @@ fn yes() -> bool {
     true
 }
 
+fn usual_width() -> u16 {
+    1920
+}
+
+fn usual_height() -> u16 {
+    1080
+}
+
+fn usual_refresh() -> f64 {
+    60.0
+}
+
+fn usual_scale() -> f64 {
+    1.0
+}
+
 impl Action {
     /// Checks that all values are possible. The configuration has the same
     /// limits.
@@ -697,6 +738,21 @@ impl Action {
             Self::Stretch { pixels, .. } => within("the distance", *pixels, PIXELS),
             Self::Spawn { command } => not_empty("the command", command),
             Self::ChangeOutput { change, .. } => change.check(),
+            Self::CreateVirtualOutput {
+                width,
+                height,
+                refresh,
+                scale,
+                ..
+            } => {
+                let mode = OutputChange::Mode {
+                    width: *width,
+                    height: *height,
+                    refresh: Some(*refresh),
+                };
+                mode.check()?;
+                OutputChange::Scale { factor: *scale }.check()
+            }
             _ => Ok(()),
         }
     }

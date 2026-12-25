@@ -41,6 +41,10 @@ pub(crate) const USUAL_REFRESH: Duration = Duration::from_nanos(16_666_667);
 /// How long the display gets only finished pictures after it refused a frame.
 const CAUTION: Duration = Duration::from_secs(1);
 
+/// How long clients go on as if somebody saw a virtual output after a program
+/// took a picture of it or waited for one.
+const ATTENTION: Duration = Duration::from_secs(1);
+
 /// What became of the frames of an output since it appeared.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -77,6 +81,11 @@ pub(crate) struct Screen {
     pub(crate) output: Output,
     pub(crate) global: GlobalId,
     pub(crate) counts: Counts,
+    /// Whether there is no display. Nothing is drawn then, and only programs can
+    /// take pictures of what there is to see.
+    pub(crate) is_virtual: bool,
+    /// Until when somebody looks at a virtual output.
+    watched_until: Duration,
     /// How often it was looked at what there is to see.
     turn: u64,
     /// The turn whose picture is visible.
@@ -128,6 +137,7 @@ impl Screen {
         global: GlobalId,
         transform: Transform,
         offer: Option<DmabufFeedback>,
+        is_virtual: bool,
     ) -> Self {
         let (size, scale) = render::extent(&output);
         Self {
@@ -138,6 +148,8 @@ impl Screen {
             output,
             global,
             counts: Counts::default(),
+            is_virtual,
+            watched_until: Duration::ZERO,
             turn: 0,
             visible_turn: 0,
             seen: None,
@@ -192,9 +204,9 @@ impl Screen {
     }
 
     /// Which of its pictures was drawn last and which is visible, unless the
-    /// monitor sleeps.
+    /// monitor sleeps. Nobody waits for those of a virtual output.
     pub(crate) fn pictures(&self) -> Option<Pictures> {
-        (!self.is_dark).then_some(Pictures {
+        (!self.is_dark && !self.is_virtual).then_some(Pictures {
             drawn: self.turn,
             visible: self.visible_turn,
         })
@@ -222,11 +234,20 @@ impl Screen {
     /// Whether nothing of the session can be seen here, now and with the frame
     /// that is on the way.
     pub(crate) fn hides_session(&self) -> bool {
-        self.is_dark || (self.is_hiding && self.will_hide != Some(false))
+        self.is_virtual || self.is_dark || (self.is_hiding && self.will_hide != Some(false))
     }
 
     pub(crate) fn change(&mut self) {
         self.schedule.change();
+    }
+
+    /// Notes that a program wants to see this output now. The clients on a
+    /// virtual one can draw as often as on any other for a while.
+    pub(crate) fn watch(&mut self, now: Duration) {
+        if self.is_virtual {
+            self.watched_until = now + ATTENTION;
+            self.schedule.hurry(now);
+        }
     }
 
     /// Whether it is time to draw the next frame.
@@ -293,7 +314,8 @@ impl Screen {
     }
 
     /// Draws the elements, which go from the topmost one to the lowest, and
-    /// hands the frame to the display. `surfaces` are those that want to know
+    /// hands the frame to the display. For a virtual output, this only notes what
+    /// there is to see. `surfaces` are those that want to know
     /// about it, whether or not they can be seen, and `hides` says whether the
     /// elements hide the session. The result can be read once the frame is
     /// finished, if that is not known yet.
@@ -320,6 +342,13 @@ impl Screen {
         let filler = filler.map(|(element, _)| element.id().clone());
         self.seen = Some(seen);
         let filler = self.collect(surfaces, filler.as_ref(), now);
+        if self.is_virtual {
+            self.schedule.pretend(match now < self.watched_until {
+                true => self.schedule.next_refresh(now),
+                false => now + PATIENCE,
+            });
+            return Ok(None);
+        }
         self.fill(filler.as_ref(), backend.offer(&self.output));
         if !is_changed && !self.is_retry {
             self.counts.skipped += 1;
@@ -504,7 +533,9 @@ impl Screen {
             End::Shown { missed, .. } => {
                 self.counts.missed += missed;
                 self.is_hiding = self.will_hide.take().unwrap_or(false);
-                backend.show(&self.output);
+                if !self.is_virtual {
+                    backend.show(&self.output);
+                }
             }
             End::Rested { .. } if self.is_retry => return,
             End::Rested { .. } => {}

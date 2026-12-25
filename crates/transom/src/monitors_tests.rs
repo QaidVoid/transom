@@ -17,6 +17,7 @@ fn head(connector: &str, serial: Option<&str>) -> Head {
         }],
         size: (0, 0),
         subpixel: Subpixel::Unknown,
+        is_virtual: false,
     }
 }
 
@@ -115,7 +116,7 @@ fn monitors_without_a_place_follow_the_furthest_one() {
     };
     let heads = ["DP-1", "DP-2", "DP-3"].map(|connector| head(connector, None));
     let monitors = monitors(&heads, &[("a", placed), ("b", turned)]);
-    let places = places(&monitors.wishes()).into_iter();
+    let places = places(&monitors.wishes(), None).into_iter();
     let places: Vec<_> = places.map(|place| (place.x, place.y)).collect();
     assert_eq!(places, [(1780, 0), (500, -40), (2860, 0)]);
 }

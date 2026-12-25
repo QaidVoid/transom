@@ -266,7 +266,7 @@ impl Compositor {
     /// name.
     pub(crate) fn add_output(&mut self, output: Output) -> Option<OutputId> {
         let names = plain_names(&output);
-        let id = self.state.show_output(output.clone(), names)?;
+        let id = self.state.show_output(output.clone(), names, false)?;
         if let Backend::Headless(memory) = &mut self.state.backend {
             memory.add(output);
         }
@@ -289,11 +289,11 @@ impl Compositor {
         state.monitors.configure(settings);
         state.look_at_monitors();
         state.follow_monitors(now);
-        if state.monitors.heads().is_empty() {
+        if state.monitors.heads().iter().all(|head| head.is_virtual) {
             warn!("no monitor is connected, so nothing can be seen until one is");
             return true;
         }
-        !state.screens.is_empty()
+        state.screens.iter().any(|screen| !screen.is_virtual)
     }
 
     /// Notes that monitors may have been connected or disconnected.
@@ -827,7 +827,8 @@ impl Compositor {
     pub(crate) fn resize(&mut self, size: Size<i32, Physical>, scale: f64) {
         let state = &mut self.state;
         let transform = state.backend.transform();
-        for screen in &mut state.screens {
+        state.monitors.is_stale = true;
+        for screen in state.screens.iter_mut().filter(|it| !it.is_virtual) {
             if let Backend::Nested(nested) = &state.backend {
                 nested.fit(&screen.output, size, scale);
             }
@@ -847,10 +848,11 @@ impl Compositor {
         &self.state.screens
     }
 
-    /// The backend and an output. Returns nothing when the output is gone.
+    /// The backend and an output. Returns nothing when the output is gone or has
+    /// no display.
     pub(crate) fn display(&mut self, id: OutputId) -> Option<(&mut Backend, &Output)> {
         let mut screens = self.state.screens.iter();
-        let screen = screens.find(|screen| screen.id == id)?;
+        let screen = screens.find(|screen| screen.id == id && !screen.is_virtual)?;
         Some((&mut self.state.backend, &screen.output))
     }
 
@@ -1077,12 +1079,17 @@ fn opening(screens: &[Screen], surface: &WlSurface, time: Duration) -> Duration 
 impl State {
     /// Adds an output that has something to show it already. Returns nothing
     /// when one is recognized by the same name.
-    pub(crate) fn show_output(&mut self, output: Output, names: Names) -> Option<OutputId> {
+    pub(crate) fn show_output(
+        &mut self,
+        output: Output,
+        names: Names,
+        is_virtual: bool,
+    ) -> Option<OutputId> {
         let input = Input::OutputAdded(NewOutput {
             identity: names.identity,
             other_names: names.others,
             area: render::area(&output),
-            is_virtual: false,
+            is_virtual,
         });
         let id = self.windows.tell(input).new_output?;
         let global = output.create_global::<Self>(&self.display);
@@ -1093,6 +1100,7 @@ impl State {
             global,
             transform,
             self.offer.clone(),
+            is_virtual,
         ));
         Some(id)
     }

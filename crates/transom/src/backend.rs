@@ -115,11 +115,11 @@ impl Backend {
     }
 
     /// The monitors that are connected, when they can be changed now. Otherwise
-    /// this returns nothing.
+    /// this returns nothing. A window of another session is no monitor.
     pub(crate) fn heads(&mut self) -> Option<Vec<Head>> {
         match self {
             Self::Headless(memory) => memory.is_ready().then(|| memory.heads()),
-            Self::Nested(_) => None,
+            Self::Nested(_) => Some(Vec::new()),
             Self::Displays(displays) => displays.is_ready().then(|| displays.heads()),
         }
     }

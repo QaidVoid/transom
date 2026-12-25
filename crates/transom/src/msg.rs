@@ -214,7 +214,11 @@ impl Readable for Output {
         write!(f, "{:?}", self.connector)?;
         marks(
             f,
-            &[(self.is_focused, "focused"), (self.mode.is_none(), "off")],
+            &[
+                (self.is_focused, "focused"),
+                (self.is_virtual, "virtual"),
+                (self.mode.is_none(), "off"),
+            ],
         )?;
         if self.name != self.connector {
             write!(f, "\n  also       {:?}", self.name)?;

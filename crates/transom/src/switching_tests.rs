@@ -24,6 +24,7 @@ fn head(connector: &str) -> Head {
         offers: vec![offer(40, 60), offer(40, 30), offer(20, 60), offer(10, 60)],
         size: (0, 0),
         subpixel: Subpixel::Unknown,
+        is_virtual: false,
     }
 }
 
@@ -76,6 +77,7 @@ impl Desk {
             connector: (*connector).into(),
             monitor: Monitor::default(),
             mode: self.heads[0].offers[*mode],
+            is_virtual: false,
         };
         wanted.iter().map(lit).collect()
     }

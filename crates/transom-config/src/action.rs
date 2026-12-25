@@ -60,6 +60,25 @@ impl From<ipc::Action> for Command {
             }
             ipc::Action::KeepOutputs => return Self::KeepOutputs,
             ipc::Action::RestoreOutputs => return Self::RestoreOutputs,
+            ipc::Action::CreateVirtualOutput {
+                name,
+                width,
+                height,
+                refresh,
+                scale,
+            } => {
+                return Self::CreateVirtualOutput {
+                    name,
+                    mode: OutputMode {
+                        width,
+                        height,
+                        refresh: Some(refresh),
+                    },
+                    scale,
+                };
+            }
+            ipc::Action::RemoveVirtualOutput { name } => return Self::RemoveVirtualOutput(name),
+            ipc::Action::ReturnPointer => return Self::ReturnPointer,
             ipc::Action::ShowBinds { switch } => return Self::ShowBinds(switch.in_model()),
             ipc::Action::Quit { ask } => return Self::Quit { ask },
             ipc::Action::DragToMove => return Self::Drag(DragKind::Move),
