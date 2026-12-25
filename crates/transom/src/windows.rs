@@ -16,7 +16,8 @@ use smithay::{
             shell::server::{xdg_toplevel, xdg_wm_base},
         },
         wayland_server::{
-            Client, DisplayHandle, Resource, backend::protocol::ProtocolError,
+            Client, DisplayHandle, Resource,
+            backend::{ClientId, protocol::ProtocolError},
             protocol::wl_surface::WlSurface,
         },
     },
@@ -632,6 +633,16 @@ impl Windows {
     /// The name of an open window in the model.
     pub(crate) fn id_of(&self, surface: &WlSurface) -> Option<WindowId> {
         self.list[self.position(surface)?].id
+    }
+
+    /// The open window of a client whose main surface has this number in its
+    /// connection.
+    pub(crate) fn window_of(&self, client: &ClientId, surface: u32) -> Option<WindowId> {
+        let is_it = |window: &&Window| {
+            let main = window.toplevel.wl_surface();
+            main.id().protocol_id() == surface && main.client().is_some_and(|it| it.id() == *client)
+        };
+        self.list.iter().find(is_it)?.id
     }
 
     /// The output that shows a window, and where the window begins on it,

@@ -80,7 +80,7 @@ use smithay::{
 use tracing::{debug, info, warn};
 use transom_config::{Config, Invalid, OutputSettings, Start};
 use transom_core::{
-    Action, DragKind, Input, NewOutput, Origin, OutputId, WindowState, WorkspaceId,
+    Action, DragKind, Input, NewOutput, Origin, OutputId, WindowId, WindowState, WorkspaceId,
 };
 
 use crate::{
@@ -321,11 +321,12 @@ impl Compositor {
     }
 
     /// Adds the client at the other end of `stream`, which comes from `source`.
+    /// Returns its name.
     ///
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect(&mut self, stream: UnixStream, source: Source) -> io::Result<()> {
+    pub fn connect(&mut self, stream: UnixStream, source: Source) -> io::Result<ClientId> {
         self.connect_for(stream, source, None)
     }
 
@@ -343,7 +344,7 @@ impl Compositor {
         stream: UnixStream,
         source: Source,
         purpose: Option<Purpose>,
-    ) -> io::Result<()> {
+    ) -> io::Result<ClientId> {
         let client = ClientState {
             compositor: CompositorClientState::default(),
             pass: self.state.trust.pass(source),
@@ -356,7 +357,11 @@ impl Compositor {
         let client = handle.insert_client(stream, Arc::new(client))?;
         self.lines.add(&client, line);
         self.state.presses.connected(&client, &handle, purpose);
-        Ok(())
+        Ok(client.id())
+    }
+
+    pub(crate) fn window_of(&self, client: &ClientId, surface: u32) -> Option<WindowId> {
+        self.state.windows.window_of(client, surface)
     }
 
     /// Uses another configuration. What is the same as before stays untouched.

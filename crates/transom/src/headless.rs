@@ -10,7 +10,7 @@ use smithay::{
 };
 
 use transom_config::{Config, Invalid, Start};
-use transom_core::{Action, Origin, OutputId};
+use transom_core::{Action, Origin, OutputId, WindowId};
 use transom_ipc::{Preview, State, Window};
 
 use crate::{
@@ -34,6 +34,7 @@ pub use crate::{
     screen::Counts,
     viewer::Viewer,
 };
+pub use smithay::reexports::wayland_server::backend::ClientId;
 
 /// The properties of a virtual output.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -228,12 +229,19 @@ impl Headless {
     }
 
     /// Adds the client at the other end of `stream`, which comes from `source`.
+    /// Returns its name.
     ///
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect(&mut self, stream: UnixStream, source: Source) -> Result<(), Error> {
+    pub fn connect(&mut self, stream: UnixStream, source: Source) -> Result<ClientId, Error> {
         Ok(self.compositor.connect(stream, source)?)
+    }
+
+    /// The open window of a client whose main surface has this number in its
+    /// connection.
+    pub fn window_of(&self, client: &ClientId, surface: u32) -> Option<WindowId> {
+        self.compositor.window_of(client, surface)
     }
 
     /// Adds a client like [`connect`](Self::connect), as one of a program that was
@@ -242,7 +250,7 @@ impl Headless {
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect_for(&mut self, stream: UnixStream, workspace: &str) -> Result<(), Error> {
+    pub fn connect_for(&mut self, stream: UnixStream, workspace: &str) -> Result<ClientId, Error> {
         let source = Source::Ordinary;
         let workspace = self.compositor.workspace_named(workspace);
         Ok(self
@@ -257,7 +265,11 @@ impl Headless {
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect_for_scratchpad(&mut self, stream: UnixStream, number: u64) -> Result<(), Error> {
+    pub fn connect_for_scratchpad(
+        &mut self,
+        stream: UnixStream,
+        number: u64,
+    ) -> Result<ClientId, Error> {
         let source = Source::Ordinary;
         Ok(self
             .compositor

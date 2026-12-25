@@ -1,0 +1,6 @@
+layout {
+  usual    = floating
+  border   = 0
+  gaps     = { inner = 0, outer = 0 }
+  floating = { remember = false, snap = 0 }
+}

@@ -63,7 +63,7 @@ jobs:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Refresh the lockfile of the fuzz targets
+      - name: Refresh the other lockfiles
         env:
           PR: ${{ steps.release-plz.outputs.pr }}
         run: |
@@ -72,9 +72,10 @@ jobs:
           git fetch origin "$branch"
           git switch -C "$branch" FETCH_HEAD
           cargo update --workspace --manifest-path fuzz/Cargo.toml
-          git diff --quiet -- fuzz/Cargo.lock && exit 0
+          cargo update --workspace --manifest-path conformance/Cargo.toml
+          git diff --quiet -- fuzz/Cargo.lock conformance/Cargo.lock && exit 0
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add fuzz/Cargo.lock
-          git commit -m "chore(release): refresh the lockfile of the fuzz targets"
+          git add fuzz/Cargo.lock conformance/Cargo.lock
+          git commit -m "chore(release): refresh the other lockfiles"
           git push origin "$branch"

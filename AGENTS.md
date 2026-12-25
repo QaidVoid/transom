@@ -35,7 +35,7 @@ Transom is a Wayland compositor and window manager written in Rust. These rules 
 - Avoid allocation in paths that run for every frame or input event. Reuse buffers.
 - Nothing a client, a configuration or another process sends may cause a panic or a hang.
 - Use `expect` only for internal invariants, and write the message as the invariant that was broken.
-- `unsafe` is denied in the whole workspace. There are two exceptions. `crates/transom/src/gl.rs` creates the GL renderer and finds out whether the GPU was reset. `crates/transom/src/shared_memory.rs` writes pictures into memory that a client shares. Both explain in their doc comments why each call is sound. Ask before using it anywhere else or for anything more.
+- `unsafe` is denied in the whole workspace. There are two exceptions. `crates/transom/src/gl.rs` creates the GL renderer and finds out whether the GPU was reset. `crates/transom/src/shared_memory.rs` writes pictures into memory that a client shares. Both explain in their doc comments why each call is sound. The test crate in `conformance/` is no part of the workspace and needs it for the bindings of the suite. Ask before using it anywhere else or for anything more.
 - Never copy or translate code from projects under a copyleft license.
 
 ## Comments and documentation
@@ -63,6 +63,7 @@ Transom is a Wayland compositor and window manager written in Rust. These rules 
 - A random test that fails prints its seed. Keep the case as a named test of the behavior that was broken.
 - After a change to how clients are handled, let hostile ones run for longer with `TRANSOM_ENDURANCE_SECONDS=600 cargo test -p transom-test --test endurance`.
 - After a change to how displays, seats or terminals are used, run `tests/displays/run.py KERNEL`. It uses the displays of a virtual machine. The [contributing page](docs/contributing/index.md) says what it needs.
+- After a change to a protocol, run `conformance/run.py`. It lets the public conformance suite test Transom. Each test that may fail is in `conformance/expected.toml` with its reason, and one that starts to pass has to leave that file.
 - Tests never use the display, session bus or runtime directory of the machine they run on.
 
 ## Safety on a developer's machine

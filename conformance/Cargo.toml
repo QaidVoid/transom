@@ -1,0 +1,21 @@
+[package]
+name = "transom-conformance"
+description = "Lets the Wayland conformance suite run Transom"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+transom = { path = "../crates/transom" }
+transom-config = { path = "../crates/transom-config" }
+transom-core = { path = "../crates/transom-core" }
+wayland-sys = { version = "0.31", features = ["client"] }
+wlcs = "0.1"

@@ -1,0 +1,260 @@
+[[failing]]
+reason = "Transom offers no touch yet."
+tests = [
+    "AllSurfaceTypes/TouchTest.touch_*/subsurface_*",
+    "AllSurfaceTypes/TouchTest.touch_*/xdg_surface_stable*",
+    "TouchInputSubsurfaces/SubsurfaceMultilevelTest.*",
+    "TouchInputSubsurfaces/SubsurfaceTest.*input*",
+    "TouchInputSubsurfaces/SubsurfaceTest.*moves_*",
+    "TouchInputSubsurfaces/SubsurfaceTest.one_*",
+    "TouchInputSubsurfaces/SubsurfaceTest.subsurface_does_not_*",
+    "TouchInputSubsurfaces/SubsurfaceTest.subsurface_of_*",
+    "XdgToplevelStableTest.touch_respects_window_geom_offset",
+    "*/RegionSurfaceInputCombinations.input_inside_region_seen/[579]",
+    "*/RegionSurfaceInputCombinations.input_inside_region_seen/11",
+    "ClippedLargerRegion/RegionSurfaceInputCombinations.input_inside_region_seen/[13]",
+    "FullSurface/RegionSurfaceInputCombinations.input_inside_region_seen/[13]",
+    "MultiRectCorners/RegionSurfaceInputCombinations.input_inside_region_seen/[13]",
+    "SmallerRegion/RegionSurfaceInputCombinations.input_inside_region_seen/[13]",
+    "SubtractedHole*/RegionSurfaceInputCombinations.input_inside_region_seen/[13]",
+    "*Edges/RegionSurfaceInputCombinations.input_inside_region_seen/1[79]",
+    "*Edges/RegionSurfaceInputCombinations.input_inside_region_seen/2[139]",
+    "*Edges/RegionSurfaceInputCombinations.input_inside_region_seen/3[135]",
+    "*Edges/RegionSurfaceInputCombinations.input_inside_region_seen/4[1357]",
+    "MultiRectEdges/RegionSurfaceInputCombinations.input_inside_region_seen/5[3579]",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_falls_*/[579]",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_falls_*/11",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_hits_*/[579]",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_hits_*/11",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_*/[579]",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_*/11",
+    "ToplevelInputRegions/ToplevelInputCombinations.*/5",
+]
+
+[[failing]]
+reason = "A window cannot minimize itself yet, and Transom tells it so."
+tests = [
+    "ExtImageCopyCaptureTest.toplevel_capture_continues_after_minimize",
+    "ForeignToplevelHandleTest.can_unminimize_foreign*",
+    "ForeignToplevelHandleTest.gets_activated_when_unminimized",
+    "ForeignToplevelHandleTest.gets_minimized",
+    "ForeignToplevelHandleTest.gets_unminimized_*",
+]
+
+[[failing]]
+reason = "The tests move a layer surface to a place. The protocol has no such places, so it stays where its anchors put it."
+tests = [
+    "*/XdgPopupPositionerTest.layer_shell_popup_placed_correctly/[1-8]",
+    "[ADG]*/XdgPopupPositionerTest.layer_shell_popup_placed_correctly/0",
+    "Layer/LayerSurfaceLayerTest.below_*",
+    "Layer/LayerSurfaceLayerTest.surface_can_be_moved_to_layer/[0-478]",
+    "Layer/LayerSurfaceLayerTest.surface_on_*",
+    "LayerShellPopup/XdgPopupTest.pointer_focus_goes_to_popup/0",
+]
+
+[[failing]]
+reason = "A layer surface with a smaller picture than it was asked for is placed by its picture. The test expects the size that it was asked for, and the protocol says nothing about it."
+tests = [
+    "Anchor/LayerSurfaceLayoutTest.is_positioned_correctly_when_explicit_size_does_not_match_buffer_size/[0-9]",
+    "Anchor/LayerSurfaceLayoutTest.is_positioned_correctly_when_explicit_size_does_not_match_buffer_size/1?",
+    "Anchor/LayerSurfaceLayoutTest.is_positioned_correctly_when_explicit_size_does_not_match_buffer_size/2[4-7]",
+]
+
+[[failing]]
+reason = "A layer surface that takes the keyboard on demand gets it with a click. The tests expect it from the start."
+tests = [
+    "LayerShellPopup/XdgPopupTest.grabbed_popups_get_done_events_in_correct_order/0",
+    "LayerShellPopup/XdgPopupTest.non_grabbed_popup_does_not_get_keyboard_focus/0",
+    "LayerSurfaceTest.can_lose_keyboard_focus_with_on_demand_keyboard_interactivity",
+]
+
+[[failing]]
+reason = "The surface under the pointer is destroyed, so no event can say that the pointer left it. The suite waits for that event."
+tests = ["*/XdgPopupTest.popup_gives_up_pointer_focus_when_gone/0"]
+
+[[failing]]
+reason = "A window without a geometry of its own reaches as far as its subsurfaces. It keeps its place when one of them sticks out, so its other parts move. The tests expect them where they were."
+tests = [
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/8",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/10",
+    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_extends_parent_input_region/0",
+    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_moves_under_input_device_*",
+]
+
+[[failing]]
+reason = "A window that was unmapped is a new one when it comes back, so it gets a new place. The tests look for it at its former one."
+tests = [
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_after_surface_unmapped_and_remapped/[46]",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/[46]",
+]
+
+[[failing]]
+reason = "The tests demand that the pointer is on neither of two surfaces that are both below it."
+tests = ["XdgShellStableSubsurfaces/SubsurfaceTest.place_*_simple/0"]
+
+[[failing]]
+reason = "Smithay keeps the replaced picture of a subsurface until its parent commits."
+tests = ["*/SubsurfaceTest.sync_subsurface_releases_buffer_replaced_in_cached_state/0"]
+
+[[failing]]
+reason = "The tests want a picture of an output with transparency. An output has none, and Transom does not offer it."
+tests = [
+    "ExtImageCopyCaptureTest.capture_succeeds",
+    "ExtImageCopyCaptureTest.no_second_capture_without_damage",
+    "ExtImageCopyCaptureTest.second_capture_after_damage",
+]
+
+[[failing]]
+reason = "The tests attach another picture and do not say that anything in it changed, so there is nothing new to capture."
+tests = [
+    "ExtImageCopyCaptureTest.cursor_session_captures_pointer_image",
+    "ExtImageCopyCaptureTest.toplevel_capture_second_frame",
+]
+
+[[failing]]
+reason = "Only a client with the keyboard may fill the clipboard. The tests do it without."
+tests = [
+    "CopyCutPaste.given_sink_has_focus_when_source_makes_offer_sink_sees_offer",
+    "ExtDataControlV1Test.copy_from_primary_selection_client_reaches_clipboard",
+    "PrimarySelection.sink_can_*",
+    "PrimarySelection.source_can_supply_request",
+    "PrimarySelection.source_sees_request",
+]
+
+[[failing]]
+reason = "Transom reads the clipboard itself, so that it outlives the program that filled it. The test expects that nobody reads it first."
+tests = ["ExtDataControlV1Test.copy_from_core_protocol_client_reaches_clipboard"]
+
+[[failing]]
+reason = "Transom fills the clipboard before the test listens, and says so for both clipboards. The test counts that as one too many."
+tests = ["ExtDataControlV1Test.data_copied_into_clipboard_is_the_same_as_data_pasted_from_clipboard"]
+
+[[failing]]
+reason = "The target accepts nothing, so the drop is cancelled, as the protocol says. The test expects a drop."
+tests = ["DataDeviceDragAndDropTest.data_device_receives_drop_when_button_released_over_target_surface"]
+
+[[failing]]
+reason = "The client acknowledges its new place or size and does not commit, so nothing changes yet. The tests do not wait for that."
+tests = [
+    "XdgPopupTest.popup_can_be_repositioned",
+    "XdgPopupTest.when_parent_surface_is_moved_a_reactive_popup_is_moved",
+    "XdgToplevelStableTest.surface_can_be_resized_interactively",
+]
+
+[[failing]]
+reason = "The test looks for the event before the first commit, and the protocol sends it with the first configure."
+tests = ["XdgToplevelStableTest.wm_capabilities_are_sent"]
+
+[[failing]]
+reason = "The pointer stops at the edge itself. The test expects the last whole pixel before it."
+tests = ["PointerConstraints.confined_pointer_movement_is_constrained"]
+
+[[failing]]
+reason = "The virtual pointer acts at once and does not wait for the end of a frame."
+tests = ["VirtualPointerV1Test.if_frame_is_not_sent_client_sees_no_events"]
+
+[[failing]]
+reason = "The output of the tests has a thousand frames a second, so that they are fast. The test expects those of a monitor."
+tests = ["FrameSubmission.when_client_endlessly_requests_frame_then_callbacks_are_throttled"]
+
+[[failing]]
+reason = "Smithay disconnects a client that places a popup at a rectangle without a size. The protocol allows one."
+tests = ["XdgPopupTest.zero_size_anchor_rect_stable"]
+
+[[failing]]
+reason = "Transom answers with a configure, as the protocol says. The tests also want the event that names the mode, and Smithay leaves it out when the mode is the same as before."
+tests = [
+    "XdgDecorationV1Test.set_mode_*",
+    "XdgDecorationV1Test.unset_mode_*",
+    "XdgDecorationV1Test.version_2_allows_recreating_*",
+]
+
+[[failing]]
+reason = "The tests want the text focus on a window or popup before it is configured, so before it can have a picture."
+tests = [
+    "TextInputV3WithInputMethodV2Test.text_input_enters_grabbing_popup",
+    "TextInputV3WithInputMethodV2Test.text_input_enters_parent_surface_after_child_destroyed",
+]
+
+[[failing]]
+reason = "Smithay does not notice this mistake of a client, or not in this case."
+tests = [
+    "ExtDataControlV1Test.offering_mime_type_after_setting_selection_is_a_protocol_error",
+    "SurfaceTest.set_buffer_transform_with_invalid_value_is_an_error",
+    "WlPointerTest.a_cursor_surface_cannot_be_given_a_different_role",
+    "WpViewporterTest.source_rectangle_out_of_buffer_bounds_raises_protocol_error",
+    "WpViewporterTest.when_destination_is_not_set_source_must_have_integer_size",
+    "XdgDecorationV1Test.version_1_rejects_decoration_after_buffer_commit",
+    "XdgSurfaceStableTest.creating_*",
+]
+
+[[failing]]
+reason = "Smithay disconnects the client for its mistake, but it names another object or another error than the protocol."
+tests = [
+    "FractionalScaleV1Test.duplicate_fractional_scales_throw_fractional_scale_exists",
+    "ShmTest.create_buffer_with_unknown_format_is_an_error",
+    "WpViewporterTest.assigning_a_viewport_to_a_surface_with_an_existing_viewport_is_an_error",
+    "XdgDecorationV1Test.destroying_toplevel_before_decoration_throws_orphaned",
+    "XdgSurfaceStableTest.ack_configure_for_an_earlier_configure_after_a_later_one_is_an_error",
+    "XdgSurfaceStableTest.ack_configure_twice_for_same_event_is_an_error",
+    "XdgSurfaceStableTest.ack_configure_with_invalid_serial_is_an_error",
+]
+
+[[failing]]
+reason = "The test makes two mistakes at once, and Smithay names the other one."
+tests = ["XdgSurfaceStableTest.ack_configure_without_a_configure_event_is_an_error"]
+
+[[failing]]
+reason = "The suite is changed to wait for the first configure, so it does not make this mistake any more."
+tests = ["XdgSurfaceStableTest.attaching_buffer_to_unconfigured_xdg_surface_is_an_error"]
+
+[[skipped]]
+reason = "Transom does not offer these protocols, which newer ones replaced."
+tests = [
+    "*/SurfaceInputCombinations.*/[0-3]",
+    "*/ToplevelInputCombinations.*/[0-3]",
+    "*/TouchTest.*/wl_shell_surface",
+    "*/TouchTest.*/zxdg_surface_v6",
+    "*/XdgPopupPositionerTest.xdg_shell_unstable_v6_popup_placed_correctly/*",
+    "DefaultEdges/RegionSurfaceInputCombinations.*/[0-3]",
+    "MultiRectEdges/RegionSurfaceInputCombinations.*/[0-3]",
+    "DefaultEdges/RegionSurfaceInputCombinations.*/1[2-5]",
+    "MultiRectEdges/RegionSurfaceInputCombinations.*/1[2-5]",
+    "DefaultEdges/RegionSurfaceInputCombinations.*/2[4-7]",
+    "MultiRectEdges/RegionSurfaceInputCombinations.*/2[4-7]",
+    "DefaultEdges/RegionSurfaceInputCombinations.*/3[6-9]",
+    "MultiRectEdges/RegionSurfaceInputCombinations.*/3[6-9]",
+    "GtkPrimarySelection.*",
+    "MultiRectEdges/RegionSurfaceInputCombinations.*/4[89]",
+    "MultiRectEdges/RegionSurfaceInputCombinations.*/5[01]",
+    "TextInputV2WithInputMethodV1Test.*",
+    "WlShellSubsurfaces/*",
+    "XdgPopupUnstableV6/*",
+    "XdgShellV6Subsurfaces/*",
+    "XdgSurfaceV6Test.*",
+    "XdgToplevelV6ConfigurationTest.*",
+    "XdgToplevelV6Test.*",
+]
+
+[[skipped]]
+reason = "Transom does not offer these protocols yet."
+tests = [
+    "ExtInputTrigger*",
+    "RegistryTest.registry_can_be_destroyed_with_wl_fixes",
+]
+
+[[skipped]]
+reason = "The tests run without a graphics card."
+tests = ["LinuxDmabufTest.default_feedback"]
+
+[[skipped]]
+reason = "The suite reaches Transom through bindings that cannot press keys."
+tests = ["KeyboardTest.*"]
+
+[[skipped]]
+reason = "They test the suite itself."
+tests = [
+    "SelfTest.acquiring_unsupported_*",
+    "SelfTest.expected_missing_extension_is_xfail",
+    "SelfTest.xfail_*",
+]

@@ -32,6 +32,17 @@ tests/displays/run.py /boot/vmlinuz
 
 It prints `DISPLAYS_OK` when everything passes. It needs QEMU, `virtme-ng`, `strace`, `openvt`, `foot`, `seatd`, `udevd` and a kernel image that you can read, whose modules are installed.
 
+## Run the conformance suite
+
+The public [conformance suite](https://github.com/canonical/wlcs) checks more than a thousand details of the protocols. One command downloads a fixed version of it, builds it and lets it test Transom.
+
+```sh
+conformance/run.py
+conformance/run.py 'XdgPopup*'
+```
+
+It prints `CONFORMANCE_OK` when every test does what is expected. The tests that may fail are in `conformance/expected.toml`, each with its reason. It needs CMake, a C++ compiler, GoogleTest and the headers of Boost, and it opens no window.
+
 ## Work on this site
 
 The site is built with [bun](https://bun.sh).

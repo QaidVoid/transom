@@ -39,10 +39,13 @@ tests_and_binary() {
         tests/linked-libraries.sh "$target/debug/transom"
 }
 
-fuzz_targets() {
-    cargo fmt --manifest-path fuzz/Cargo.toml -- --check &&
-        CARGO_TARGET_DIR="$target/fuzz-check" \
-            cargo check --manifest-path fuzz/Cargo.toml --locked
+other_crates() {
+    local crate
+    for crate in fuzz conformance; do
+        cargo fmt --manifest-path "$crate/Cargo.toml" -- --check &&
+            CARGO_TARGET_DIR="$target/fuzz-check" \
+                cargo check --manifest-path "$crate/Cargo.toml" --locked || return 1
+    done
 }
 
 git_sources() {
@@ -67,7 +70,7 @@ step unsafe-code unsafe_code & jobs+=($!)
 step tests tests_and_binary & jobs+=($!)
 step lint lint & jobs+=($!)
 step api-docs api_docs & jobs+=($!)
-step fuzz-targets fuzz_targets & jobs+=($!)
+step other-crates other_crates & jobs+=($!)
 step site site & jobs+=($!)
 
 failed=0
