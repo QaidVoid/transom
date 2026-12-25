@@ -6,7 +6,10 @@
 use std::{cell::RefCell, time::Duration};
 
 use smithay::{
-    backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData},
+    backend::renderer::{
+        element::Id,
+        utils::{CommitCounter, RendererSurfaceStateUserData},
+    },
     output::Output,
     reexports::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
@@ -64,6 +67,28 @@ pub(crate) fn forget(surface: &WlSurface) {
     });
 }
 
+/// How a frame became visible.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sight {
+    pub(crate) at: Duration,
+    /// How many refreshes the display has counted, or zero when it does not
+    /// count them.
+    pub(crate) sequence: u64,
+    /// What is known about it.
+    pub(crate) kind: Kind,
+}
+
+impl Sight {
+    /// A frame for which only the time is known.
+    pub(crate) fn at(at: Duration) -> Self {
+        Self {
+            at,
+            sequence: 0,
+            kind: Kind::empty(),
+        }
+    }
+}
+
 /// The questions about content that is on its way to a display.
 ///
 /// Those that are still open when this is dropped learn that the content was
@@ -87,10 +112,21 @@ impl Submitted {
         })
     }
 
-    /// The content appeared on `output`.
-    pub(crate) fn shown(mut self, output: &Output, at: Duration, refresh: Duration) {
+    /// The content appeared on `output`. `direct` are the elements that the
+    /// display read from the buffers of clients.
+    pub(crate) fn shown(mut self, output: &Output, sight: Sight, refresh: Duration, direct: &[Id]) {
+        let Sight {
+            at,
+            sequence,
+            mut kind,
+        } = sight;
+        if let Ok(surface) = self.surface.upgrade()
+            && direct.contains(&Id::from_wayland_resource(&surface))
+        {
+            kind |= Kind::ZeroCopy;
+        }
         for question in self.questions.drain(..) {
-            question.presented(output, at, Refresh::Fixed(refresh), 0, Kind::empty());
+            question.presented(output, at, Refresh::Fixed(refresh), sequence, kind);
         }
     }
 

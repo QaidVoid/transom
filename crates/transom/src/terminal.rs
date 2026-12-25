@@ -13,7 +13,10 @@ use smithay::{
         },
         udev::{UdevBackend, UdevEvent},
     },
-    reexports::input::Libinput,
+    reexports::{
+        input::Libinput,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    },
 };
 use tracing::{error, info};
 use transom_config::Config;
@@ -22,6 +25,7 @@ use crate::{
     backend::Backend,
     compositor::Compositor,
     displays::{Displays, OpenError as DisplayError},
+    feedback::Sight,
     gpus::{self, Missing},
     input,
     session::now,
@@ -82,7 +86,7 @@ pub(crate) fn open(
     let insert_failed = |error: calloop::Error| OpenError::Loop(error);
     handle
         .insert_source(frames, |event, metadata, compositor| match event {
-            DrmEvent::VBlank(crtc) => compositor.appeared(crtc, time(metadata.as_ref())),
+            DrmEvent::VBlank(crtc) => compositor.appeared(crtc, sight(metadata.as_ref())),
             DrmEvent::Error(error) => error!(%error, "the graphics card failed"),
         })
         .map_err(|error| insert_failed(error.into()))?;
@@ -155,9 +159,15 @@ fn wait(
 
 /// When a frame became visible, or the present time when the graphics card uses
 /// another clock.
-fn time(metadata: Option<&DrmEventMetadata>) -> Duration {
-    match metadata.map(|metadata| metadata.time) {
-        Some(DrmEventTime::Monotonic(at)) if !at.is_zero() => at,
-        _ => now(),
+fn sight(metadata: Option<&DrmEventMetadata>) -> Sight {
+    let kind = Kind::Vsync | Kind::HwCompletion;
+    let (at, kind) = match metadata.map(|metadata| metadata.time) {
+        Some(DrmEventTime::Monotonic(at)) if !at.is_zero() => (at, kind | Kind::HwClock),
+        _ => (now(), kind),
+    };
+    Sight {
+        at,
+        sequence: metadata.map_or(0, |metadata| metadata.sequence.into()),
+        kind,
     }
 }

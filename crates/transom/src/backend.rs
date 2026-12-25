@@ -3,7 +3,7 @@
 use std::{os::fd::OwnedFd, time::Duration};
 
 use smithay::{
-    backend::renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+    backend::renderer::{damage::OutputDamageTracker, element::Id, gles::GlesRenderer},
     output::Output,
     utils::Transform,
 };
@@ -62,6 +62,8 @@ pub(crate) struct Accepted {
     /// This can be read once the GPU is done with the frame. Until then it reads
     /// the buffers of clients. When this is missing, it is done.
     pub(crate) finished: Option<OwnedFd>,
+    /// The elements that the display reads from the buffers of clients.
+    pub(crate) direct: Vec<Id>,
     /// When the frame appears. Without it, the display says so later.
     pub(crate) until: Option<Duration>,
 }
@@ -175,6 +177,7 @@ impl Backend {
                         _ => Work::Took(frame.work),
                     },
                     finished: frame.finished,
+                    direct: frame.direct,
                     until: Some(until),
                 }))
             }
@@ -185,6 +188,7 @@ impl Backend {
                     pixels,
                     work: Work::Unknown,
                     finished,
+                    direct: Vec::new(),
                     until: None,
                 }))
             }

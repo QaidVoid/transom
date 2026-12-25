@@ -44,7 +44,7 @@ const COUNTED_EVERY: u32 = 1 << 12;
 
 /// The number of the error that a client gets. Every protocol counts its own from
 /// zero, so this is none of theirs.
-pub(crate) const TOO_MUCH: u32 = u32::MAX;
+pub(crate) const OWN_ERROR: u32 = u32::MAX;
 
 /// Why the state of a surface can be used.
 const UNPOISONED: &str = "nobody panicked with the surface locked";
@@ -74,7 +74,7 @@ impl Meter {
         let silence = is_silent.then_some("configures without an answer");
         if let Some(excess) = excess(client, handle).or(silence) {
             warn!(excess, "a client with too much is disconnected");
-            object.post_error(TOO_MUCH, format!("the client has too many {excess}"));
+            object.post_error(OWN_ERROR, format!("the client has too many {excess}"));
         } else {
             self.uncounted.store(0, Ordering::Relaxed);
         }

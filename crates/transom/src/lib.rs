@@ -35,6 +35,7 @@ mod popups;
 mod presses;
 mod probe;
 mod programs;
+mod progress;
 mod relations;
 mod render;
 mod report;

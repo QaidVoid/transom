@@ -17,7 +17,7 @@ use smithay::{
         },
         renderer::{
             element::{
-                Element as _, Kind, RenderElementPresentationState, RenderElementStates,
+                Element as _, Id, Kind, RenderElementPresentationState, RenderElementStates,
                 RenderingReason,
             },
             gles::GlesRenderer,
@@ -412,6 +412,7 @@ impl Displays {
             pixels: 0,
             work: Work::Unknown,
             finished: None,
+            direct: direct(elements, &frame.states),
             until: None,
         };
         if let PrimaryPlaneElement::Swapchain(picture) = &frame.primary_element
@@ -449,6 +450,18 @@ impl Displays {
         }
         Some(output)
     }
+}
+
+/// The elements whose buffers a monitor reads itself.
+fn direct(elements: &[Element<'_>], states: &RenderElementStates) -> Vec<Id> {
+    let is_direct = |element: &&Element<'_>| {
+        let state = states.element_render_state(element.id().clone());
+        state.is_some_and(|state| {
+            state.presentation_state == RenderElementPresentationState::ZeroCopy
+        })
+    };
+    let direct = elements.iter().filter(is_direct);
+    direct.map(|element| element.id().clone()).collect()
 }
 
 /// Why the picture of a client that fills an output is not shown directly.

@@ -9,7 +9,7 @@ use smithay::{
         renderer::{
             Bind, Color32F, Frame, ImportMemWl, Offscreen, Renderer,
             damage::OutputDamageTracker,
-            element::{Element as _, Kind, RenderElement, UnderlyingStorage},
+            element::{Element as _, Id, Kind, RenderElement, UnderlyingStorage},
             gles::{GlesRenderer, GlesTexture},
             utils,
         },
@@ -84,6 +84,8 @@ pub(crate) struct Taken {
     pub(crate) work: Duration,
     /// This can be read once the GPU is done with it.
     pub(crate) finished: Option<OwnedFd>,
+    /// The elements that it reads from the buffers of clients.
+    pub(crate) direct: Vec<Id>,
 }
 
 #[derive(Debug)]
@@ -240,8 +242,10 @@ impl Memory {
             let picture = whole_picture(renderer, elements, area);
             if display.objections > 0 {
                 display.objections -= 1;
-            } else if let Some(picture) = picture {
-                return display.take(Source::Client(picture), 0, None);
+            } else if let Some((id, picture)) = picture {
+                let mut taken = display.take(Source::Client(picture), 0, None)?;
+                taken.direct.push(id);
+                return Ok(taken);
             }
         }
         let visible = match display.visible {
@@ -346,6 +350,7 @@ impl Display {
             late: std::mem::take(&mut self.delay),
             work: self.work,
             finished,
+            direct: Vec::new(),
         })
     }
 }
@@ -355,7 +360,7 @@ fn whole_picture(
     renderer: &mut GlesRenderer,
     elements: &[Element<'_>],
     area: Rectangle<i32, Physical>,
-) -> Option<utils::Buffer> {
+) -> Option<(Id, utils::Buffer)> {
     let mut visible = elements.iter().filter(|element| {
         let geometry = element.geometry(1.0.into());
         geometry.overlaps(area)
@@ -377,7 +382,7 @@ fn whole_picture(
         return None;
     }
     match element.underlying_storage(renderer)? {
-        UnderlyingStorage::Wayland(buffer) => Some(buffer.clone()),
+        UnderlyingStorage::Wayland(buffer) => Some((element.id().clone(), buffer.clone())),
         _ => None,
     }
 }

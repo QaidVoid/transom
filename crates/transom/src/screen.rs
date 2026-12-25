@@ -12,21 +12,17 @@ use smithay::{
         },
     },
     output::Output,
-    reexports::wayland_server::{
-        backend::GlobalId,
-        protocol::{wl_callback::WlCallback, wl_surface::WlSurface},
-    },
+    reexports::wayland_server::{Client, backend::GlobalId, protocol::wl_surface::WlSurface},
     utils::{Logical, Rectangle, Transform},
-    wayland::compositor::{
-        SurfaceAttributes, SurfaceData, TraversalAction, with_surface_tree_downward,
-    },
+    wayland::compositor::{SurfaceData, TraversalAction, with_surface_tree_downward},
 };
 use tracing::{debug, warn};
 use transom_core::OutputId;
 
 use crate::{
     backend::{Accepted, Backend, Way, Work},
-    feedback::Submitted,
+    feedback::{Sight, Submitted},
+    progress::{PATIENCE, Signs},
     render::{self, DrawError, Element},
     schedule::{End, Schedule},
     targets::Targets,
@@ -34,9 +30,6 @@ use crate::{
 
 /// The time between two frames of an output that does not say it.
 const USUAL_REFRESH: Duration = Duration::from_nanos(16_666_667);
-
-/// How often a surface that nobody can see may draw.
-const HIDDEN_REFRESH: Duration = Duration::from_secs(1);
 
 /// How long the display gets only finished pictures after it refused a frame.
 const CAUTION: Duration = Duration::from_secs(1);
@@ -90,9 +83,13 @@ pub(crate) struct Screen {
     unfinished: VecDeque<Unfinished>,
     /// An empty list for the next one of them.
     spare: Vec<Buffer>,
-    callbacks: Vec<WlCallback>,
+    /// What the clients in the next frame wait for, and how long they do that at
+    /// most.
+    signs: Signs,
+    signs_until: Option<Duration>,
     feedback: Vec<Submitted>,
-    hidden_until: Option<Duration>,
+    /// What the display reads from the buffers of clients.
+    direct: Vec<Id>,
     /// What the pointer can hit in the frame that is visible.
     targets: Targets,
     /// The same for the frame that comes next.
@@ -122,9 +119,10 @@ impl Screen {
             finished: None,
             unfinished: VecDeque::new(),
             spare: Vec::new(),
-            callbacks: Vec::new(),
+            signs: Signs::default(),
+            signs_until: None,
             feedback: Vec::new(),
-            hidden_until: None,
+            direct: Vec::new(),
             targets: Targets::default(),
             coming: Targets::default(),
             is_coming: false,
@@ -204,7 +202,7 @@ impl Screen {
 
     /// The time at which [`elapse`](Self::elapse) has something to do.
     pub(crate) fn deadline(&self) -> Option<Duration> {
-        let deadlines = [self.schedule.deadline(), self.hidden_until];
+        let deadlines = [self.schedule.deadline(), self.signs_until];
         deadlines.into_iter().flatten().min()
     }
 
@@ -301,6 +299,7 @@ impl Screen {
             _ => self.counts.drawn += 1,
         }
         self.counts.pixels += pixels;
+        self.direct = frame.direct;
         self.schedule.submitted(now, frame.until);
         if let Work::Took(work) = frame.work {
             self.schedule.took(work);
@@ -323,71 +322,74 @@ impl Screen {
     fn collect<'a>(&mut self, surfaces: impl Iterator<Item = &'a WlSurface>, now: Duration) {
         let Self {
             seen,
-            callbacks,
+            signs,
             feedback,
-            hidden_until,
             ..
         } = self;
         for_each_surface(surfaces, |surface, states| {
             if is_visible(seen.as_ref(), surface) {
-                take_callbacks(states, callbacks);
+                signs.take(surface, states);
                 feedback.extend(Submitted::take(surface, states));
-            } else if has_callbacks(states) {
-                hidden_until.get_or_insert(now + HIDDEN_REFRESH);
             }
         });
-    }
-
-    /// Notes that the display showed the frame which was on the way.
-    pub(crate) fn shown(&mut self, backend: &mut Backend, at: Duration) {
-        if let Some(end) = self.schedule.shown(at) {
-            self.answer(backend, end);
+        if !self.signs.is_empty() {
+            self.signs_until.get_or_insert(now + PATIENCE);
         }
     }
 
-    /// Does everything whose time has come.
-    pub(crate) fn elapse<'a>(
-        &mut self,
-        backend: &mut Backend,
-        surfaces: impl Iterator<Item = &'a WlSurface>,
-        now: Duration,
-    ) {
+    /// Notes that the display showed the frame which was on the way.
+    /// Clients with commits that waited for it are added to `freed`.
+    pub(crate) fn shown(&mut self, backend: &mut Backend, sight: Sight, freed: &mut Vec<Client>) {
+        if let Some(end) = self.schedule.shown(sight.at) {
+            self.answer(backend, end, sight, freed);
+        }
+    }
+
+    /// Does everything whose time has come. Clients with commits that waited for
+    /// it are added to `freed`.
+    pub(crate) fn elapse(&mut self, backend: &mut Backend, now: Duration, freed: &mut Vec<Client>) {
         if let Some(start) = self.finished.take() {
             self.schedule.took(now.saturating_sub(start));
         }
         if let Some(end) = self.schedule.elapse(now) {
-            self.answer(backend, end);
+            let (End::Shown { at, .. } | End::Rested { at }) = end;
+            self.answer(backend, end, Sight::at(at), freed);
         }
-        if self.hidden_until.is_some_and(|until| until <= now) {
-            self.hidden_until = None;
-            let mut callbacks = Vec::new();
-            for_each_surface(surfaces, |surface, states| {
-                if !is_visible(self.seen.as_ref(), surface) {
-                    take_callbacks(states, &mut callbacks);
-                }
-            });
-            send(&mut callbacks, now);
+        if self.signs_until.is_some_and(|until| until <= now) {
+            self.let_go(now, freed);
         }
     }
 
-    fn answer(&mut self, backend: &mut Backend, end: End) {
-        let at = match end {
-            End::Shown { at, missed } => {
+    /// Lets the clients go on that wait for the next frame, whether or not it
+    /// ever comes. Those with commits that waited are added to `freed`.
+    pub(crate) fn let_go(&mut self, now: Duration, freed: &mut Vec<Client>) {
+        self.signs_until = None;
+        self.signs.give(now, freed);
+    }
+
+    /// When content of a surface can be taken in that must not be seen before
+    /// `time`. Returns nothing when the surface cannot be seen here.
+    pub(crate) fn opening(&self, surface: &WlSurface, time: Duration) -> Option<Duration> {
+        is_visible(self.seen.as_ref(), surface).then(|| self.schedule.opening(time))
+    }
+
+    fn answer(&mut self, backend: &mut Backend, end: End, sight: Sight, freed: &mut Vec<Client>) {
+        match end {
+            End::Shown { missed, .. } => {
                 self.counts.missed += missed;
                 backend.show(&self.output);
-                at
             }
             End::Rested { .. } if self.is_retry => return,
-            End::Rested { at } => at,
-        };
+            End::Rested { .. } => {}
+        }
         if std::mem::take(&mut self.is_coming) {
             std::mem::swap(&mut self.targets, &mut self.coming);
         }
         let refresh = refresh(&self.output);
         for feedback in self.feedback.drain(..) {
-            feedback.shown(&self.output, at, refresh);
+            feedback.shown(&self.output, sight, refresh, &self.direct);
         }
-        send(&mut self.callbacks, at);
+        self.let_go(sight.at, freed);
     }
 }
 
@@ -422,26 +424,5 @@ fn for_each_surface<'a>(
             |surface, states, ()| action(surface, states),
             |_, _, ()| true,
         );
-    }
-}
-
-fn has_callbacks(states: &SurfaceData) -> bool {
-    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-    !attributes.current().frame_callbacks.is_empty()
-}
-
-fn take_callbacks(states: &SurfaceData, callbacks: &mut Vec<WlCallback>) {
-    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-    callbacks.append(&mut attributes.current().frame_callbacks);
-}
-
-/// Tells clients that now is a good time to draw again.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the protocol counts milliseconds and starts again after 49 days"
-)]
-fn send(callbacks: &mut Vec<WlCallback>, now: Duration) {
-    for callback in callbacks.drain(..) {
-        callback.done(now.as_millis() as u32);
     }
 }

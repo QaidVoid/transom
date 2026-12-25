@@ -787,23 +787,23 @@ impl Windows {
         own.peek().is_some() && own.all(may_keep)
     }
 
-    /// Looks at a commit before it is applied. `picture` tells when its
-    /// content is finished. Returns what holds it back, if anything does.
+    /// Looks at a commit before it is applied. `conditions` tell when its
+    /// content can be shown. Returns what else holds it back, if anything does.
     pub(crate) fn hold(
         &mut self,
         root: &WlSurface,
         surface: &WlSurface,
-        picture: &Barrier,
+        conditions: &[Barrier],
     ) -> Option<Barrier> {
         if self.ghosts.iter().any(|ghost| ghost.surface == *root) {
             return self.transactions.last();
         }
         let id = self.list[self.position(root)?].id?;
         if root != surface {
-            return self.transactions.answer(id, None, picture);
+            return self.transactions.answer(id, None, conditions);
         }
         let serial = with_states(surface, last_acknowledged);
-        self.transactions.answer(id, serial, picture)
+        self.transactions.answer(id, serial, conditions)
     }
 
     /// Keeps the picture of a window that is about to go away, until the

@@ -32,6 +32,7 @@ use smithay::{
     output::Output,
     reexports::{
         drm::control::crtc,
+        rustix::time::Timespec,
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
         },
@@ -43,10 +44,11 @@ use smithay::{
             },
         },
     },
-    utils::{DeviceFd, Logical, Physical, Point, Serial, Size},
+    utils::{DeviceFd, Logical, Monotonic, Physical, Point, Serial, Size, Time},
     wayland::{
         Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
+        commit_timing::{CommitTimerStateUserData, CommitTimingManagerState},
         compositor::{
             Barrier, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
             SurfaceAttributes, TraversalAction, add_blocker, add_pre_commit_hook, get_parent,
@@ -60,6 +62,7 @@ use smithay::{
         drm_syncobj::{
             DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
         },
+        fifo::FifoManagerState,
         fractional_scale::FractionalScaleManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
@@ -94,25 +97,27 @@ use crate::{
     carry::Carried,
     clipboard::{self, Clipboard},
     cursor::{Cursor, Defaults},
-    drag, feedback,
+    drag,
+    feedback::{self, Sight},
     foreign::{self, Exports},
     hotplug::plain_names,
     input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
-    limits::{MAX_SANDBOXES, MAX_WAITING, Meter, TOO_MUCH},
+    limits::{MAX_SANDBOXES, MAX_WAITING, Meter, OWN_ERROR},
     lines::Lines,
     monitors::{Head, Monitors, Names},
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
     presses::{Attention, Presses},
+    progress::{self, Overlooked},
     relations,
     render::{self, DrawError, Element, Picture},
     screen::Screen,
     switching::OutputPicture,
     trust::{self, Pass, Source, Trust},
     virtual_input::{self, Doer, VirtualKeyboards},
-    waits::{MAX_COMMITS, Waits},
+    waits::{Counted, MAX_COMMITS, Waits},
     windows::Windows,
 };
 
@@ -126,6 +131,9 @@ const CAPABILITIES: [xdg_toplevel::WmCapabilities; 2] = [
     xdg_toplevel::WmCapabilities::Maximize,
     xdg_toplevel::WmCapabilities::Fullscreen,
 ];
+
+/// How many nanoseconds a second has.
+const NANOSECONDS: u32 = 1_000_000_000;
 
 /// The clock that clients use to tell when their content was seen.
 const MONOTONIC: u32 = 1;
@@ -174,6 +182,8 @@ impl Compositor {
         let clipboard = Clipboard::new(&handle, &Config::default())?;
         XdgDecorationState::new::<State>(&handle);
         FractionalScaleManagerState::new::<State>(&handle);
+        FifoManagerState::unmanaged::<State>(&handle);
+        CommitTimingManagerState::unmanaged::<State>(&handle);
         OutputManagerState::new_with_xdg_output::<State>(&handle);
         let state = State {
             compositor: CompositorState::new_v6::<State>(&handle),
@@ -182,6 +192,8 @@ impl Compositor {
             dmabuf: offer_dmabuf(backend.renderer(), &handle),
             explicit_sync: offer_explicit_sync(backend.renderer(), &handle),
             waits: Waits::default(),
+            overlooked: Overlooked::default(),
+            freed: Vec::new(),
             backend,
             event_loop,
             screens: Vec::new(),
@@ -278,6 +290,7 @@ impl Compositor {
             pass: self.state.trust.pass(source),
             attention: Attention::default(),
             meter: Meter::default(),
+            commits: Arc::default(),
         };
         let mut handle = self.display.handle();
         let line = stream.try_clone()?;
@@ -430,21 +443,25 @@ impl Compositor {
         self.state.repeat_binds(now);
         self.state.elapse_carrying(now);
         self.state.follow_monitors(now);
+        self.state.elapse(now);
+        let freed = std::mem::take(&mut self.state.freed);
+        self.release(freed);
         let has_moved = self.state.arrange_layers();
         let is_changed = self.settle(now) | has_moved;
         if is_changed {
             self.state.follow_hosts();
             self.state.arrange_suggestions();
             self.state.tell_outputs();
+            self.state.screens.iter_mut().for_each(Screen::change);
         }
         self.state.check_drag();
         self.state.focus_keyboard();
-        self.state.elapse(is_changed, now);
         self.state.check_hold(now);
         self.state.aim(now);
         self.state.check_hold(now);
         self.state.tell_cursor();
         self.state.draw(now)?;
+        self.state.overlooked.check(now);
         self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
             if is_over {
@@ -464,7 +481,7 @@ impl Compositor {
         loop {
             let is_finished = self.state.windows.settle(now);
             if is_finished {
-                self.release();
+                self.release(self.state.windows.clients());
             }
             let is_stale = self.state.windows.is_stale();
             is_changed |= is_finished | self.state.windows.refresh();
@@ -474,10 +491,10 @@ impl Compositor {
         }
     }
 
-    /// Applies the commits that nothing holds back any more.
-    fn release(&mut self) {
+    /// Applies the commits of these clients that nothing holds back any more.
+    fn release(&mut self, clients: Vec<Client>) {
         let handle = self.display.handle();
-        for client in self.state.windows.clients() {
+        for client in clients {
             client_state(&client)
                 .compositor
                 .blocker_cleared(&mut self.state, &handle);
@@ -502,6 +519,8 @@ impl Compositor {
             .chain(self.state.cursor.deadline())
             .chain(self.state.clipboard.deadline())
             .chain(self.state.monitors.deadline())
+            .chain(self.state.overlooked.deadline())
+            .chain(self.state.openings())
             .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
     }
@@ -514,14 +533,17 @@ impl Compositor {
             nested.refreshed();
         }
         for screen in &mut state.screens {
-            screen.shown(&mut state.backend, now);
+            screen.shown(&mut state.backend, Sight::at(now), &mut state.freed);
         }
     }
 
-    /// Notes that a monitor shows the frame that was on the way since `at`.
-    pub(crate) fn appeared(&mut self, crtc: crtc::Handle, at: Duration) {
+    /// Notes that a monitor shows the frame that was on the way.
+    pub(crate) fn appeared(&mut self, crtc: crtc::Handle, sight: Sight) {
         let State {
-            backend, screens, ..
+            backend,
+            screens,
+            freed,
+            ..
         } = &mut self.state;
         let Backend::Displays(displays) = backend else {
             return;
@@ -531,7 +553,7 @@ impl Compositor {
             .iter_mut()
             .find(|screen| Some(&screen.output) == output);
         if let Some(screen) = screen {
-            screen.shown(backend, at);
+            screen.shown(backend, sight, freed);
         }
     }
 
@@ -701,6 +723,9 @@ pub(crate) struct State {
     /// Is there when the GPU supports it.
     explicit_sync: Option<DrmSyncobjState>,
     waits: Waits,
+    overlooked: Overlooked,
+    /// The clients that have commits which nothing holds back any more.
+    freed: Vec<Client>,
     pub(crate) backend: Backend,
     pub(crate) event_loop: LoopHandle<'static, Compositor>,
     pub(crate) screens: Vec<Screen>,
@@ -783,6 +808,14 @@ fn offer_explicit_sync(renderer: &GlesRenderer, handle: &DisplayHandle) -> Optio
     supports_syncobj_eventfd(&device).then(|| DrmSyncobjState::new::<State>(handle, device))
 }
 
+/// When content of a surface can be taken in that must not be seen before `time`
+/// on any output.
+fn opening(screens: &[Screen], surface: &WlSurface, time: Duration) -> Duration {
+    let openings = screens.iter();
+    let openings = openings.filter_map(|screen| screen.opening(surface, time));
+    openings.max().unwrap_or(time)
+}
+
 impl State {
     /// Adds an output that has something to show it already. Returns nothing
     /// when one is recognized by the same name.
@@ -806,7 +839,8 @@ impl State {
         let Some(index) = self.screens.iter().position(|screen| screen.id == id) else {
             return;
         };
-        let screen = self.screens.remove(index);
+        let mut screen = self.screens.remove(index);
+        screen.let_go(now, &mut self.freed);
         if let Backend::Headless(memory) = &mut self.backend {
             memory.remove(&screen.output);
         }
@@ -847,29 +881,34 @@ impl State {
         matches!(self.backend, Backend::Nested(_))
     }
 
-    /// Lets the frames become visible whose time has come. `is_changed` says
-    /// that the outputs look different now.
-    fn elapse(&mut self, is_changed: bool, now: Duration) {
+    /// Lets the frames become visible whose time has come, and notes which
+    /// clients can go on.
+    fn elapse(&mut self, now: Duration) {
         if self.cursor.elapse(now) {
             self.change_cursor();
         }
         let State {
             screens,
             backend,
-            windows,
-            layers,
-            popups,
-            cursor,
+            waits,
+            overlooked,
+            freed,
             ..
         } = self;
-        let hosts = Hosts { windows, layers };
-        for screen in screens {
-            if is_changed {
-                screen.change();
-            }
-            let surfaces = surfaces(screen, hosts, popups, cursor);
-            screen.elapse(backend, surfaces, now);
+        for screen in &mut *screens {
+            screen.elapse(backend, now, freed);
         }
+        overlooked.elapse(now, freed);
+        waits.elapse(
+            |surface, time| opening(screens, surface, time) <= now,
+            freed,
+        );
+    }
+
+    /// When commits can be applied that wait for their time.
+    fn openings(&self) -> impl Iterator<Item = Duration> {
+        let times = self.waits.times();
+        times.map(|(surface, time)| opening(&self.screens, surface, time))
     }
 
     /// Draws the outputs that changed and can take a frame.
@@ -925,17 +964,42 @@ impl State {
         }
     }
 
-    /// Holds a commit back until the GPU of the client has finished its buffer,
-    /// and until other windows are ready for the same change of the layout.
+    /// Holds a commit back until its content can be shown, and until other
+    /// windows are ready for the same change of the layout.
     fn hold(&mut self, surface: &WlSurface) {
         if takes_picture_away(surface) {
             self.keep(surface);
             self.windows.leave(surface);
             self.dismiss_popups_of(surface);
         }
-        let picture = self.wait_for_buffer(surface);
-        if let Some(barrier) = self.windows.hold(&root(surface), surface, &picture) {
-            add_blocker(surface, barrier);
+        self.count_commit(surface);
+        let turn = with_states(surface, progress::take_turn);
+        let conditions = [
+            self.wait_for_buffer(surface),
+            self.wait_for_time(surface),
+            turn.filter(|_| !is_sync_subsurface(surface)),
+        ];
+        let conditions: Vec<_> = conditions.into_iter().flatten().collect();
+        let change = self.windows.hold(&root(surface), surface, &conditions);
+        for condition in conditions.into_iter().chain(change) {
+            add_blocker(surface, condition);
+        }
+    }
+
+    /// Counts a commit for as long as it waits. A client with too many of them is
+    /// disconnected.
+    fn count_commit(&self, surface: &WlSurface) {
+        let Some(client) = surface.client() else {
+            return;
+        };
+        let commits = &client_state(&client).commits;
+        with_states(surface, |states| {
+            let mut counted = states.cached_state.get::<Counted>();
+            counted.pending().0 = Some(commits.clone());
+        });
+        if Arc::strong_count(commits) > MAX_COMMITS {
+            warn!("a client with too many commits that wait is disconnected");
+            surface.post_error(OWN_ERROR, "too many commits wait");
         }
     }
 
@@ -949,10 +1013,36 @@ impl State {
         self.windows.keep(self.backend.renderer(), surface, scale);
     }
 
-    /// Holds a commit back until the GPU of the client has finished its
-    /// buffer. Returns what tells that it has.
-    fn wait_for_buffer(&mut self, surface: &WlSurface) -> Barrier {
-        let finished = Barrier::new(true);
+    /// Notes when a commit wants to be seen. Returns what tells that it is time.
+    fn wait_for_time(&mut self, surface: &WlSurface) -> Option<Barrier> {
+        let timestamp = with_states(surface, |states| {
+            let timer = states.data_map.get::<CommitTimerStateUserData>()?;
+            timer.borrow_mut().timestamp.take()
+        })?;
+        let time = Timespec::from(Time::<Monotonic>::from(timestamp));
+        let Some(nanoseconds) = u32::try_from(time.tv_nsec)
+            .ok()
+            .filter(|nanoseconds| *nanoseconds < NANOSECONDS)
+        else {
+            surface.post_error(OWN_ERROR, "a time has too many nanoseconds");
+            return None;
+        };
+        let seconds = u64::try_from(time.tv_sec).unwrap_or(u64::MAX);
+        let end = Barrier::new(false);
+        let time = Duration::new(seconds, nanoseconds);
+        self.waits.add_time(surface, &end, time);
+        Some(end)
+    }
+
+    /// Notes that the GPU of a client has finished a buffer.
+    fn finish_buffer(&mut self, end: &Barrier, client: &Client) {
+        self.waits.finish(end);
+        self.freed.push(client.clone());
+    }
+
+    /// Lets a commit wait for the GPU of its client. Returns what tells that the
+    /// buffer is finished, unless it is already.
+    fn wait_for_buffer(&mut self, surface: &WlSurface) -> Option<Barrier> {
         let (buffer, point) = with_states(surface, |states| {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
             let buffer = match &attributes.pending().buffer {
@@ -962,52 +1052,30 @@ impl State {
             let mut points = states.cached_state.get::<DrmSyncobjCachedState>();
             (buffer, points.pending().acquire_point.clone())
         });
-        let Some((buffer, client)) = buffer.zip(surface.client()) else {
-            return finished;
-        };
-        let picture = Barrier::new(false);
-        let signal = picture.clone();
-        let go_on = {
-            let client = client.clone();
-            move |owner: &mut Compositor| {
-                signal.signal();
-                owner.state.waits.finish(&signal);
-                let handle = owner.display.handle();
-                client_state(&client)
-                    .compositor
-                    .blocker_cleared(&mut owner.state, &handle);
-            }
-        };
-        let waiting = match point {
-            Some(point) if point.is_signaled() => return finished,
-            Some(point) => point.generate_blocker().ok().and_then(|(_, ready)| {
-                let ready = self.event_loop.insert_source(ready, move |(), (), owner| {
-                    go_on(owner);
+        let (buffer, client) = buffer.zip(surface.client())?;
+        let end = Barrier::new(false);
+        let finished = end.clone();
+        let source = match point {
+            Some(point) if point.is_signaled() => return None,
+            Some(point) => {
+                let (_, ready) = point.generate_blocker().ok()?;
+                let source = self.event_loop.insert_source(ready, move |(), (), owner| {
+                    owner.state.finish_buffer(&finished, &client);
                     Ok(())
                 });
-                ready.ok()
-            }),
-            None => buffer
-                .generate_blocker(Interest::READ)
-                .ok()
-                .and_then(|(_, ready)| {
-                    let ready = self.event_loop.insert_source(ready, move |(), _, owner| {
-                        go_on(owner);
-                        Ok(())
-                    });
-                    ready.ok()
-                }),
+                source.ok()?
+            }
+            None => {
+                let (_, ready) = buffer.generate_blocker(Interest::READ).ok()?;
+                let source = self.event_loop.insert_source(ready, move |(), _, owner| {
+                    owner.state.finish_buffer(&finished, &client);
+                    Ok(())
+                });
+                source.ok()?
+            }
         };
-        let Some(waiting) = waiting else {
-            return finished;
-        };
-        self.waits.add(surface.clone(), picture.clone(), waiting);
-        if self.waits.of(&client) > MAX_COMMITS {
-            warn!("a client with too many commits that wait is disconnected");
-            surface.post_error(TOO_MUCH, "too many commits wait for their buffers");
-        }
-        add_blocker(surface, picture.clone());
-        picture
+        self.waits.add_buffer(surface, &end, source);
+        Some(end)
     }
 }
 
@@ -1045,6 +1113,8 @@ struct ClientState {
     pass: Pass,
     attention: Attention,
     meter: Meter,
+    /// Has one more reference for every commit that waits.
+    commits: Arc<()>,
 }
 
 impl ClientData for ClientState {}
@@ -1071,7 +1141,12 @@ impl CompositorHandler for State {
             surface,
             (),
             |_, _, ()| TraversalAction::DoChildren(()),
-            |_, states, ()| feedback::collect(states),
+            |surface, states, ()| {
+                feedback::collect(states);
+                if progress::is_awaited(states) {
+                    self.overlooked.add(surface);
+                }
+            },
             |_, _, ()| true,
         );
         let root = root(surface);

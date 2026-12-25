@@ -43,13 +43,14 @@ struct Wait {
     since: Serial,
     /// Whether one of its commits is held back.
     is_held: bool,
-    /// Once it has answered, this tells whether its picture is finished.
-    answer: Option<Barrier>,
+    /// Once it has answered, these tell whether its picture can be shown.
+    answer: Option<Vec<Barrier>>,
 }
 
 impl Wait {
     fn is_over(&self) -> bool {
-        self.answer.as_ref().is_some_and(Barrier::is_signaled)
+        let answer = self.answer.as_ref();
+        answer.is_some_and(|answer| answer.iter().all(Barrier::is_signaled))
     }
 
     fn is_answered_by(&self, window: WindowId, serial: Serial) -> bool {
@@ -106,13 +107,13 @@ impl Transactions {
     }
 
     /// Notes a commit of a window. `serial` is the last configure that the
-    /// client acknowledged, and `picture` tells when the content is finished.
+    /// client acknowledged, and `conditions` tell when the content can be shown.
     /// Returns what holds the commit back, if anything does.
     pub(crate) fn answer(
         &mut self,
         window: WindowId,
         serial: Option<Serial>,
-        picture: &Barrier,
+        conditions: &[Barrier],
     ) -> Option<Barrier> {
         let is_answered = |transaction: &Transaction| {
             let mut waits = transaction.waits.iter();
@@ -124,7 +125,7 @@ impl Transactions {
             self.merge(first, last);
             let mut waits = self.queue[first].waits.iter_mut();
             if let Some(wait) = waits.find(|wait| wait.window == window) {
-                wait.answer = Some(picture.clone());
+                wait.answer = Some(conditions.to_vec());
             }
         }
         let held = self.queue.iter_mut().rev().find_map(|transaction| {

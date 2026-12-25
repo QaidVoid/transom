@@ -36,7 +36,9 @@ use wayland_protocols::{
     ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1,
     wp::{
         alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1,
+        commit_timing::v1::client::wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
         cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+        fifo::v1::client::wp_fifo_manager_v1::WpFifoManagerV1,
         fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
         keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
         linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -90,7 +92,7 @@ const SHARED: u32 = 1 << 18;
 const REMEMBERED: usize = 16;
 
 /// Everything that the compositor offers.
-fn known() -> [&'static Interface; 39] {
+fn known() -> [&'static Interface; 41] {
     [
         WlCompositor::interface(),
         WlDataDeviceManager::interface(),
@@ -100,7 +102,9 @@ fn known() -> [&'static Interface; 39] {
         WlSubcompositor::interface(),
         ExtDataControlManagerV1::interface(),
         WpAlphaModifierV1::interface(),
+        WpCommitTimingManagerV1::interface(),
         WpCursorShapeManagerV1::interface(),
+        WpFifoManagerV1::interface(),
         WpFractionalScaleManagerV1::interface(),
         WpLinuxDrmSyncobjManagerV1::interface(),
         WpPointerWarpV1::interface(),

@@ -9,6 +9,10 @@ const LEAST_MARGIN: Duration = Duration::from_millis(1);
 /// clock of a display is not exactly that of the machine.
 const FORESIGHT: Duration = Duration::from_secs(1);
 
+/// Which part of the time between two refreshes a client may be wrong by when it
+/// says at which one its content should be seen.
+const PRECISION: u32 = 16;
+
 /// Where an output is between two frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -158,6 +162,18 @@ impl Schedule {
         let passed = since % self.refresh.as_nanos();
         let passed = Duration::from_nanos(u64::try_from(passed).unwrap_or(0));
         now.max(latest) + self.refresh - passed
+    }
+
+    /// When content can be taken in that must not be seen before `time`. That is
+    /// right after the last refresh before it. When the refreshes are not known,
+    /// it is the time itself.
+    pub(crate) fn opening(&self, time: Duration) -> Duration {
+        let Some(latest) = self.latest.filter(|latest| time < *latest + FORESIGHT) else {
+            return time;
+        };
+        let since = time.saturating_sub(latest + self.refresh / PRECISION);
+        let refreshes = since.as_nanos().saturating_sub(1) / self.refresh.as_nanos();
+        latest + self.refresh * u32::try_from(refreshes).unwrap_or(u32::MAX)
     }
 
     /// Notes that the display got a frame. `until` is the time at which it

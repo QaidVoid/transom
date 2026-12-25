@@ -13,7 +13,7 @@ use std::{
 
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::WaylandError,
     delegate_noop, event_created_child,
     protocol::{
@@ -35,10 +35,15 @@ use wayland_client::{
 };
 use wayland_protocols::{
     wp::{
+        commit_timing::v1::client::{
+            wp_commit_timer_v1::WpCommitTimerV1,
+            wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+        },
         cursor_shape::v1::client::{
             wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
             wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
         },
+        fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
         keyboard_shortcuts_inhibit::zv1::client::{
             zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
             zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
@@ -54,7 +59,7 @@ use wayland_protocols::{
         },
         presentation_time::client::{
             wp_presentation::WpPresentation,
-            wp_presentation_feedback::{self, WpPresentationFeedback},
+            wp_presentation_feedback::{self, Kind, WpPresentationFeedback},
         },
         security_context::v1::client::{
             wp_security_context_manager_v1::WpSecurityContextManagerV1,
@@ -297,6 +302,9 @@ impl Client {
             draws_edges: None,
             frames: Vec::new(),
             sightings: Vec::new(),
+            direct_sightings: 0,
+            turns: None,
+            timer: None,
             picture: Pixels::new(0, 0),
             child: None,
         });
@@ -546,6 +554,44 @@ impl Client {
     /// window. It is `None` for those that it has not answered yet.
     pub fn sightings(&self, window: Window) -> &[Option<Sighting>] {
         &self.state.windows[window.0].sightings
+    }
+
+    /// How many pictures of a window the display read from the buffer of the
+    /// client, as far as the compositor says.
+    pub fn direct_sightings(&self, window: Window) -> usize {
+        self.state.windows[window.0].direct_sightings
+    }
+
+    /// Lets the next picture of a window wait until the one before was seen for
+    /// one refresh, and the one after that wait for this one.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer that.
+    pub fn wait_for_turn(&mut self, window: Window) {
+        let handle = self.queue.handle();
+        let state = &mut self.state.windows[window.0];
+        let manager = bound(&self.state.globals.fifo);
+        let get = || manager.get_fifo(&state.surface, &handle, ());
+        let turns = state.turns.get_or_insert_with(get);
+        turns.wait_barrier();
+        turns.set_barrier();
+    }
+
+    /// Asks that the next picture of a window is seen at this time or as soon as
+    /// possible after it. The time has seconds and nanoseconds, which may be
+    /// too many.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer that.
+    pub fn wait_until(&mut self, window: Window, (seconds, nanoseconds): (u64, u32)) {
+        let handle = self.queue.handle();
+        let state = &mut self.state.windows[window.0];
+        let manager = bound(&self.state.globals.commit_timing);
+        let get = || manager.get_timer(&state.surface, &handle, ());
+        let timer = state.timer.get_or_insert_with(get);
+        timer.set_timestamp((seconds >> 32) as u32, seconds as u32, nanoseconds);
     }
 
     /// The names of everything that the compositor offers to this client.
@@ -1392,6 +1438,8 @@ struct Globals {
     shell: Option<XdgWmBase>,
     dmabuf: Option<ZwpLinuxDmabufV1>,
     explicit_sync: Option<WpLinuxDrmSyncobjManagerV1>,
+    fifo: Option<WpFifoManagerV1>,
+    commit_timing: Option<WpCommitTimingManagerV1>,
     presentation: Option<WpPresentation>,
     sandboxes: Option<WpSecurityContextManagerV1>,
     seat: Option<WlSeat>,
@@ -1421,6 +1469,9 @@ struct WindowState {
     draws_edges: Option<bool>,
     frames: Vec<u32>,
     sightings: Vec<Option<Sighting>>,
+    direct_sightings: usize,
+    turns: Option<WpFifoV1>,
+    timer: Option<WpCommitTimerV1>,
     picture: Pixels,
     child: Option<(WlSurface, WlSubsurface)>,
 }
@@ -1566,6 +1617,10 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
         } else if interface == WpLinuxDrmSyncobjManagerV1::interface().name {
             globals.explicit_sync = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == WpFifoManagerV1::interface().name {
+            globals.fifo = Some(registry.bind(name, 1, handle, ()));
+        } else if interface == WpCommitTimingManagerV1::interface().name {
+            globals.commit_timing = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpPresentation::interface().name {
             globals.presentation = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpSecurityContextManagerV1::interface().name {
@@ -1817,8 +1872,16 @@ impl Dispatch<WpPresentationFeedback, (Window, usize)> for State {
     ) {
         let sighting = match event {
             wp_presentation_feedback::Event::Presented {
-                tv_sec_lo, tv_nsec, ..
-            } => Sighting::Seen(Duration::new(tv_sec_lo.into(), tv_nsec)),
+                tv_sec_lo,
+                tv_nsec,
+                flags,
+                ..
+            } => {
+                let is_direct =
+                    matches!(flags, WEnum::Value(kind) if kind.contains(Kind::ZeroCopy));
+                state.windows[window.0].direct_sightings += usize::from(is_direct);
+                Sighting::Seen(Duration::new(tv_sec_lo.into(), tv_nsec))
+            }
             wp_presentation_feedback::Event::Discarded => Sighting::Unseen,
             _ => return,
         };
@@ -1932,6 +1995,10 @@ delegate_noop!(State: ignore WlSeat);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WpPresentation);
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);
+delegate_noop!(State: ignore WpCommitTimerV1);
+delegate_noop!(State: ignore WpCommitTimingManagerV1);
+delegate_noop!(State: ignore WpFifoManagerV1);
+delegate_noop!(State: ignore WpFifoV1);
 delegate_noop!(State: ignore WpLinuxDrmSyncobjManagerV1);
 delegate_noop!(State: ignore WpLinuxDrmSyncobjSurfaceV1);
 delegate_noop!(State: ignore WpLinuxDrmSyncobjTimelineV1);

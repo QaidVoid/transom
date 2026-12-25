@@ -125,6 +125,11 @@ impl Harness {
         picture.expect("the picture can be read").is_none()
     }
 
+    /// The time that it is for the compositor.
+    pub fn now(&self) -> Duration {
+        self.now
+    }
+
     /// The output that the compositor started with.
     pub fn first_output(&self) -> OutputId {
         self.output
