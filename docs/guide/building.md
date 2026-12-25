@@ -63,7 +63,7 @@ target/release/transom --timeout 60 -- foot
 - The graphics card is the one with a monitor. When several have one, it is the one that the firmware used. `gpu.render` chooses another one, and cards in `gpu.ignored` are never opened. Use the names in `/dev/dri/by-path`, because the numbers in `/dev/dri` can change.
 - Each monitor shows the size that it prefers, as often as it can, at a scale of 1. They stand beside each other from the left to the right. An `output` in the configuration chooses something else.
 - You can plug monitors in and unplug them at any time. The windows of one that is gone move to another one, and return with it.
-- Only the monitors of one graphics card are used. The settings of keyboards, mice and touchpads beyond those listed above are not there yet.
+- Only the monitors of one graphics card are used.
 - When Transom crashes, a report is written next to the log, with `.panic` at the end of its name.
 
 ```stav
@@ -90,6 +90,8 @@ binds {
 }
 ```
 
+When a monitor cannot be as the settings say, it keeps what it shows, and a message tells you why.
+
 A change with `confirm` goes away after 15 seconds unless `keep_outputs` follows. This also happens when you turn off the last monitor, so you cannot lock yourself out.
 
 ## The checks
@@ -102,7 +104,7 @@ tests/gates.sh
 
 It prints `GATES_OK` when everything passes. The log of each step is in `target/gates/`.
 
-Another script runs Transom on the monitors of a virtual machine, with two graphics cards, a switch between terminals, a monitor that comes and goes, and a crash. Your own monitors and session are not touched. It needs QEMU, `virtme-ng`, `strace`, `openvt`, `foot`, `seatd`, `udevd` and a kernel image that you can read, whose modules are installed.
+Another script runs Transom on the monitors of a virtual machine, with two graphics cards, a switch between terminals, a monitor that comes and goes, a mouse and a tablet that are plugged in, and a crash. Your own monitors and session are not touched. It needs QEMU, `virtme-ng`, `strace`, `openvt`, `foot`, `seatd`, `udevd` and a kernel image that you can read, whose modules are installed.
 
 ```sh
 cargo build

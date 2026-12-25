@@ -56,7 +56,7 @@ const BUTTONS: [(u32, PointerButton); 3] = [
 /// Something that can be shown, once each. The later ones are above the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Notice {
-    /// What is wrong in the configuration.
+    /// What is wrong in the configuration, or what does not work of it.
     Mistakes,
     /// The list of all binds.
     Binds,
@@ -526,6 +526,15 @@ impl State {
         let mistakes: Vec<_> = error.mistakes().collect();
         self.ui.open(Notice::Mistakes, now, move |wishes| {
             views::mistakes(&mistakes, is_first, wishes)
+        });
+        self.follow_ui(now);
+    }
+
+    /// Shows which monitors are not as the settings say.
+    pub(crate) fn show_refused(&mut self, now: Duration) {
+        let refused = self.monitors.refused.clone();
+        self.ui.open(Notice::Mistakes, now, move |wishes| {
+            views::refused(&refused, wishes)
         });
         self.follow_ui(now);
     }

@@ -11,6 +11,7 @@ use smudge::{
 use transom_config::{Bind, Binds, Mistake};
 
 use super::{MARGIN, Notice, Wish, Wishes};
+use crate::{modes::Offer, monitors::Refused};
 
 /// How many mistakes are shown at once.
 const MAX_MISTAKES: usize = 3;
@@ -234,6 +235,32 @@ pub(super) fn mistakes(mistakes: &[Mistake], is_first: bool, wishes: Wishes) -> 
         .children(mistakes.iter().take(MAX_MISTAKES).map(mistake))
         .children(more)
         .child(label(consequence).class("muted"))
+        .on_press(move || wishes.borrow_mut().push(Wish::Close(Notice::Mistakes)));
+    notice("mistakes", content)
+}
+
+/// Which monitors are not as the settings say. A click takes it away.
+pub(super) fn refused(refused: &[Refused], wishes: Wishes) -> Element<Panel> {
+    let content = column()
+        .child(label("Some settings of monitors do not work").class("heading"))
+        .children(refused.iter().map(|refused| {
+            let instead = match refused.instead {
+                Some(Offer {
+                    size: (width, height),
+                    refresh,
+                    ..
+                }) => format!(
+                    "It shows {width} × {height} at {:.0} Hz instead.",
+                    f64::from(refresh) / 1000.0
+                ),
+                None => "It stays off.".to_owned(),
+            };
+            column()
+                .class("mistake")
+                .child(label(refused.connector.clone()).class("place"))
+                .child(label(format!("{}.", sentence(&refused.reason.to_string()))))
+                .child(label(instead).class("help"))
+        }))
         .on_press(move || wishes.borrow_mut().push(Wish::Close(Notice::Mistakes)));
     notice("mistakes", content)
 }

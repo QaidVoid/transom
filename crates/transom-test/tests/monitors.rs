@@ -374,3 +374,41 @@ fn a_session_goes_on_without_any_monitor() {
     let output = harness.output_at("DP-3").expect("it is on");
     assert_eq!(harness.visible(output).pixel(50, 40)[..3], RED);
 }
+
+#[test]
+fn settings_that_the_graphics_card_refuses_keep_the_picture_and_say_so() {
+    let mut harness = one("kept", "");
+    let client = harness.connect();
+    open(&mut harness, client);
+    let output = harness.first_output();
+    let plain = harness.visible(output);
+    harness.limit(Some(1));
+    let small = "mode = { width = 80, height = 60 }";
+    let settings = |mode: &str| format!(r#"output "DP" {{ connector = "DP-1", {mode} }}"#);
+    harness.configure(&load("kept-refused", &settings(small)));
+    assert_eq!(size(&mut harness, "DP-1"), (100, 80));
+    assert_ne!(harness.visible(output), plain);
+    harness.configure(&load("kept-good", &settings("scale = 1.0")));
+    harness.show();
+    assert_eq!(harness.visible(output), plain);
+}
+
+#[test]
+fn a_mode_that_the_monitor_does_not_offer_keeps_the_present_one() {
+    let mut harness = one(
+        "present",
+        r#"output "DP" { connector = "DP-1", mode = { width = 80, height = 60 } }"#,
+    );
+    harness.show();
+    let plain = harness.visible(harness.first_output());
+    let config = load(
+        "present-missing",
+        r#"output "DP" { connector = "DP-1", mode = { width = 81, height = 60 } }"#,
+    );
+    harness.configure(&config);
+    assert_eq!(size(&mut harness, "DP-1"), (80, 60));
+    assert_ne!(harness.visible(harness.first_output()), plain);
+    harness.show_mistakes(None);
+    harness.show();
+    assert_ne!(harness.visible(harness.first_output()), plain);
+}

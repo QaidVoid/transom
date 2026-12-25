@@ -82,6 +82,15 @@ struct Trial {
     before: Vec<ByHand>,
 }
 
+/// A monitor that is not as the settings say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub(crate) connector: String,
+    pub(crate) reason: Refusal,
+    /// What it shows, unless it is off.
+    pub(crate) instead: Option<Offer>,
+}
+
 /// The monitors, and what is wanted from them.
 #[derive(Debug, Default)]
 pub(crate) struct Monitors {
@@ -90,6 +99,8 @@ pub(crate) struct Monitors {
     pub(crate) shown: Vec<Shown>,
     by_hand: Vec<ByHand>,
     trial: Option<Trial>,
+    /// Those that are not as the settings say.
+    pub(crate) refused: Vec<Refused>,
     /// Whether the user turned off the last monitor by hand, and nothing was
     /// connected or disconnected since.
     is_empty: bool,
@@ -413,6 +424,56 @@ impl Monitors {
             .collect()
     }
 
+    /// The mode of a monitor, unless it is off.
+    fn shown_by(&self, head: &Head) -> Option<Offer> {
+        let mut shown = self.shown.iter().map(|shown| &shown.lit);
+        let lit = shown.find(|lit| head.is(&lit.connector, &lit.monitor));
+        lit.map(|lit| lit.mode)
+    }
+
+    /// Finds out which monitors are not as the settings say. Returns whether
+    /// these are others than before.
+    pub(crate) fn compare(&mut self) -> bool {
+        let heads = self.heads.iter();
+        let refused: Vec<_> = heads.filter_map(|head| self.refused(head)).collect();
+        if self.refused == refused {
+            return false;
+        }
+        for Refused {
+            connector,
+            reason,
+            instead,
+        } in &refused
+        {
+            warn!(output = connector, %reason, ?instead, "the settings do not work");
+        }
+        self.refused = refused;
+        true
+    }
+
+    fn refused(&self, head: &Head) -> Option<Refused> {
+        let settings = self.settings_of(head);
+        if settings.is_some_and(|settings| !settings.enabled) {
+            return None;
+        }
+        let instead = self.shown_by(head);
+        let mode = settings.and_then(|settings| settings.mode);
+        let reason = match (mode, instead) {
+            (None, Some(_)) => return None,
+            (None, None) => Refusal::Driver,
+            (Some(mode), instead) => match modes::wanted(&head.offers, mode) {
+                Some(wanted) if instead == Some(head.offers[wanted]) => return None,
+                Some(_) => Refusal::Driver,
+                None => Refusal::NoSuchMode,
+            },
+        };
+        Some(Refused {
+            connector: head.connector.clone(),
+            reason,
+            instead,
+        })
+    }
+
     fn wish(&self, head: &Head, with_disabled: bool) -> Option<Wish> {
         let usual = OutputSettings::default();
         let settings = self.settings_of(head).unwrap_or(&usual);
@@ -423,10 +484,13 @@ impl Monitors {
         let found = settings
             .mode
             .and_then(|mode| modes::wanted(&head.offers, mode));
-        if let Some(wanted) = settings.mode.filter(|_| found.is_none()) {
-            warn!(output = name, ?wanted, "the monitor does not offer this");
-        }
-        let Some(mode) = found.or_else(|| modes::best(&head.offers)) else {
+        let present = || {
+            let shown = settings.mode.and(self.shown_by(head))?;
+            let mut offers = head.offers.iter();
+            offers.position(|offer| *offer == shown)
+        };
+        let mode = found.or_else(present).or_else(|| modes::best(&head.offers));
+        let Some(mode) = mode else {
             warn!(output = name, "the monitor offers no picture size");
             return None;
         };

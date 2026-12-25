@@ -29,13 +29,15 @@ impl State {
     /// Uses the monitors that are connected in the way that the settings say,
     /// when something changed. Those that sleep are left alone, because some of
     /// them look as if they were disconnected then.
-    pub(crate) fn follow_monitors(&mut self, now: Duration) {
+    ///
+    /// Returns whether other monitors than before are not as the settings say.
+    pub(crate) fn follow_monitors(&mut self, now: Duration) -> bool {
         self.monitors.elapse(now);
         if self.monitors.is_dark || !self.monitors.is_stale {
-            return;
+            return false;
         }
         let Some(heads) = self.backend.heads() else {
-            return;
+            return false;
         };
         self.monitors.is_stale = false;
         self.monitors.connect(heads);
@@ -43,6 +45,7 @@ impl State {
         let outcome = self.switch(&wishes, now, |switching, wanted| switching.follow(wanted));
         self.show_monitors(wishes, outcome, now);
         self.backend.mend();
+        self.monitors.compare()
     }
 
     /// Changes an output by hand. When it may need less than before, the others

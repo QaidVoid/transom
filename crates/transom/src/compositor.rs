@@ -451,14 +451,25 @@ impl Compositor {
         self.state.is_over
     }
 
-    /// Shows what is wrong in the configuration that was read last, or takes
-    /// that away. The settings do not change by this.
+    /// Shows what is wrong in the configuration that was read last. Without
+    /// mistakes, it shows the monitors that are not as the settings say, if
+    /// there are any. The settings do not change by this.
     pub fn show_mistakes(&mut self, error: Option<&Invalid>, now: Duration) {
+        match error.filter(|_| self.shows_mistakes()) {
+            Some(error) => self.state.show_mistakes(error, self.config.is_none(), now),
+            None => self.show_refused(now),
+        }
+    }
+
+    fn shows_mistakes(&self) -> bool {
         let config = self.config.as_ref();
-        let is_wanted = config.is_none_or(|config| config.notices.mistakes);
-        match error.filter(|_| is_wanted) {
-            Some(error) => self.state.show_mistakes(error, config.is_none(), now),
-            None => self.state.hide_mistakes(now),
+        config.is_none_or(|config| config.notices.mistakes)
+    }
+
+    fn show_refused(&mut self, now: Duration) {
+        match self.state.monitors.refused.is_empty() || !self.shows_mistakes() {
+            true => self.state.hide_mistakes(now),
+            false => self.state.show_refused(now),
         }
     }
 
@@ -511,7 +522,9 @@ impl Compositor {
         self.state.repeat_binds(now);
         self.state.elapse_carrying(now);
         self.state.recover(now);
-        self.state.follow_monitors(now);
+        if self.state.follow_monitors(now) {
+            self.show_refused(now);
+        }
         self.state.elapse(now);
         let freed = std::mem::take(&mut self.state.freed);
         self.release(freed);
