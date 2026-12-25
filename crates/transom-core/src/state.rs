@@ -211,6 +211,17 @@ impl State {
                 ..
             }
         );
+        let picks_window = matches!(
+            input,
+            Input::Action {
+                action: Action::FocusWindow(_),
+                ..
+            } | Input::Pointer {
+                window: Some(_),
+                is_pressed: true,
+                ..
+            }
+        );
         let mut changes = Changes::default();
         match input {
             Input::OutputAdded(output) => self.add_output(output, &mut changes)?,
@@ -274,7 +285,8 @@ impl State {
         self.check_drag(&mut changes);
         let after = (self.active, self.focused_window());
         self.choose_output(is_for_user && after != (before.0, before.2));
-        self.present_pins(before.2, &mut changes);
+        let follower = before.2.filter(|_| !picks_window);
+        self.present_pins(follower, &mut changes);
         self.bring_into_view(&mut changes);
         self.find_spots(&mut changes);
         self.note_focus(before.2, &mut changes);

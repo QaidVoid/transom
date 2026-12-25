@@ -482,3 +482,32 @@ fn a_fullscreen_window_covers_a_pinned_tile() {
     desk.set(game, WindowState::Fullscreen, Switch::On);
     assert!(!desk.is_visible(pinned));
 }
+
+#[test]
+fn a_picked_window_has_the_focus_although_a_pinned_one_that_had_it_follows() {
+    let (mut desk, [left, right]) = two_outputs();
+    let pinned = desk.open();
+    let near = desk.open();
+    let far = desk.open_on(number(2));
+    let there = desk.state.window(far).unwrap().at;
+    assert_eq!(desk.state.workspace(there).unwrap().output, Some(right));
+    pin(&mut desk, pinned, Some(PinTo::Everywhere));
+
+    desk.act(Action::FocusWindow(WindowRef::Id(pinned)));
+    desk.act(Action::FocusWindow(WindowRef::Id(far)));
+    assert_eq!(shown_at(&desk, pinned), Some(2));
+    assert_eq!(desk.state.focused_window(), Some(far));
+
+    desk.act(Action::FocusWindow(WindowRef::Id(pinned)));
+    desk.apply(Input::Pointer {
+        output: left,
+        window: Some(near),
+        is_pressed: true,
+    });
+    assert_eq!(shown_at(&desk, pinned), Some(1));
+    assert_eq!(desk.state.focused_window(), Some(near));
+
+    desk.act(Action::FocusWindow(WindowRef::Id(pinned)));
+    look_at(&mut desk, right);
+    assert_eq!(desk.state.focused_window(), Some(pinned));
+}

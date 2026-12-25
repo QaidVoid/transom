@@ -174,8 +174,9 @@ impl State {
         presenter.map_or(base, |(_, workspace)| *workspace)
     }
 
-    /// Brings every window to the workspace that shows it. There it has the
-    /// focus only when it had it before, or when no other window accepts it.
+    /// Brings every window to the workspace that shows it. The `focused` one
+    /// keeps the focus there, and another has it only when no other window accepts
+    /// it.
     /// One that leaves for another output does not come before the windows
     /// there.
     pub(super) fn present_pins(&mut self, focused: Option<WindowId>, changes: &mut Changes) {
