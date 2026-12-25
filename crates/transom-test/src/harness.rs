@@ -145,6 +145,33 @@ impl Harness {
         self.compositor.remove_output(output, self.now);
     }
 
+    /// Lets the GPU forget everything that was drawn.
+    pub fn lose_gpu(&mut self) {
+        self.compositor.lose_gpu(false);
+    }
+
+    /// Lets the GPU forget everything while it draws the next frame.
+    pub fn lose_gpu_while_drawing(&mut self) {
+        self.compositor.lose_gpu(true);
+    }
+
+    /// Lets the next attempts to get the GPU or the display back fail.
+    pub fn resist(&mut self, attempts: u32) {
+        self.compositor.resist(attempts);
+    }
+
+    /// Leaves the display to another session.
+    pub fn pause(&mut self) {
+        self.compositor.pause(self.now);
+        self.settle();
+    }
+
+    /// Takes the display back.
+    pub fn resume(&mut self) {
+        self.compositor.resume(self.now);
+        self.settle();
+    }
+
     /// Lets an output refuse the next frames.
     pub fn refuse(&mut self, output: OutputId, frames: u32) {
         self.compositor.refuse(output, frames);

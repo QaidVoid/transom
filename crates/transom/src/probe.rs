@@ -23,7 +23,12 @@ pub(crate) struct Connected {
     monitor: Monitor,
     /// The parts of the graphics card that can drive it, the present one first.
     pub(crate) crtcs: Vec<crtc::Handle>,
+    /// What says that the connection does not work, if it does not.
+    failure: Option<property::Handle>,
 }
+
+/// What a connector says about its connection when that works.
+const LINK_WORKS: property::RawValue = 0;
 
 /// What a part of the graphics card should show on a monitor.
 #[derive(Debug, Clone, Copy)]
@@ -48,6 +53,20 @@ impl Connected {
     pub(crate) fn mode(&self, wanted: Offer) -> Option<Mode> {
         let mut modes = self.info.modes().iter();
         modes.find(|mode| offer(mode) == wanted).copied()
+    }
+
+    /// Sets the connection up again if it does not work. Returns whether that
+    /// was necessary.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the graphics card cannot do it.
+    pub(crate) fn mend(&self, device: &DrmDevice) -> io::Result<bool> {
+        let Some(property) = self.failure else {
+            return Ok(false);
+        };
+        device.set_property(self.handle(), property, LINK_WORKS)?;
+        Ok(true)
     }
 
     /// What there is to know about the monitor.
@@ -88,7 +107,10 @@ pub(crate) fn connected(device: &DrmDevice) -> io::Result<Vec<Connected>> {
             .and_then(|(info, value)| info.value_type().convert_value(value).as_blob())
             .and_then(|blob| device.get_property_blob(blob).ok())
             .and_then(|data| Monitor::read(&data));
+        let link = property(device, *connector, "link-status");
+        let failure = link.filter(|(_, value)| *value != LINK_WORKS);
         found.push(Connected {
+            failure: failure.map(|(info, _)| info.handle()),
             crtcs: present.into_iter().chain(possible).collect(),
             monitor: monitor.unwrap_or_default(),
             info,

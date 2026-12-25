@@ -31,7 +31,7 @@ use transom_config::Config;
 use crate::{
     backend::Backend,
     compositor::Compositor,
-    gl::{self, CreateError, Device},
+    gl::{CreateError, Device},
     headless::VirtualOutput,
     input, log,
     memory::Memory,
@@ -163,7 +163,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         }
         Show::InWindow => open_window(&handle, stop.clone())?,
         Show::Nowhere => {
-            let memory = Memory::new(gl::renderer(&Device::software()?)?);
+            let memory = Memory::new(&Device::software()?)?;
             let backend = Backend::Headless(Box::new(memory));
             let mut compositor = Compositor::new(backend, handle.clone(), now())?;
             compositor.add_output(VIRTUAL_OUTPUT.create(1));

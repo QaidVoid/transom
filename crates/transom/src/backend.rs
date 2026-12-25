@@ -3,7 +3,10 @@
 use std::{os::fd::OwnedFd, time::Duration};
 
 use smithay::{
-    backend::renderer::{damage::OutputDamageTracker, element::Id, gles::GlesRenderer},
+    backend::{
+        drm::DrmError,
+        renderer::{damage::OutputDamageTracker, element::Id, gles::GlesRenderer},
+    },
     output::Output,
     utils::Transform,
     wayland::dmabuf::DmabufFeedback,
@@ -11,6 +14,7 @@ use smithay::{
 
 use crate::{
     displays::Displays,
+    gl::CreateError,
     memory::Memory,
     monitors::{Head, Lit},
     nested::Nested,
@@ -69,6 +73,20 @@ pub(crate) struct Accepted {
     pub(crate) until: Option<Duration>,
 }
 
+/// The reasons why nothing can be shown yet.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecoverError {
+    /// There is no new renderer.
+    #[error("there is no new renderer")]
+    Renderer(#[from] CreateError),
+    /// The monitors do not listen to this session.
+    #[error("the graphics card cannot be used")]
+    Card(#[from] DrmError),
+    /// The simulated display is not ready.
+    #[error("the display is not ready")]
+    NotReady,
+}
+
 impl Backend {
     /// What a client that fills an output should know about memory. There is
     /// nothing when the output reads none itself.
@@ -100,7 +118,7 @@ impl Backend {
     /// this returns nothing.
     pub(crate) fn heads(&mut self) -> Option<Vec<Head>> {
         match self {
-            Self::Headless(memory) => Some(memory.heads()),
+            Self::Headless(memory) => memory.is_ready().then(|| memory.heads()),
             Self::Nested(_) => None,
             Self::Displays(displays) => displays.is_ready().then(|| displays.heads()),
         }
@@ -153,11 +171,51 @@ impl Backend {
         }
     }
 
+    /// Leaves the display to another session.
+    pub(crate) fn pause(&mut self) {
+        match self {
+            Self::Headless(memory) => memory.pause(),
+            Self::Nested(_) => {}
+            Self::Displays(displays) => displays.pause(),
+        }
+    }
+
+    /// Whether the GPU forgot what the renderer made. A window in another
+    /// session cannot get that back, so its session ends.
+    pub(crate) fn is_lost(&mut self) -> bool {
+        match self {
+            Self::Headless(memory) => memory.is_lost(),
+            Self::Nested(_) => false,
+            Self::Displays(displays) => displays.is_lost(),
+        }
+    }
+
+    /// Takes the display back and makes a new renderer if the old one is lost.
+    /// Every output is black until its next frame then.
+    ///
+    /// # Errors
+    ///
+    /// Fails when this does not work yet.
+    pub(crate) fn recover(&mut self) -> Result<(), RecoverError> {
+        match self {
+            Self::Headless(memory) => memory.recover(),
+            Self::Nested(_) => Ok(()),
+            Self::Displays(displays) => displays.recover(),
+        }
+    }
+
+    /// Repairs the connection to monitors that lost it.
+    pub(crate) fn mend(&mut self) {
+        if let Self::Displays(displays) = self {
+            displays.mend();
+        }
+    }
+
     /// Whether a frame can be drawn now. When it cannot, this asks the display
     /// to say when it can.
     pub(crate) fn is_ready(&self) -> bool {
         match self {
-            Self::Headless(_) => true,
+            Self::Headless(memory) => memory.is_ready(),
             Self::Nested(nested) => nested.is_ready(),
             Self::Displays(displays) => displays.is_ready(),
         }

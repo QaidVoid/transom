@@ -17,7 +17,7 @@ use crate::{
     compositor::Compositor,
     cursor::Defaults,
     edid::Monitor,
-    gl::{self, CreateError, Device},
+    gl::{CreateError, Device},
     keyboard::XKB_OFFSET,
     memory::Memory,
     modes::Offer,
@@ -143,7 +143,7 @@ impl Headless {
     /// Fails when the device cannot be used or the compositor cannot start.
     pub fn new(device: &Device) -> Result<Self, Error> {
         let event_loop = EventLoop::try_new()?;
-        let memory = Memory::new(gl::renderer(device)?);
+        let memory = Memory::new(device)?;
         let backend = Backend::Headless(Box::new(memory));
         let compositor = Compositor::new(backend, event_loop.handle(), Duration::ZERO)?;
         Ok(Self {
@@ -296,6 +296,31 @@ impl Headless {
     /// Whether every output shows the latest state.
     pub fn is_idle(&self) -> bool {
         self.compositor.is_idle()
+    }
+
+    /// Lets the GPU forget everything that was drawn, now or during the next
+    /// frame.
+    pub fn lose_gpu(&mut self, is_drawing: bool) {
+        if let Backend::Headless(memory) = self.compositor.backend() {
+            memory.lose(is_drawing);
+        }
+    }
+
+    /// Lets the next attempts to get the GPU or the display back fail.
+    pub fn resist(&mut self, attempts: u32) {
+        if let Backend::Headless(memory) = self.compositor.backend() {
+            memory.resist(attempts);
+        }
+    }
+
+    /// Leaves the display to another session at the time `now`.
+    pub fn pause(&mut self, now: Duration) {
+        self.compositor.pause(now);
+    }
+
+    /// Takes the display back at the time `now`.
+    pub fn resume(&mut self, now: Duration) {
+        self.compositor.resume(now);
     }
 
     /// Lets an output refuse the next frames.

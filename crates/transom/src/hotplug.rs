@@ -23,6 +23,7 @@ impl State {
     /// they are not what they were.
     pub(crate) fn look_at_monitors(&mut self) {
         self.monitors.is_stale = true;
+        self.recovery.doubt();
     }
 
     /// Uses the monitors that are connected in the way that the settings say,
@@ -41,6 +42,7 @@ impl State {
         let wishes = self.monitors.wishes();
         let outcome = self.switch(&wishes, now, |switching, wanted| switching.follow(wanted));
         self.show_monitors(wishes, outcome, now);
+        self.backend.mend();
     }
 
     /// Changes an output by hand. When it may need less than before, the others

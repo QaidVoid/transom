@@ -10,7 +10,7 @@ use smithay::{
             Bind, Color32F, Frame, ImportDma, ImportMemWl, Offscreen, Renderer,
             damage::OutputDamageTracker,
             element::{Element as _, Id, Kind, RenderElement, UnderlyingStorage},
-            gles::{GlesRenderer, GlesTexture},
+            gles::{GlesError, GlesRenderer, GlesTexture},
             utils,
         },
     },
@@ -20,7 +20,8 @@ use smithay::{
 };
 
 use crate::{
-    backend::Way,
+    backend::{RecoverError, Way},
+    gl::{self, CreateError, Device},
     monitors::{Head, Lit},
     offers,
     render::{self, DrawError, Element, Picture},
@@ -30,6 +31,8 @@ use crate::{
 #[derive(Debug)]
 pub(crate) struct Memory {
     pub(crate) renderer: GlesRenderer,
+    device: Device,
+    trouble: Trouble,
     displays: Vec<(Output, Display)>,
     heads: Vec<Head>,
     /// How many pixels all monitors together may show in a second, in
@@ -69,6 +72,19 @@ struct Display {
     rate: i64,
 }
 
+/// What does not work at present.
+#[derive(Debug, Default)]
+struct Trouble {
+    /// Whether another session is shown.
+    is_away: bool,
+    /// Whether the GPU forgot what the renderer made.
+    is_lost: bool,
+    /// Whether it does that during the next frame.
+    breaks: bool,
+    /// How many of the next attempts to get the display back fail.
+    resistance: u32,
+}
+
 /// Where a display reads its picture from.
 #[derive(Debug, Clone)]
 enum Source {
@@ -100,14 +116,60 @@ struct Buffer {
 }
 
 impl Memory {
-    pub(crate) fn new(renderer: GlesRenderer) -> Self {
-        Self {
-            renderer,
+    /// Creates a place for pictures that are drawn with `device`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the device cannot be used.
+    pub(crate) fn new(device: &Device) -> Result<Self, CreateError> {
+        Ok(Self {
+            renderer: gl::renderer(device)?,
+            device: device.clone(),
+            trouble: Trouble::default(),
             displays: Vec::new(),
             heads: Vec::new(),
             limit: None,
             fates: VecDeque::new(),
+        })
+    }
+
+    /// Lets the GPU forget everything, or do that during the next frame.
+    pub(crate) fn lose(&mut self, is_drawing: bool) {
+        self.trouble.is_lost = !is_drawing;
+        self.trouble.breaks = is_drawing;
+    }
+
+    /// Lets the next attempts to get the display back fail.
+    pub(crate) fn resist(&mut self, attempts: u32) {
+        self.trouble.resistance = attempts;
+    }
+
+    pub(crate) fn pause(&mut self) {
+        self.trouble.is_away = true;
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        !self.trouble.is_away
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        self.trouble.is_lost
+    }
+
+    pub(crate) fn recover(&mut self) -> Result<(), RecoverError> {
+        if self.trouble.resistance > 0 {
+            self.trouble.resistance -= 1;
+            return Err(RecoverError::NotReady);
         }
+        if self.trouble.is_lost {
+            self.renderer = gl::renderer(&self.device)?;
+            for (_, display) in &mut self.displays {
+                display.buffers = Default::default();
+            }
+        }
+        self.trouble = Trouble::default();
+        self.darken();
+        Ok(())
     }
 
     /// Connects a monitor in place of the one at the same connector.
@@ -253,6 +315,10 @@ impl Memory {
         elements: &[Element<'_>],
         way: Way,
     ) -> Result<Taken, DrawError> {
+        self.trouble.is_lost |= std::mem::take(&mut self.trouble.breaks);
+        if self.trouble.is_lost {
+            return Err(GlesError::FramebufferBindingError.into());
+        }
         let (renderer, display) = self.display(output);
         if way == Way::Any && display.takes_pictures {
             let area = Rectangle::from_size(render::extent(output).0);

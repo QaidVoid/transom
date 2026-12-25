@@ -836,6 +836,14 @@ impl Windows {
         }
     }
 
+    /// Forgets the pictures of windows that are gone, because the renderer that
+    /// they were made with does not exist any more.
+    pub(crate) fn forget_pictures(&mut self) {
+        self.ghosts
+            .iter_mut()
+            .for_each(|ghost| ghost.picture.clear());
+    }
+
     /// Tells every window what changed for it since the last time. Returns
     /// whether something looks different at once.
     pub(crate) fn refresh(&mut self) -> bool {

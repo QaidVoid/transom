@@ -4,7 +4,7 @@ use smithay::output::Subpixel;
 use super::*;
 use crate::{
     edid::Monitor,
-    gl::{self, Device},
+    gl::Device,
     memory::{Fate, Memory},
 };
 
@@ -37,8 +37,7 @@ struct Desk {
 impl Desk {
     fn new() -> Self {
         let device = Device::software().expect("software GL is installed");
-        let renderer = gl::renderer(&device).expect("software GL works");
-        let mut memory = Memory::new(renderer);
+        let mut memory = Memory::new(&device).expect("software GL works");
         let heads = ["A", "B", "C"].map(head).to_vec();
         heads.iter().cloned().for_each(|head| memory.connect(head));
         Self {

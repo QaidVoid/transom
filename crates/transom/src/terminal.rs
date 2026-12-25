@@ -124,9 +124,7 @@ pub(crate) fn open(
                 if devices.resume().is_err() {
                     error!("the input devices could not be opened again");
                 }
-                if let Err(error) = compositor.resume() {
-                    error!(%error, "the monitors could not be used again");
-                }
+                compositor.resume(now());
             }
         })
         .map_err(|error| insert_failed(error.into()))?;

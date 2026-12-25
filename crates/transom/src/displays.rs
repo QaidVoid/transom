@@ -33,10 +33,10 @@ use smithay::{
     utils::DeviceFd,
     wayland::dmabuf::{DmabufFeedback, get_dmabuf},
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::{
-    backend::{Accepted, Way, Work},
+    backend::{Accepted, RecoverError, Way, Work},
     gl::{self, CreateError},
     gpus::Gpu,
     monitors::{Head, Lit},
@@ -76,6 +76,8 @@ pub enum OpenError {
 #[derive(Debug)]
 pub(crate) struct Displays {
     renderer: GlesRenderer,
+    /// What a new renderer is made for.
+    memory: GbmDevice<DrmDeviceFd>,
     manager: Manager,
     /// The device that draws, whose buffers the monitors can show.
     node: Option<DrmNode>,
@@ -146,12 +148,13 @@ impl Displays {
                 GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
             ),
             GbmFramebufferExporter::new(gbm.clone(), importable),
-            Some(gbm),
+            Some(gbm.clone()),
             FORMATS,
             formats,
         );
         let displays = Self {
             renderer,
+            memory: gbm,
             manager,
             node,
             shown: Vec::new(),
@@ -368,8 +371,51 @@ impl Displays {
         self.manager.pause();
     }
 
+    /// Whether the GPU was reset and forgot what the renderer made.
+    pub(crate) fn is_lost(&mut self) -> bool {
+        gl::is_lost(&mut self.renderer)
+    }
+
+    /// Takes the monitors back, with a new renderer if the old one is lost.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the graphics card does not belong to this session or does not
+    /// work yet. It is left alone then.
+    pub(crate) fn recover(&mut self) -> Result<(), RecoverError> {
+        if self.is_lost() {
+            self.renderer = gl::renderer_for(self.memory.clone())?;
+            for Screen { display, .. } in &self.shown {
+                display.with_compositor(|display| display.reset_buffers());
+            }
+        }
+        let result = self.resume();
+        if result.is_err() {
+            self.pause();
+        }
+        Ok(result?)
+    }
+
+    /// Lets the graphics card connect again to monitors that it lost, for
+    /// example because of a bad cable. It uses less speed for that if necessary
+    /// and says so as if the monitor had changed.
+    pub(crate) fn mend(&self) {
+        let device = self.manager.device();
+        for connected in &self.connected {
+            let name = connected.name();
+            if self.shown.iter().all(|screen| screen.output.name() != name) {
+                continue;
+            }
+            match connected.mend(device) {
+                Ok(false) => {}
+                Ok(true) => info!(output = name, "the connection to a monitor is set up again"),
+                Err(error) => warn!(output = name, %error, "a monitor stays without connection"),
+            }
+        }
+    }
+
     /// Takes the monitors back. What they showed is forgotten.
-    pub(crate) fn resume(&mut self) -> Result<(), DrmError> {
+    fn resume(&mut self) -> Result<(), DrmError> {
         self.manager.lock().activate(true)?;
         for Screen {
             output, display, ..

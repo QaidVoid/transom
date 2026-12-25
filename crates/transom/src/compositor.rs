@@ -17,7 +17,6 @@ use rustix::process::Pid;
 use smithay::{
     backend::{
         allocator::{Buffer as _, dmabuf::Dmabuf},
-        drm::DrmError,
         renderer::{ImportDma, gles::GlesRenderer, sync::Fence, utils::on_commit_buffer_handler},
     },
     input::{SeatState, keyboard::Keycode},
@@ -101,6 +100,7 @@ use crate::{
     popups::{Hosts, Popups},
     presses::{Attention, Presses},
     progress::{self, Overlooked},
+    recovery::Recovery,
     relations,
     render::{self, DrawError, Element, Picture},
     screen::Screen,
@@ -180,6 +180,7 @@ impl Compositor {
             compositor: CompositorState::new_v6::<State>(&handle),
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
             shm: ShmState::new::<State>(&handle, Vec::new()),
+            recovery: Recovery::default(),
             dmabuf: offers::dmabuf(backend.renderer(), offer.as_ref(), &handle),
             explicit_sync: offers::explicit_sync(backend.renderer(), &handle),
             offer,
@@ -434,6 +435,7 @@ impl Compositor {
         self.state.elapse_clipboard(now);
         self.state.repeat_binds(now);
         self.state.elapse_carrying(now);
+        self.state.recover(now);
         self.state.follow_monitors(now);
         self.state.elapse(now);
         let freed = std::mem::take(&mut self.state.freed);
@@ -497,7 +499,7 @@ impl Compositor {
     pub(crate) fn is_idle(&self) -> bool {
         let state = &self.state;
         let is_shown = state.monitors.is_dark || state.screens.iter().all(Screen::is_idle);
-        state.windows.is_settled() && is_shown
+        state.windows.is_settled() && is_shown && !state.recovery.is_waiting()
     }
 
     /// The time at which [`run`](Self::run) has something to do, even when no
@@ -512,6 +514,7 @@ impl Compositor {
             .chain(self.state.clipboard.deadline())
             .chain(self.state.monitors.deadline())
             .chain(self.state.overlooked.deadline())
+            .chain(self.state.recovery.deadline())
             .chain(self.state.openings())
             .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
@@ -552,24 +555,16 @@ impl Compositor {
     /// Leaves the monitors and the keyboard to another session.
     pub(crate) fn pause(&mut self, now: Duration) {
         self.release_keys(now);
-        if let Backend::Displays(displays) = &mut self.state.backend {
-            displays.pause();
-        }
+        self.state.recovery.stop();
+        self.state.backend.pause();
     }
 
-    /// Takes the monitors back and draws everything again.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the graphics card does not belong to this session.
-    pub(crate) fn resume(&mut self) -> Result<(), DrmError> {
-        if let Backend::Displays(displays) = &mut self.state.backend {
-            displays.resume()?;
-        }
+    /// Takes the monitors back and draws everything again, as soon as that is
+    /// possible.
+    pub(crate) fn resume(&mut self, now: Duration) {
         self.state.monitors.is_dark = false;
-        self.state.look_at_monitors();
-        self.state.screens.iter_mut().for_each(Screen::start_over);
-        Ok(())
+        self.state.recovery.begin(now);
+        self.state.recover(now);
     }
 
     /// Follows a change of the window that shows the output.
@@ -660,6 +655,7 @@ fn measure(
         if let Some(screen) = screens.find(|screen| screen.id == id) {
             screen.finished(start);
         }
+        compositor.state.recovery.doubt();
         Ok(PostAction::Remove)
     });
     if let Err(error) = result {
@@ -712,6 +708,7 @@ pub(crate) struct State {
     shell: XdgShellState,
     shm: ShmState,
     dmabuf: DmabufState,
+    pub(crate) recovery: Recovery,
     /// What clients learn about the memory they may share.
     offer: Option<DmabufFeedback>,
     /// Is there when the GPU supports it.
@@ -864,6 +861,10 @@ impl State {
 
     /// Draws the outputs that changed and can take a frame.
     fn draw(&mut self, now: Duration) -> Result<(), DrawError> {
+        if self.screens.iter_mut().any(|screen| screen.is_due(now)) {
+            self.check_gpu(now);
+        }
+        let is_waiting = self.recovery.is_waiting();
         let State {
             event_loop,
             screens,
@@ -880,7 +881,7 @@ impl State {
             if !screen.is_due(now) {
                 continue;
             }
-            if !backend.is_ready() || monitors.is_dark {
+            if is_waiting || !backend.is_ready() || monitors.is_dark {
                 screen.hold();
                 continue;
             }
@@ -1153,6 +1154,7 @@ impl DmabufHandler for State {
             .renderer()
             .import_dmabuf(&buffer, None)
             .is_err()
+            && !self.backend.is_lost()
         {
             debug!(format = ?buffer.format(), "the memory of a client cannot be read");
             notifier.failed();

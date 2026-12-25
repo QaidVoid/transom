@@ -37,6 +37,7 @@ mod presses;
 mod probe;
 mod programs;
 mod progress;
+mod recovery;
 mod relations;
 mod render;
 mod report;
