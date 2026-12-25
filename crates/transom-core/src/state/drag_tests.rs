@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Action, FloatCommand, FloatingSettings, LayoutKind, Limits, NewOutput, NewWindow,
-    OutputIdentity, Settings, Size, Switch, WindowState, WorkspaceRef,
+    OutputIdentity, Settings, Size, Switch, WindowRef, WindowState, WorkspaceRef,
     input::Input,
     state::tests::{Desk, number, settings},
 };
@@ -370,6 +370,20 @@ fn a_window_that_opens_does_not_undo_a_resize() {
     assert!((line - 1256).abs() <= 1, "{line}");
     assert_eq!(desk.tiles(id).len(), 3);
     assert_eq!(desk.rect(new).left(), line);
+}
+
+#[test]
+fn a_window_that_is_resized_is_seen_again_after_another_one_was_used_meanwhile() {
+    let (mut desk, _) = two_outputs(LayoutKind::Monocle);
+    let (first, second) = (desk.open(), desk.open());
+    let focus = |window| Action::FocusWindow(WindowRef::Id(window));
+    desk.take(second, DragKind::Resize(None), at(1800, 1000));
+    desk.act(focus(first));
+    desk.apply(Input::DragMoved(at(1700, 900)));
+    desk.act(focus(second));
+    let plan = desk.plan(desk.state.current_workspace());
+    let seen = plan.placements.iter().filter(|tile| tile.is_visible);
+    assert_eq!(seen.map(|tile| tile.window).collect::<Vec<_>>(), [second]);
 }
 
 #[test]

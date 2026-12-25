@@ -74,7 +74,7 @@ struct Tiles {
     before: BuiltIn,
     /// What the drag made of it.
     after: BuiltIn,
-    /// The tile that was used last when the drag began.
+    /// The tile that was used last at that time.
     last: Option<WindowId>,
 }
 
@@ -346,6 +346,7 @@ impl State {
                     let layout = &self.workspaces[&tiles.workspace].layout;
                     if *layout != tiles.after {
                         tiles.before.clone_from(layout);
+                        tiles.last = self.last_tile(tiles.workspace);
                         drag.start = last;
                     }
                     let command = LayoutCommand::Resize {
