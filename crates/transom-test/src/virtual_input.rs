@@ -76,11 +76,15 @@ pub fn keymap_of(letters: &str) -> String {
 }
 
 fn file_of(text: &str) -> OwnedFd {
+    file_with(&[text.as_bytes(), &[0]].concat())
+}
+
+/// A file in memory with this content.
+pub(crate) fn file_with(bytes: &[u8]) -> OwnedFd {
     let name = "transom-test";
     let file = memfd_create(name, MemfdFlags::CLOEXEC).expect("memory can be allocated");
     let mut file = File::from(file);
-    let bytes = [text.as_bytes(), &[0]].concat();
-    file.write_all(&bytes).expect("memory can be written");
+    file.write_all(bytes).expect("memory can be written");
     file.into()
 }
 

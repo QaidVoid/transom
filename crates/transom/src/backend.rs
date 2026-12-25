@@ -176,6 +176,26 @@ impl Backend {
         }
     }
 
+    /// How many steps from dark to bright an output has. A window of another
+    /// session has no colors of its own.
+    pub(crate) fn color_steps(&mut self, output: &Output) -> Option<u32> {
+        match self {
+            Self::Headless(memory) => memory.color_steps(output),
+            Self::Nested(_) => None,
+            Self::Displays(displays) => displays.color_steps(output),
+        }
+    }
+
+    /// Changes how bright an output shows every step of red, green and blue.
+    /// Without a table it shows them as they are. Returns whether that worked.
+    pub(crate) fn set_colors(&mut self, output: &Output, table: Option<&[u16]>) -> bool {
+        match self {
+            Self::Headless(memory) => memory.set_colors(output, table),
+            Self::Nested(_) => table.is_none(),
+            Self::Displays(displays) => displays.set_colors(output, table),
+        }
+    }
+
     /// Leaves the display to another session.
     pub(crate) fn pause(&mut self) {
         match self {

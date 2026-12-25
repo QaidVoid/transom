@@ -188,6 +188,22 @@ impl Headless {
         }
     }
 
+    /// Lets every output refuse other colors from now on.
+    pub fn keep_colors(&mut self) {
+        if let Backend::Headless(memory) = self.compositor.backend() {
+            memory.keeps_colors = true;
+        }
+    }
+
+    /// How bright an output shows each step of red, then of green and blue.
+    /// Returns nothing when it shows them as they are.
+    pub fn colors(&mut self, output: OutputId) -> Option<Vec<u16>> {
+        match self.compositor.display(output)? {
+            (Backend::Headless(memory), output) => memory.colors(output).map(Into::into),
+            _ => None,
+        }
+    }
+
     /// Decides what becomes of the next changes of monitors that the graphics
     /// card did not refuse. Those after them work.
     pub fn decide(&mut self, fates: impl IntoIterator<Item = Fate>) {

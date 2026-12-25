@@ -5,6 +5,7 @@ mod backend;
 mod bell;
 mod carry;
 mod clipboard;
+mod colors;
 pub mod compositor;
 mod constraints;
 mod control;

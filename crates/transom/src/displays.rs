@@ -29,7 +29,10 @@ use smithay::{
         },
     },
     output::Output,
-    reexports::{drm::control::crtc, rustix::fs::OFlags},
+    reexports::{
+        drm::control::{Device as _, crtc},
+        rustix::fs::OFlags,
+    },
     utils::DeviceFd,
     wayland::dmabuf::{DmabufFeedback, get_dmabuf},
 };
@@ -322,6 +325,42 @@ impl Displays {
         }
     }
 
+    /// How many steps from dark to bright a monitor has, if its colors can be
+    /// changed.
+    pub(crate) fn color_steps(&mut self, output: &Output) -> Option<u32> {
+        let screen = self.shown.iter().find(|screen| screen.output == *output)?;
+        let manager = self.manager.lock();
+        let crtc = manager.device().get_crtc(screen.display.crtc()).ok()?;
+        Some(crtc.gamma_length()).filter(|steps| *steps > 1)
+    }
+
+    /// Changes how bright a monitor shows every step of red, green and blue.
+    /// Without a table it shows them as they are. Returns whether that worked.
+    pub(crate) fn set_colors(&mut self, output: &Output, table: Option<&[u16]>) -> bool {
+        let Some(steps) = self.color_steps(output).map(|steps| steps as usize) else {
+            return table.is_none();
+        };
+        let mut shown = self.shown.iter();
+        let screen = shown.find(|screen| screen.output == *output);
+        let crtc = screen.map(|screen| screen.display.crtc());
+        let usual: Vec<_> = match table {
+            Some(_) => Vec::new(),
+            None => (0..steps * 3).map(|it| plain(it % steps, steps)).collect(),
+        };
+        let table = table.unwrap_or(&usual);
+        let Some(crtc) = crtc.filter(|_| table.len() == steps * 3) else {
+            return false;
+        };
+        let (red, others) = table.split_at(steps);
+        let (green, blue) = others.split_at(steps);
+        let manager = self.manager.lock();
+        let result = manager.device().set_gamma(crtc, red, green, blue);
+        if let Err(error) = &result {
+            debug!(output = output.name(), %error, "the colors of a monitor stay as they are");
+        }
+        result.is_ok()
+    }
+
     /// The pictures in the way in which the library wants them.
     fn contents<'a, 'b>(
         &self,
@@ -513,6 +552,12 @@ impl Displays {
         }
         Some(output)
     }
+}
+
+/// How bright a step is when nobody changed the colors.
+fn plain(step: usize, steps: usize) -> u16 {
+    let brightest = usize::from(u16::MAX);
+    u16::try_from(step * brightest / (steps - 1)).unwrap_or(u16::MAX)
 }
 
 /// The elements whose buffers a monitor reads itself.

@@ -109,6 +109,17 @@ impl Harness {
         self.compositor.limit(pixels);
     }
 
+    /// Lets every output refuse other colors from now on.
+    pub fn keep_colors(&mut self) {
+        self.compositor.keep_colors();
+    }
+
+    /// How bright an output shows each step of red, then of green and blue.
+    /// Returns nothing when it shows them as they are.
+    pub fn colors(&mut self, output: OutputId) -> Option<Vec<u16>> {
+        self.compositor.colors(output)
+    }
+
     /// Decides what becomes of the next changes of monitors that the graphics
     /// card did not refuse. Those after them work.
     pub fn decide(&mut self, fates: impl IntoIterator<Item = Fate>) {

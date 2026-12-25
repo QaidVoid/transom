@@ -80,6 +80,7 @@ use wayland_protocols_misc::{
 use wayland_protocols_wlr::{
     data_control::v1::client::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
     foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
+    gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
     layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1,
     output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
     virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
@@ -101,7 +102,7 @@ const SHARED: u32 = 1 << 18;
 const REMEMBERED: usize = 16;
 
 /// Everything that the compositor offers.
-fn known() -> [&'static Interface; 48] {
+fn known() -> [&'static Interface; 49] {
     [
         WlCompositor::interface(),
         WlDataDeviceManager::interface(),
@@ -132,6 +133,7 @@ fn known() -> [&'static Interface; 48] {
         XdgWmDialogV1::interface(),
         ZwlrDataControlManagerV1::interface(),
         ZwlrForeignToplevelManagerV1::interface(),
+        ZwlrGammaControlManagerV1::interface(),
         ZwlrLayerShellV1::interface(),
         ZwlrOutputPowerManagerV1::interface(),
         ZwlrVirtualPointerManagerV1::interface(),

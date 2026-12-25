@@ -85,6 +85,7 @@ use crate::{
     backend::Backend,
     carry::Carried,
     clipboard::{self, Clipboard},
+    colors::Colors,
     cursor::{Cursor, Defaults},
     devices::Devices,
     drag,
@@ -235,6 +236,7 @@ impl Compositor {
             lock: Lock::new(&handle),
             idle: Idle::new(&handle),
             power: Power::new(&handle),
+            colors: Colors::new(&handle),
             has_news: true,
             is_over: false,
         };
@@ -600,6 +602,7 @@ impl Compositor {
         self.state.confirm_lock();
         self.state.follow_idle(now);
         self.state.power.tell(&self.state.screens);
+        self.state.colors.follow(&self.state.screens);
         self.state.overlooked.check(now);
         self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
@@ -933,6 +936,7 @@ pub(crate) struct State {
     pub(crate) lock: Lock,
     pub(crate) idle: Idle,
     pub(crate) power: Power,
+    pub(crate) colors: Colors,
     /// Whether other programs may learn something new, apart from windows.
     pub(crate) has_news: bool,
     /// Whether the user wants to end the session.
@@ -1067,6 +1071,7 @@ impl State {
             cursor,
             ui,
             lock,
+            colors,
             ..
         } = self;
         let hosts = Hosts { windows, layers };
@@ -1079,6 +1084,9 @@ impl State {
                 continue;
             }
             let (id, scale) = (screen.id, screen.scale());
+            if screen.takes_colors() {
+                colors.apply(backend, &screen.output, id);
+            }
             let (above, below) = layers::around(windows, id);
             let targets = screen.coming_targets();
             if lock.is_open() {

@@ -27,6 +27,9 @@ use crate::{
     render::{self, DrawError, Element, Picture},
 };
 
+/// How many steps from dark to bright a display has.
+const COLOR_STEPS: u32 = 256;
+
 /// The renderer of all virtual displays, and the displays.
 #[derive(Debug)]
 pub(crate) struct Memory {
@@ -38,6 +41,8 @@ pub(crate) struct Memory {
     /// How many pixels all monitors together may show in a second, in
     /// thousandths.
     limit: Option<i64>,
+    /// Whether no display takes other colors.
+    pub(crate) keeps_colors: bool,
     /// What becomes of the next changes of monitors.
     fates: VecDeque<Fate>,
 }
@@ -70,6 +75,8 @@ struct Display {
     objections: u32,
     /// How many pixels its mode shows in a second, in thousandths.
     rate: i64,
+    /// The table with other colors than usual.
+    colors: Option<Vec<u16>>,
 }
 
 /// What does not work at present.
@@ -129,6 +136,7 @@ impl Memory {
             displays: Vec::new(),
             heads: Vec::new(),
             limit: None,
+            keeps_colors: false,
             fates: VecDeque::new(),
         })
     }
@@ -253,6 +261,30 @@ impl Memory {
         if let Some((_, display)) = displays.find(|(other, _)| other == output) {
             display.darken();
         }
+    }
+
+    /// The table with other colors than usual that a display has.
+    pub(crate) fn colors(&self, output: &Output) -> Option<&[u16]> {
+        let mut displays = self.displays.iter();
+        let (_, display) = displays.find(|(other, _)| other == output)?;
+        display.colors.as_deref()
+    }
+
+    pub(crate) fn color_steps(&self, output: &Output) -> Option<u32> {
+        let mut displays = self.displays.iter();
+        displays
+            .any(|(other, _)| other == output)
+            .then_some(COLOR_STEPS)
+    }
+
+    pub(crate) fn set_colors(&mut self, output: &Output, table: Option<&[u16]>) -> bool {
+        let mut displays = self.displays.iter_mut();
+        let display = displays.find(|(other, _)| other == output);
+        let is_done = display.is_some() && !(self.keeps_colors && table.is_some());
+        if let Some((_, display)) = display.filter(|_| is_done) {
+            display.colors = table.map(Into::into);
+        }
+        is_done
     }
 
     pub(crate) fn add(&mut self, output: Output) {
@@ -421,6 +453,7 @@ impl Display {
     fn darken(&mut self) {
         self.visible = None;
         self.coming = None;
+        self.colors = None;
     }
 
     /// Takes a frame, unless it has to be refused.

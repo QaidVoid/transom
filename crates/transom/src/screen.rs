@@ -103,6 +103,8 @@ pub(crate) struct Screen {
     is_coming: bool,
     /// Whether the monitor sleeps, so it shows nothing and takes no frame.
     pub(crate) is_dark: bool,
+    /// Whether the display has to be told its colors.
+    needs_colors: bool,
     /// Whether the frame that is visible hides the session.
     is_hiding: bool,
     /// The same for the frame that is on the way, if there is one.
@@ -145,6 +147,7 @@ impl Screen {
             coming: Targets::default(),
             is_coming: false,
             is_dark: false,
+            needs_colors: true,
             is_hiding: false,
             will_hide: None,
             offer,
@@ -232,9 +235,22 @@ impl Screen {
     pub(crate) fn start_over(&mut self) {
         self.feedback.drain(..).for_each(Submitted::refused);
         self.is_retry = true;
+        self.needs_colors = true;
         self.is_hiding = false;
         self.will_hide = None;
         self.schedule.start_over();
+    }
+
+    /// Notes that other colors are wanted. The display learns them right before
+    /// the next frame, because it would have to wait for one that is on the way.
+    pub(crate) fn recolor(&mut self) {
+        self.needs_colors = true;
+        self.change();
+    }
+
+    /// Whether the display has to be told its colors before this frame.
+    pub(crate) fn takes_colors(&mut self) -> bool {
+        std::mem::take(&mut self.needs_colors)
     }
 
     /// Notes that the monitor does not sleep any more.

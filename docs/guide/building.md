@@ -57,6 +57,7 @@ In a graphical session, this opens a window and starts the program inside it. Th
 - Taskbars and workspace switchers of other projects can list and change windows and workspaces. With `strict_protocols`, they need `foreign_windows` in their list of protocols.
 - Programs such as swayidle learn when you have done nothing for a while, so they can lock the session or turn the monitors off. A video player can prevent that, but only while its window is visible. One that is minimized, on another workspace, behind other windows or behind the lock screen prevents nothing. With `strict_protocols`, a program that waits for you to be idle needs `idle_notify` in its list of protocols.
 - `turn_monitors_off` lets all monitors sleep. Programs such as wlopm can do that with a single one, and you can go on with the others. When all of them sleep, any key, button or movement wakes them. With `strict_protocols`, such a program needs `output_management` in its list of protocols.
+- Night lights such as gammastep and wlsunset can change the colors of your monitors. The colors are normal again when the program ends, also when it crashes. This does not work in a window of another session. With `strict_protocols`, a night light needs `gamma` in its list of protocols.
 - The log is in `~/.local/state/transom/`, in a file with the name of the session's socket. `TRANSOM_LOG=debug` writes more.
 - With `--headless`, there is no window and nothing is shown. That is meant for tests.
 

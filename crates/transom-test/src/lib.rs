@@ -10,6 +10,7 @@ mod any;
 mod carry;
 mod client;
 mod clipboard;
+mod colors;
 mod constraints;
 mod harness;
 mod hostile;
@@ -31,6 +32,7 @@ pub use client::{
     Sighting, Timeline, Window,
 };
 pub use clipboard::{Board, Copied, Pasted, Written};
+pub use colors::ColorControl;
 pub use constraints::{Hold, HoldKind, Movement};
 pub use harness::{ClientId, Harness};
 pub use hostile::{Argument, Hostile};
