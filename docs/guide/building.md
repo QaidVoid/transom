@@ -121,6 +121,16 @@ Tablets move the pointer only when they report places like a mouse. Pens and tou
 
 A change with `confirm` goes away after 15 seconds unless `keep_outputs` follows. This also happens when you turn off the last monitor, so you cannot lock yourself out.
 
+## X11 programs
+
+Transom has no X11 support of its own yet. Until then, `xwayland-satellite` can run beside it and show the windows of X11 programs. Choose a number that no other X server uses.
+
+```stav
+program x11 { command = ["xwayland-satellite", ":7"] }
+startup = ["x11"]
+env { DISPLAY = ":7" }
+```
+
 ## Locking the session
 
 Any lock screen that uses the `ext-session-lock-v1` protocol works. Start it with a bind:

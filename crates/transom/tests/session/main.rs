@@ -152,6 +152,16 @@ fn the_programs_of_the_configuration_start_with_its_environment() {
 }
 
 #[test]
+fn programs_get_the_x11_display_of_the_configuration() {
+    let home = Home::new("x11");
+    let config = home.write("my.stav", "env { DISPLAY = \":7\" }\n");
+    let config = config.to_str().expect("the path is text");
+    let script = write_to(&home, "a", "$DISPLAY");
+    let _session = home.start(&["--config", config, "--", "sh", "-c", &script]);
+    assert_eq!(home.line("a"), ":7");
+}
+
+#[test]
 fn a_program_still_starts_when_the_configuration_has_a_mistake() {
     let home = Home::new("mistake");
     let config = home.write("my.stav", "focus_folows_pointer = true\n");

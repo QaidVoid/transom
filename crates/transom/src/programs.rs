@@ -134,12 +134,12 @@ impl Programs {
         let mut command = Command::new(program);
         command
             .args(arguments)
+            .env_remove("DISPLAY")
             .envs(&self.environment)
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("XDG_ACTIVATION_TOKEN", &token)
             .env("DESKTOP_STARTUP_ID", &token)
             .env_remove("WAYLAND_SOCKET")
-            .env_remove("DISPLAY")
             .env_remove(SOCKET_VARIABLE)
             .envs(self.control.iter().map(|path| (SOCKET_VARIABLE, path)))
             .stdin(Stdio::null())
