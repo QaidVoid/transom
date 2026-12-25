@@ -1,6 +1,6 @@
 //! An output with everything that lives as long as its frames.
 
-use std::{os::fd::OwnedFd, time::Duration};
+use std::{collections::VecDeque, os::fd::OwnedFd, time::Duration};
 
 use smithay::{
     backend::{
@@ -8,6 +8,7 @@ use smithay::{
         renderer::{
             damage::OutputDamageTracker,
             element::{Id, RenderElementStates},
+            utils::Buffer,
         },
     },
     output::Output,
@@ -58,6 +59,18 @@ pub struct Counts {
     pub pixels: u64,
 }
 
+/// A frame that the GPU works on.
+#[derive(Debug)]
+struct Unfinished {
+    start: Duration,
+    /// Whether the time that this takes says how early the next one has to
+    /// start.
+    is_measured: bool,
+    /// The buffers that it reads. While they are here, their clients do not get
+    /// them back.
+    buffers: Vec<Buffer>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Screen {
     pub(crate) id: OutputId,
@@ -73,6 +86,10 @@ pub(crate) struct Screen {
     careful_until: Duration,
     /// When the frame was started that is finished since the last turn.
     finished: Option<Duration>,
+    /// The frames that the GPU works on, from the oldest to the newest.
+    unfinished: VecDeque<Unfinished>,
+    /// An empty list for the next one of them.
+    spare: Vec<Buffer>,
     callbacks: Vec<WlCallback>,
     feedback: Vec<Submitted>,
     hidden_until: Option<Duration>,
@@ -103,6 +120,8 @@ impl Screen {
             is_retry: false,
             careful_until: Duration::ZERO,
             finished: None,
+            unfinished: VecDeque::new(),
+            spare: Vec::new(),
             callbacks: Vec::new(),
             feedback: Vec::new(),
             hidden_until: None,
@@ -157,9 +176,19 @@ impl Screen {
         self.schedule.hold();
     }
 
-    /// Notes that a frame is finished just now which was started at `start`.
+    /// Notes that the GPU is done just now with the frame that was started at
+    /// `start`. The clients can have the buffers back that only it used.
     pub(crate) fn finished(&mut self, start: Duration) {
-        self.finished = Some(start);
+        let is_finished = |frame: &Unfinished| frame.start <= start;
+        while self.unfinished.front().is_some_and(is_finished)
+            && let Some(mut frame) = self.unfinished.pop_front()
+        {
+            if frame.is_measured {
+                self.finished = Some(frame.start);
+            }
+            frame.buffers.clear();
+            self.spare = frame.buffers;
+        }
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -223,7 +252,7 @@ impl Screen {
             result = self.present(backend, elements, Way::Complete, now);
         }
         match result {
-            Ok(frame) => Ok(self.accepted(frame, now)),
+            Ok(frame) => Ok(self.accepted(frame, backend, elements, now)),
             Err(error) if is_fatal(&error) => Err(error),
             Err(error) => {
                 if !self.is_retry {
@@ -252,7 +281,13 @@ impl Screen {
 
     /// Notes what the display does with a frame. Returns what can be read once
     /// it is finished.
-    fn accepted(&mut self, frame: Option<Accepted>, now: Duration) -> Option<OwnedFd> {
+    fn accepted(
+        &mut self,
+        frame: Option<Accepted>,
+        backend: &mut Backend,
+        elements: &[Element<'_>],
+        now: Duration,
+    ) -> Option<OwnedFd> {
         self.is_retry = false;
         let Some(frame) = frame else {
             self.counts.skipped += 1;
@@ -267,14 +302,21 @@ impl Screen {
         }
         self.counts.pixels += pixels;
         self.schedule.submitted(now, frame.until);
-        match frame.work {
-            Work::Unknown => None,
-            Work::Took(work) => {
-                self.schedule.took(work);
-                None
-            }
-            Work::Until(finished) => Some(finished),
+        if let Work::Took(work) = frame.work {
+            self.schedule.took(work);
         }
+        let finished = frame.finished?;
+        let mut buffers = std::mem::take(&mut self.spare);
+        let used = elements
+            .iter()
+            .filter_map(|element| render::shared_buffer(backend.renderer(), element));
+        buffers.extend(used);
+        self.unfinished.push_back(Unfinished {
+            start: now,
+            is_measured: matches!(frame.work, Work::Measured),
+            buffers,
+        });
+        Some(finished)
     }
 
     /// Takes what the visible surfaces want to know about this frame.

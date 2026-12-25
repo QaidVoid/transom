@@ -1,7 +1,7 @@
 //! Displays that nobody sees. Each keeps a few buffers in turn, as a monitor
 //! does, and can show the picture of a client that fills it.
 
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, os::fd::OwnedFd, time::Duration};
 
 use smithay::{
     backend::{
@@ -74,7 +74,7 @@ enum Source {
 }
 
 /// What became of a frame that a display took.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) struct Taken {
     /// The number of pixels that were drawn.
     pub(crate) pixels: u64,
@@ -82,6 +82,8 @@ pub(crate) struct Taken {
     pub(crate) late: u32,
     /// How long it took to draw it.
     pub(crate) work: Duration,
+    /// This can be read once the GPU is done with it.
+    pub(crate) finished: Option<OwnedFd>,
 }
 
 #[derive(Debug)]
@@ -239,7 +241,7 @@ impl Memory {
             if display.objections > 0 {
                 display.objections -= 1;
             } else if let Some(picture) = picture {
-                return display.take(Source::Client(picture), 0);
+                return display.take(Source::Client(picture), 0, None);
             }
         }
         let visible = match display.visible {
@@ -274,8 +276,9 @@ impl Memory {
             damage.render_output(renderer, &mut target, age, elements, render::BACKGROUND)?;
         let pixels = render::pixels(result.damage);
         drop(target);
+        let finished = render::reading(renderer, elements, &result.sync);
         buffer.drawn = display.drawn;
-        display.take(Source::Own(next), pixels)
+        display.take(Source::Own(next), pixels, finished)
     }
 
     /// Makes the frame that was on the way the visible one.
@@ -327,7 +330,12 @@ impl Memory {
 
 impl Display {
     /// Takes a frame, unless it has to be refused.
-    fn take(&mut self, source: Source, pixels: u64) -> Result<Taken, DrawError> {
+    fn take(
+        &mut self,
+        source: Source,
+        pixels: u64,
+        finished: Option<OwnedFd>,
+    ) -> Result<Taken, DrawError> {
         if self.refusals > 0 {
             self.refusals -= 1;
             return Err(DrawError::Refused);
@@ -337,6 +345,7 @@ impl Display {
             pixels,
             late: std::mem::take(&mut self.delay),
             work: self.work,
+            finished,
         })
     }
 }

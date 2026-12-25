@@ -48,8 +48,8 @@ pub(crate) enum Work {
     Unknown,
     /// It is finished after this time.
     Took(Duration),
-    /// It is finished when this can be read.
-    Until(OwnedFd),
+    /// It is as long as the GPU works on it.
+    Measured,
 }
 
 /// A frame that a display accepted.
@@ -59,6 +59,9 @@ pub(crate) struct Accepted {
     /// took all pictures from clients or kept those it had.
     pub(crate) pixels: u64,
     pub(crate) work: Work,
+    /// This can be read once the GPU is done with the frame. Until then it reads
+    /// the buffers of clients. When this is missing, it is done.
+    pub(crate) finished: Option<OwnedFd>,
     /// When the frame appears. Without it, the display says so later.
     pub(crate) until: Option<Duration>,
 }
@@ -171,14 +174,20 @@ impl Backend {
                         0 => Work::Unknown,
                         _ => Work::Took(frame.work),
                     },
+                    finished: frame.finished,
                     until: Some(until),
                 }))
             }
-            Self::Nested(nested) => Ok(Some(Accepted {
-                pixels: nested.present(output, damage, elements, way == Way::Complete)?,
-                work: Work::Unknown,
-                until: None,
-            })),
+            Self::Nested(nested) => {
+                let is_complete = way == Way::Complete;
+                let (pixels, finished) = nested.present(output, damage, elements, is_complete)?;
+                Ok(Some(Accepted {
+                    pixels,
+                    work: Work::Unknown,
+                    finished,
+                    until: None,
+                }))
+            }
             Self::Displays(displays) => displays.present(output, elements, way, now),
         }
     }

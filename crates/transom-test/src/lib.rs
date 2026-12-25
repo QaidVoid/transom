@@ -21,7 +21,8 @@ mod virtual_input;
 
 pub use carry::CarryEvent;
 pub use client::{
-    Client, Configure, GpuBuffer, GpuMemory, Panel, PanelWish, Popup, Position, Sighting, Window,
+    Client, Configure, GpuBuffer, GpuMemory, Panel, PanelWish, Popup, Position, Sighting, Timeline,
+    Window,
 };
 pub use clipboard::{Board, Copied, Pasted, Written};
 pub use constraints::{Hold, HoldKind, Movement};

@@ -1,5 +1,7 @@
 //! Draws the surfaces of clients.
 
+use std::os::fd::OwnedFd;
+
 use smithay::{
     backend::{
         SwapBuffersError,
@@ -8,17 +10,21 @@ use smithay::{
             Bind, ExportMem, Offscreen,
             damage::{self, OutputDamageTracker},
             element::{
+                RenderElement, UnderlyingStorage,
                 memory::MemoryRenderBufferRenderElement,
                 solid::SolidColorRenderElement,
                 surface::{KindEvaluation, render_elements_from_surface_tree},
                 utils::{CropRenderElement, RescaleRenderElement},
             },
             gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
+            sync::SyncPoint,
+            utils::Buffer,
         },
     },
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
+    wayland::dmabuf::get_dmabuf,
 };
 use transom_core::Rect;
 
@@ -77,6 +83,28 @@ impl Picture {
         let start = (y * self.width + x) * 4;
         std::array::from_fn(|channel| self.pixels[start + channel])
     }
+}
+
+/// The buffer of a client that an element reads, when it is memory of a GPU.
+/// Everything else is copied before it is drawn.
+pub(crate) fn shared_buffer(renderer: &mut GlesRenderer, element: &Element<'_>) -> Option<Buffer> {
+    match element.underlying_storage(renderer)? {
+        UnderlyingStorage::Wayland(buffer) if get_dmabuf(buffer).is_ok() => Some(buffer.clone()),
+        _ => None,
+    }
+}
+
+/// What can be read once the GPU has read the buffers of clients in a frame.
+/// Without such buffers there is nothing to wait for, and then this asks for
+/// nothing. Software GL sometimes crashes when it is asked by several threads.
+pub(crate) fn reading(
+    renderer: &mut GlesRenderer,
+    elements: &[Element<'_>],
+    frame: &SyncPoint,
+) -> Option<OwnedFd> {
+    let mut elements = elements.iter();
+    let reads = elements.any(|element| shared_buffer(renderer, element).is_some());
+    reads.then(|| frame.export()).flatten()
 }
 
 /// The size of an output in physical pixels, as a person sees it, and its scale.

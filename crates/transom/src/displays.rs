@@ -411,6 +411,7 @@ impl Displays {
         let mut accepted = Accepted {
             pixels: 0,
             work: Work::Unknown,
+            finished: None,
             until: None,
         };
         if let PrimaryPlaneElement::Swapchain(picture) = &frame.primary_element
@@ -423,8 +424,9 @@ impl Displays {
                 let sizes = areas.map(|area| i64::from(area.size.w) * i64::from(area.size.h));
                 sizes.sum::<i64>().unsigned_abs()
             });
-            accepted.work = match picture.sync.export() {
-                Some(finished) => Work::Until(finished),
+            accepted.finished = picture.sync.export();
+            accepted.work = match accepted.finished {
+                Some(_) => Work::Measured,
                 None => Work::Took(now().saturating_sub(start)),
             };
         }

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fs::File,
     io::{self, Write},
@@ -46,6 +46,11 @@ use wayland_protocols::{
         linux_dmabuf::zv1::client::{
             zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
             zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        },
+        linux_drm_syncobj::v1::client::{
+            wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
+            wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
+            wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
         },
         presentation_time::client::{
             wp_presentation::WpPresentation,
@@ -166,6 +171,10 @@ pub enum Sighting {
 /// Identifies a GPU buffer that a [`Client`] wants to share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuBuffer(usize);
+
+/// Identifies a timeline that a [`Client`] told the compositor about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeline(usize);
 
 /// Memory of a GPU that holds a picture.
 #[derive(Debug)]
@@ -779,6 +788,53 @@ impl Client {
         surface.commit();
     }
 
+    /// Whether the compositor lets clients say when their buffers are finished.
+    pub fn can_sync(&self) -> bool {
+        self.state.globals.explicit_sync.is_some()
+    }
+
+    /// Tells the compositor about a timeline on which points say when buffers
+    /// are finished and free.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer that.
+    pub fn import_timeline(&mut self, timeline: &OwnedFd) -> Timeline {
+        let handle = self.queue.handle();
+        let manager = bound(&self.state.globals.explicit_sync);
+        let timeline = manager.import_timeline(timeline.as_fd(), &handle, ());
+        self.state.timelines.push(timeline);
+        Timeline(self.state.timelines.len() - 1)
+    }
+
+    /// Fills a window with a shared buffer that is finished at the point
+    /// `ready`. The compositor signals the point `free` when it does not need the
+    /// buffer any more.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor has not accepted the buffer.
+    pub fn show_synced(
+        &mut self,
+        window: Window,
+        buffer: GpuBuffer,
+        ready: (Timeline, u64),
+        free: (Timeline, u64),
+    ) {
+        let handle = self.queue.handle();
+        let manager = bound(&self.state.globals.explicit_sync);
+        let surface = &self.state.windows[window.0].surface;
+        let sync = self.state.synced.entry(window.0);
+        let sync = sync.or_insert_with(|| manager.get_surface(surface, &handle, ()));
+        let halves = |point: u64| ((point >> 32) as u32, point as u32);
+        let line = |timeline: Timeline| &self.state.timelines[timeline.0];
+        let (high, low) = halves(ready.1);
+        sync.set_acquire_point(line(ready.0), high, low);
+        let (high, low) = halves(free.1);
+        sync.set_release_point(line(free.0), high, low);
+        self.show(window, buffer);
+    }
+
     /// The times in milliseconds at which the compositor asked the window to
     /// draw again.
     pub fn frames(&self, window: Window) -> &[u32] {
@@ -1262,6 +1318,9 @@ pub(crate) struct State {
     popups: Vec<PopupState>,
     panels: Vec<PanelState>,
     buffers: Vec<Shared>,
+    timelines: Vec<WpLinuxDrmSyncobjTimelineV1>,
+    /// The windows that say when their buffers are finished.
+    synced: BTreeMap<usize, WpLinuxDrmSyncobjSurfaceV1>,
     registry: Option<WlRegistry>,
     offers: Vec<Offer>,
     keyboard: Keyboard,
@@ -1332,6 +1391,7 @@ struct Globals {
     shm: Option<WlShm>,
     shell: Option<XdgWmBase>,
     dmabuf: Option<ZwpLinuxDmabufV1>,
+    explicit_sync: Option<WpLinuxDrmSyncobjManagerV1>,
     presentation: Option<WpPresentation>,
     sandboxes: Option<WpSecurityContextManagerV1>,
     seat: Option<WlSeat>,
@@ -1504,6 +1564,8 @@ impl Dispatch<WlRegistry, ()> for State {
             globals.layers = Some(registry.bind(name, version, handle, ()));
         } else if interface == ZwpLinuxDmabufV1::interface().name {
             globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
+        } else if interface == WpLinuxDrmSyncobjManagerV1::interface().name {
+            globals.explicit_sync = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpPresentation::interface().name {
             globals.presentation = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpSecurityContextManagerV1::interface().name {
@@ -1870,3 +1932,6 @@ delegate_noop!(State: ignore WlSeat);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WpPresentation);
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);
+delegate_noop!(State: ignore WpLinuxDrmSyncobjManagerV1);
+delegate_noop!(State: ignore WpLinuxDrmSyncobjSurfaceV1);
+delegate_noop!(State: ignore WpLinuxDrmSyncobjTimelineV1);

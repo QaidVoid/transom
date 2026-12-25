@@ -3,7 +3,9 @@
 
 use std::{
     collections::BTreeMap,
-    fmt, io,
+    fmt,
+    fs::File,
+    io,
     os::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
@@ -17,9 +19,14 @@ use rustix::process::Pid;
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
-        drm::DrmError,
+        drm::{DrmDeviceFd, DrmError},
         egl::EGLDevice,
-        renderer::{ImportDma, gles::GlesRenderer, utils::on_commit_buffer_handler},
+        renderer::{
+            ImportDma,
+            gles::{Capability, GlesRenderer},
+            sync::Fence,
+            utils::on_commit_buffer_handler,
+        },
     },
     input::{SeatState, keyboard::Keycode},
     output::Output,
@@ -36,7 +43,7 @@ use smithay::{
             },
         },
     },
-    utils::{Logical, Physical, Point, Serial, Size},
+    utils::{DeviceFd, Logical, Physical, Point, Serial, Size},
     wayland::{
         Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
@@ -49,6 +56,9 @@ use smithay::{
         dmabuf::{
             DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
             get_dmabuf,
+        },
+        drm_syncobj::{
+            DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
         },
         fractional_scale::FractionalScaleManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
@@ -90,7 +100,7 @@ use crate::{
     input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
-    limits::{MAX_SANDBOXES, MAX_WAITING, Meter},
+    limits::{MAX_SANDBOXES, MAX_WAITING, Meter, TOO_MUCH},
     lines::Lines,
     monitors::{Head, Monitors, Names},
     pointer::{Pointer, Scroll},
@@ -102,6 +112,7 @@ use crate::{
     switching::OutputPicture,
     trust::{self, Pass, Source, Trust},
     virtual_input::{self, Doer, VirtualKeyboards},
+    waits::{MAX_COMMITS, Waits},
     windows::Windows,
 };
 
@@ -169,6 +180,8 @@ impl Compositor {
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
             shm: ShmState::new::<State>(&handle, Vec::new()),
             dmabuf: offer_dmabuf(backend.renderer(), &handle),
+            explicit_sync: offer_explicit_sync(backend.renderer(), &handle),
+            waits: Waits::default(),
             backend,
             event_loop,
             screens: Vec::new(),
@@ -620,13 +633,13 @@ fn elements<'a>(
 }
 
 /// Lets an output know when the GPU has finished the frame that was started at
-/// `start`.
+/// `start`. When that is not possible, it counts as finished now.
 fn measure(
     event_loop: &LoopHandle<'static, Compositor>,
     finished: OwnedFd,
     id: OutputId,
     start: Duration,
-) {
+) -> bool {
     let finished = Generic::new(finished, Interest::READ, Trigger::Level);
     let result = event_loop.insert_source(finished, move |_, _, compositor| {
         let mut screens = compositor.state.screens.iter_mut();
@@ -636,8 +649,10 @@ fn measure(
         Ok(PostAction::Remove)
     });
     if let Err(error) = result {
-        warn!(%error, "the time of a frame could not be measured");
+        warn!(%error, "nobody can tell when a frame is finished");
+        return false;
     }
+    true
 }
 
 /// The surfaces that want to know about the frames of an output.
@@ -683,6 +698,9 @@ pub(crate) struct State {
     shell: XdgShellState,
     shm: ShmState,
     dmabuf: DmabufState,
+    /// Is there when the GPU supports it.
+    explicit_sync: Option<DrmSyncobjState>,
+    waits: Waits,
     pub(crate) backend: Backend,
     pub(crate) event_loop: LoopHandle<'static, Compositor>,
     pub(crate) screens: Vec<Screen>,
@@ -724,10 +742,7 @@ pub(crate) struct State {
 fn offer_dmabuf(renderer: &GlesRenderer, handle: &DisplayHandle) -> DmabufState {
     let mut state = DmabufState::new();
     let formats = renderer.dmabuf_formats();
-    let device = EGLDevice::device_for_display(renderer.egl_context().display())
-        .ok()
-        .filter(|device| !device.is_software());
-    let (Some(device), Some(_)) = (device, formats.iter().next()) else {
+    let (Some(device), Some(_)) = (gpu(renderer), formats.iter().next()) else {
         return state;
     };
     let node = device.try_get_render_node().ok().flatten();
@@ -745,6 +760,27 @@ fn offer_dmabuf(renderer: &GlesRenderer, handle: &DisplayHandle) -> DmabufState 
         }
     }
     state
+}
+
+/// The GPU of a renderer, unless that draws on the processor.
+fn gpu(renderer: &GlesRenderer) -> Option<EGLDevice> {
+    let device = EGLDevice::device_for_display(renderer.egl_context().display()).ok()?;
+    (!device.is_software()).then_some(device)
+}
+
+/// Lets clients say themselves when a buffer is finished, and learn when it is
+/// free again. This needs a GPU that tells when it has finished a frame.
+fn offer_explicit_sync(renderer: &GlesRenderer, handle: &DisplayHandle) -> Option<DrmSyncobjState> {
+    if !renderer.capabilities().contains(&Capability::ExportFence) {
+        return None;
+    }
+    let node = gpu(renderer)?.try_get_render_node().ok()??;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(node.dev_path()?);
+    let device = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file.ok()?)));
+    supports_syncobj_eventfd(&device).then(|| DrmSyncobjState::new::<State>(handle, device))
 }
 
 impl State {
@@ -867,8 +903,10 @@ impl State {
             layers.aim(below, id, scale, targets);
             let elements = elements(backend.renderer(), screen, hosts, popups, cursor, now);
             let surfaces = surfaces(screen, hosts, popups, cursor);
-            if let Some(finished) = screen.draw(backend, &elements, surfaces, now)? {
-                measure(event_loop, finished, id, now);
+            if let Some(finished) = screen.draw(backend, &elements, surfaces, now)?
+                && !measure(event_loop, finished, id, now)
+            {
+                screen.finished(now);
             }
         }
         Ok(())
@@ -915,32 +953,60 @@ impl State {
     /// buffer. Returns what tells that it has.
     fn wait_for_buffer(&mut self, surface: &WlSurface) -> Barrier {
         let finished = Barrier::new(true);
-        let buffer = with_states(surface, |states| {
+        let (buffer, point) = with_states(surface, |states| {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-            match &attributes.pending().buffer {
+            let buffer = match &attributes.pending().buffer {
                 Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).ok().cloned(),
                 _ => None,
-            }
+            };
+            let mut points = states.cached_state.get::<DrmSyncobjCachedState>();
+            (buffer, points.pending().acquire_point.clone())
         });
-        let source = buffer.and_then(|buffer| buffer.generate_blocker(Interest::READ).ok());
-        let Some(((blocker, ready), client)) = source.zip(surface.client()) else {
+        let Some((buffer, client)) = buffer.zip(surface.client()) else {
             return finished;
         };
         let picture = Barrier::new(false);
         let signal = picture.clone();
-        let waiting = self.event_loop.insert_source(ready, move |(), _, owner| {
-            signal.signal();
-            let handle = owner.display.handle();
-            let state = &mut owner.state;
-            client_state(&client)
-                .compositor
-                .blocker_cleared(state, &handle);
-            Ok(())
-        });
-        if waiting.is_err() {
+        let go_on = {
+            let client = client.clone();
+            move |owner: &mut Compositor| {
+                signal.signal();
+                owner.state.waits.finish(&signal);
+                let handle = owner.display.handle();
+                client_state(&client)
+                    .compositor
+                    .blocker_cleared(&mut owner.state, &handle);
+            }
+        };
+        let waiting = match point {
+            Some(point) if point.is_signaled() => return finished,
+            Some(point) => point.generate_blocker().ok().and_then(|(_, ready)| {
+                let ready = self.event_loop.insert_source(ready, move |(), (), owner| {
+                    go_on(owner);
+                    Ok(())
+                });
+                ready.ok()
+            }),
+            None => buffer
+                .generate_blocker(Interest::READ)
+                .ok()
+                .and_then(|(_, ready)| {
+                    let ready = self.event_loop.insert_source(ready, move |(), _, owner| {
+                        go_on(owner);
+                        Ok(())
+                    });
+                    ready.ok()
+                }),
+        };
+        let Some(waiting) = waiting else {
             return finished;
+        };
+        self.waits.add(surface.clone(), picture.clone(), waiting);
+        if self.waits.of(&client) > MAX_COMMITS {
+            warn!("a client with too many commits that wait is disconnected");
+            surface.post_error(TOO_MUCH, "too many commits wait for their buffers");
         }
-        add_blocker(surface, blocker);
+        add_blocker(surface, picture.clone());
         picture
     }
 }
@@ -1025,6 +1091,7 @@ impl CompositorHandler for State {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.waits.forget(surface, &self.event_loop);
         self.change_cursor();
         self.keep(surface);
         feedback::forget(surface);
@@ -1040,6 +1107,12 @@ impl BufferHandler for State {
 impl ShmHandler for State {
     fn shm_state(&self) -> &ShmState {
         &self.shm
+    }
+}
+
+impl DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.explicit_sync.as_mut()
     }
 }
 

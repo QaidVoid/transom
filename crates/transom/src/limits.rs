@@ -4,9 +4,12 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use smithay::{
-    reexports::wayland_server::{
-        Client, DisplayHandle, Resource,
-        protocol::{wl_buffer::WlBuffer, wl_shm_pool::WlShmPool, wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+        wayland_server::{
+            Client, DisplayHandle, Resource,
+            protocol::{wl_buffer::WlBuffer, wl_shm_pool::WlShmPool, wl_surface::WlSurface},
+        },
     },
     wayland::{
         compositor::with_states,
@@ -41,7 +44,7 @@ const COUNTED_EVERY: u32 = 1 << 12;
 
 /// The number of the error that a client gets. Every protocol counts its own from
 /// zero, so this is none of theirs.
-const TOO_MUCH: u32 = u32::MAX;
+pub(crate) const TOO_MUCH: u32 = u32::MAX;
 
 /// Why the state of a surface can be used.
 const UNPOISONED: &str = "nobody panicked with the surface locked";
@@ -108,9 +111,10 @@ fn excess(client: &Client, handle: &DisplayHandle) -> Option<&'static str> {
         WlSurface::interface().name,
         WlBuffer::interface().name,
         WlShmPool::interface().name,
+        WpLinuxDrmSyncobjTimelineV1::interface().name,
     ];
     let mut objects = 0;
-    let mut counts = [0; 3];
+    let mut counts = [0; 4];
     let counted = handle
         .backend_handle()
         .with_all_objects_for(client.id(), |object| {

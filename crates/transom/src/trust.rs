@@ -46,6 +46,7 @@ fn access(interface: &str) -> Option<Access> {
         | "wp_alpha_modifier_v1"
         | "wp_cursor_shape_manager_v1"
         | "wp_fractional_scale_manager_v1"
+        | "wp_linux_drm_syncobj_manager_v1"
         | "wp_pointer_warp_v1"
         | "wp_presentation"
         | "wp_single_pixel_buffer_manager_v1"

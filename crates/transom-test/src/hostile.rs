@@ -40,6 +40,7 @@ use wayland_protocols::{
         fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
         keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
         linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        linux_drm_syncobj::v1::client::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
         pointer_constraints::zv1::client::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
         pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
         presentation_time::client::wp_presentation::WpPresentation,
@@ -89,7 +90,7 @@ const SHARED: u32 = 1 << 18;
 const REMEMBERED: usize = 16;
 
 /// Everything that the compositor offers.
-fn known() -> [&'static Interface; 38] {
+fn known() -> [&'static Interface; 39] {
     [
         WlCompositor::interface(),
         WlDataDeviceManager::interface(),
@@ -101,6 +102,7 @@ fn known() -> [&'static Interface; 38] {
         WpAlphaModifierV1::interface(),
         WpCursorShapeManagerV1::interface(),
         WpFractionalScaleManagerV1::interface(),
+        WpLinuxDrmSyncobjManagerV1::interface(),
         WpPointerWarpV1::interface(),
         WpPresentation::interface(),
         WpSecurityContextManagerV1::interface(),

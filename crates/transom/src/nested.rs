@@ -1,5 +1,7 @@
 //! A backend that shows the output in a window of another session.
 
+use std::os::fd::OwnedFd;
+
 use smithay::{
     backend::{
         renderer::{Frame, Renderer, damage::OutputDamageTracker, gles::GlesRenderer},
@@ -103,19 +105,20 @@ impl Nested {
         damage: &mut OutputDamageTracker,
         elements: &[Element<'_>],
         is_complete: bool,
-    ) -> Result<u64, DrawError> {
+    ) -> Result<(u64, Option<OwnedFd>), DrawError> {
         let age = self.buffer_age(render::extent(output).0)?;
         let age = if is_complete { 0 } else { age };
-        let areas = {
+        let (areas, sync) = {
             let (renderer, mut target) = self.window.bind()?;
-            damage
-                .render_output(renderer, &mut target, age, elements, render::BACKGROUND)?
-                .damage
+            let frame =
+                damage.render_output(renderer, &mut target, age, elements, render::BACKGROUND)?;
+            (frame.damage, frame.sync)
         };
+        let finished = render::reading(self.window.renderer(), elements, &sync);
         self.is_ready = false;
         self.window.submit(areas.map(Vec::as_slice))?;
         self.window.window().request_redraw();
-        Ok(render::pixels(areas))
+        Ok((render::pixels(areas), finished))
     }
 
     /// How many frames ago the next buffer of the window was drawn, or zero
