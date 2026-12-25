@@ -3,7 +3,7 @@
 Transom is a Wayland compositor and window manager. It draws the screen, passes input to your apps and decides where their windows go.
 
 ::: warning A preview
-There is no release yet. Transom runs on real monitors and has what a working day needs, but few people have used it so far. Keep the desktop that you have beside it.
+There are only [nightly builds](/guide/install) and no release yet. Transom runs on real monitors and has what a working day needs, but few people have used it so far. Keep the desktop that you have beside it.
 :::
 
 ## What is different

@@ -67,7 +67,7 @@ const ideas: { title: string; text: string; drawing: Shape[] }[] = [
         <p class="lead">
           Your desktop as stained glass: Transom is a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session.
         </p>
-        <p class="status">It is a preview without a release, and you build it from its source.</p>
+        <p class="status">It is a preview, with nightly builds and no release yet.</p>
         <div class="ways">
           <VPButton text="Install" href="/guide/install" />
           <VPButton theme="alt" text="What Transom is" href="/guide/introduction" />

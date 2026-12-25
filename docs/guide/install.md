@@ -1,8 +1,20 @@
 # Install
 
-There are no packages yet, so you build Transom from its source.
+There is no release yet. Take the nightly build, or build Transom from its source.
 
-## What you need
+## The nightly build
+
+It is built from the latest source every night when something changed, for `x86_64` and `aarch64`. It can be unstable.
+
+```sh
+curl -LO https://github.com/QaidVoid/transom/releases/download/nightly/transom-$(uname -m)-linux.tar.xz
+tar -xf transom-$(uname -m)-linux.tar.xz transom
+install -Dm755 transom ~/.local/bin/transom
+```
+
+It needs glibc 2.39 or newer, and the libraries libinput, libseat, libudev, libgbm and libxkbcommon. A system with another Wayland desktop has nearly all of them.
+
+## What you need to build it
 
 - A stable [Rust](https://rustup.rs) toolchain, version 1.95 or newer
 - A C compiler and `pkg-config`
@@ -32,8 +44,6 @@ sudo xbps-install base-devel pkg-config libinput-devel libseat-devel \
 
 :::
 
-To run it on monitors, you also need `elogind`, `systemd-logind` or `seatd`. One of them hands out the graphics card and the input devices, and most systems have one already.
-
 ## Build it
 
 ```sh
@@ -43,11 +53,15 @@ cargo build --release
 install -Dm755 target/release/transom ~/.local/bin/transom
 ```
 
-`~/.local/bin` has to be in your `PATH`. Check that it works:
+## Check that it works
+
+`~/.local/bin` has to be in your `PATH`.
 
 ```sh
 transom --version
 ```
+
+To run it on monitors, you also need `elogind`, `systemd-logind` or `seatd`. One of them hands out the graphics card and the input devices, and most systems have one already.
 
 ## Next
 

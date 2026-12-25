@@ -19,7 +19,7 @@
 ---
 
 > [!NOTE]
-> Transom is a preview without a release. It runs on real monitors and has what a working day needs, but few people have used it so far. Keep the desktop that you have beside it.
+> Transom is a preview, with [nightly builds](docs/guide/install.md) and no release yet. It runs on real monitors and has what a working day needs, but few people have used it so far. Keep the desktop that you have beside it.
 
 ## Features
 

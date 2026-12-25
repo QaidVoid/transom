@@ -45,6 +45,12 @@ Transom is a Wayland compositor and window manager written in Rust. These rules 
 - Never mention planning documents, task identifiers or other projects of the same kind in code, comments, docs, tests or commit messages. Describe the behavior itself. Protocols, standards and direct dependencies may be named.
 - Do not use em-dashes in any prose, and do not substitute them with `--`, a spaced hyphen or a semicolon. Write complete sentences.
 
+## Releases
+
+- `release-plz` proposes a release in a pull request and publishes it when that is merged. Never publish by hand, and never change a version yourself.
+- Nothing is published while Smithay comes from git. Once a release of it has what Transom uses, name that version in the root manifest and set `publish = true` there.
+- The workflows in `.github/workflows/` pin every action to a commit, with its version behind it.
+
 ## Tests
 
 - Test behavior, not implementation. A test must fail when something a user, a client or a caller can observe breaks. Do not test getters, derives, constructors or anything the compiler already guarantees.

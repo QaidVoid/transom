@@ -1,0 +1,80 @@
+name: Release-plz
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  LIBRARIES: libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+
+jobs:
+  release:
+    name: Publish a merged release
+    if: ${{ github.repository_owner == 'QaidVoid' }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install the libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LIBRARIES
+      - name: Run release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release-pr:
+    name: Propose the next release
+    if: ${{ github.repository_owner == 'QaidVoid' }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install the libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LIBRARIES
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refresh the lockfile of the fuzz targets
+        env:
+          PR: ${{ steps.release-plz.outputs.pr }}
+        run: |
+          branch=$(jq -r '.head_branch // empty' <<<"${PR:-null}")
+          [ -n "$branch" ] || exit 0
+          git fetch origin "$branch"
+          git switch -C "$branch" FETCH_HEAD
+          cargo update --workspace --manifest-path fuzz/Cargo.toml
+          git diff --quiet -- fuzz/Cargo.lock && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add fuzz/Cargo.lock
+          git commit -m "chore(release): refresh the lockfile of the fuzz targets"
+          git push origin "$branch"
