@@ -3,7 +3,7 @@
 use std::{borrow::Cow, fmt, fs, path::Path};
 
 use stav::{
-    AttrPath, Diagnostics, FileDiagnostic, Host, ImportRoot, Limits, LoadError, Loader,
+    AttrPath, Diagnostics, FileDiagnostic, Host, ImportRoot, Limits, LoadError, Loader, Marks,
     MemoryLoader, RelPath, RootSpec, Severity,
 };
 use stav_caps::DiskLoader;
@@ -23,6 +23,48 @@ const MAX_SHOWN: usize = 20;
 #[derive(Clone)]
 pub struct Invalid(Diagnostics);
 
+/// One mistake in a configuration, for somebody who reads it on the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mistake {
+    /// The file, unless the mistake belongs to none.
+    pub file: Option<String>,
+    /// The line and the column in the file. Both start at one.
+    pub at: (usize, usize),
+    /// The line as it is written there.
+    pub line: String,
+    /// What is wrong.
+    pub message: String,
+    /// What would correct it, if that is known.
+    pub help: Option<String>,
+}
+
+impl Invalid {
+    /// Everything that is wrong.
+    pub fn mistakes(&self) -> impl Iterator<Item = Mistake> {
+        self.errors().map(|item| {
+            let found = item.file.and_then(|file| {
+                let name = self.0.file_name(file)?;
+                Some((name, self.0.source(file)?))
+            });
+            let start = item.diagnostic.span.start;
+            let at = found.map_or((1, 1), |(_, text)| Marks::new(text).line_column(start));
+            let line = found.and_then(|(_, text)| text.lines().nth(at.0.saturating_sub(1)));
+            Mistake {
+                file: found.map(|(name, _)| name.to_owned()),
+                at,
+                line: line.unwrap_or_default().to_owned(),
+                message: item.diagnostic.message.clone(),
+                help: item.diagnostic.help.clone(),
+            }
+        })
+    }
+
+    fn errors(&self) -> impl Iterator<Item = &FileDiagnostic> {
+        let is_error = |item: &&FileDiagnostic| item.diagnostic.severity == Severity::Error;
+        self.0.iter().filter(is_error)
+    }
+}
+
 impl fmt::Debug for Invalid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
@@ -33,10 +75,9 @@ impl std::error::Error for Invalid {}
 
 impl fmt::Display for Invalid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let is_error = |item: &&FileDiagnostic| item.diagnostic.severity == Severity::Error;
-        let shown = self.0.iter().filter(is_error).take(MAX_SHOWN).cloned();
+        let shown = self.errors().take(MAX_SHOWN).cloned();
         write!(f, "{}", self.0.with_items(shown))?;
-        let count = self.0.iter().filter(is_error).count();
+        let count = self.errors().count();
         match count.saturating_sub(MAX_SHOWN) {
             0 => Ok(()),
             more => writeln!(f, "and {more} more errors"),

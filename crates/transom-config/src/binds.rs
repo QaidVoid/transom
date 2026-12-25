@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use serde::Deserialize;
 use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan};
 use transom_core::{
-    Action, Change, DragKind, FloatCommand, OutputRef, WindowCommand, WorkspaceRef,
+    Action, Change, DragKind, FloatCommand, OutputRef, Switch, WindowCommand, WorkspaceRef,
 };
 
 use crate::{
@@ -92,6 +92,13 @@ pub enum Command {
     KeepOutputs,
     /// Takes the changes of outputs back that would go away.
     RestoreOutputs,
+    /// Shows a list of all binds or hides it.
+    ShowBinds(Switch),
+    /// Ends the session.
+    Quit {
+        /// Whether the user has to confirm it.
+        ask: bool,
+    },
     /// Makes the mode with this name active. It exists.
     EnterMode(String),
     /// Goes back to the main binds.

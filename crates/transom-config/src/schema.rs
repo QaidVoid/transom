@@ -19,6 +19,7 @@ use crate::{
     config::{Config, Program, SandboxGrant},
     cursor, dragging, keyboard,
     keys::Modifiers,
+    notices::Notices,
     outputs::{Gpu, OutputSettings},
     rules,
 };
@@ -36,6 +37,7 @@ pub(crate) struct Source {
     cursor: cursor::Source,
     clipboard: Clipboard,
     dragging: dragging::Source,
+    notices: Notices,
     mod_key: SourceModKey,
     chord_timeout_ms: u64,
     binds: BTreeMap<String, action::Source>,
@@ -181,6 +183,7 @@ impl Source {
             cursor: source.cursor.into(),
             clipboard: source.clipboard,
             dragging: source.dragging.into(),
+            notices: source.notices,
             binds,
             rules,
             programs: source.programs,

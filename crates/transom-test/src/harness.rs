@@ -10,7 +10,7 @@ use transom::{
     headless::{Counts, Fate, Headless, Picture, Scroll, VirtualMonitor, VirtualOutput},
     trust::Source,
 };
-use transom_config::{Config, Start};
+use transom_config::{Config, Invalid, Start};
 use transom_core::{Action, Origin, OutputId};
 
 use crate::{Client, Hostile};
@@ -206,6 +206,16 @@ impl Harness {
     /// Uses another configuration than the built-in one.
     pub fn configure(&mut self, config: &Config) {
         self.compositor.configure(config, self.now);
+    }
+
+    /// Shows what is wrong in a configuration, or takes that away.
+    pub fn show_mistakes(&mut self, error: Option<&Invalid>) {
+        self.compositor.show_mistakes(error, self.now);
+    }
+
+    /// Whether the user has ended the session.
+    pub fn is_over(&self) -> bool {
+        self.compositor.is_over()
     }
 
     /// Does what the user asked for with a key.

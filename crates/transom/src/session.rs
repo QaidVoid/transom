@@ -213,6 +213,10 @@ pub fn run(options: Options) -> Result<(), Error> {
     let mut alarm = Alarm { handle, set: None };
     let mut result = Ok(());
     event_loop.run(None, &mut compositor, |compositor| {
+        if compositor.is_over() {
+            info!("the user ends the session");
+            stop.stop();
+        }
         if let Err(error) = turn(compositor, &programs.borrow(), &mut alarm, seat.as_mut()) {
             result = Err(error);
             stop.stop();
@@ -376,6 +380,7 @@ impl Settings {
             Reading::Good(config) => {
                 info!("the configuration is used");
                 set(compositor, &config);
+                compositor.show_mistakes(None, now());
                 if !std::mem::replace(&mut self.is_started, true) {
                     let programs = programs.borrow();
                     for name in &config.startup {
@@ -385,10 +390,12 @@ impl Settings {
             }
             Reading::Bad(error) if is_first => {
                 error!("the configuration has mistakes, so the built-in one is used\n{error}");
+                compositor.show_mistakes(Some(&error), now());
                 set(compositor, &cautious());
             }
             Reading::Bad(error) => {
                 error!("the configuration has mistakes, so nothing changes\n{error}");
+                compositor.show_mistakes(Some(&error), now());
             }
             Reading::Missing if is_first => {
                 info!("there is no configuration, so the built-in one is used");

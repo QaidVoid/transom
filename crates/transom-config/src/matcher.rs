@@ -129,6 +129,11 @@ impl Matcher {
         commands.any(|command| *command == Command::ToggleInhibit)
     }
 
+    /// The binds in use.
+    pub fn binds(&self) -> &Binds {
+        &self.binds
+    }
+
     /// The name of the active mode.
     pub fn mode(&self) -> Option<&str> {
         self.mode.as_ref().map(|mode| mode.name.as_str())

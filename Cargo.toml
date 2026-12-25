@@ -11,7 +11,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -36,6 +36,7 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62
   "use_system_lib",
   "wayland_frontend",
 ] }
+smudge = { version = "0.7", default-features = false, features = ["bundled-fonts", "embed"] }
 stav = "=0.6.0"
 stav-caps = "=0.6.0"
 thiserror = "2.0"

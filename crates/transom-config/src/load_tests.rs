@@ -13,8 +13,8 @@ use transom_core::{
 
 use super::*;
 use crate::{
-    Clipboard, Cursor, Dragging, Gpu, LayoutChoice, OutputChange, OutputMode, OutputPosition,
-    OutputSettings, Turn,
+    Clipboard, Cursor, Dragging, Gpu, LayoutChoice, Notices, OutputChange, OutputMode,
+    OutputPosition, OutputSettings, Turn,
     binds::{Bind, Binds, Command, Mode, Start},
     config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
@@ -33,9 +33,13 @@ pub(crate) fn valid(text: &str) -> Config {
     read(&[("transom.stav", text)]).unwrap_or_else(|error| panic!("{error}"))
 }
 
-pub(crate) fn error(text: &str) -> String {
+fn invalid(text: &str) -> Invalid {
     let result = read(&[("transom.stav", text)]);
-    result.expect_err("this has a mistake").to_string()
+    result.expect_err("this has a mistake")
+}
+
+pub(crate) fn error(text: &str) -> String {
+    invalid(text).to_string()
 }
 
 #[test]
@@ -116,6 +120,7 @@ fn every_setting_reaches_the_model() {
         startup = ["sound", "bar"]
         env { EDITOR = "vi" }
         clipboard { primary = false, keep = false }
+        notices.mistakes = false
         dragging {
           edge = 5, scroll_after_ms = 6, scroll_speed = 7, switch_after_ms = 800, raise_after_ms = 9,
         }
@@ -196,6 +201,7 @@ fn every_setting_reaches_the_model() {
             has_primary: false,
             keep: false,
         },
+        notices: Notices { mistakes: false },
         dragging: Dragging {
             edge: 5,
             scroll_after: Duration::from_millis(6),
@@ -595,6 +601,8 @@ fn every_action_can_be_bound() {
         ("turn_monitors_off", Command::TurnMonitorsOff),
         ("keep_outputs", Command::KeepOutputs),
         ("restore_outputs", Command::RestoreOutputs),
+        ("show_binds()", Command::ShowBinds(Switch::Toggle)),
+        ("quit()", Command::Quit { ask: true }),
         (
             "change_output(current, scale(1.5), confirm = true)",
             Command::ChangeOutput {
@@ -683,6 +691,57 @@ fn everything_that_the_model_can_do_can_be_bound_apart_from_dragging() {
         })
         .collect();
     assert_eq!(commands, (0..16).collect());
+}
+
+/// Everything that the list of all binds says about these binds.
+fn listed(text: &str) -> Vec<(String, String)> {
+    let binds = valid(text).binds.main;
+    let list = binds.iter().map(|bind| {
+        let keys: Vec<_> = bind.keys.iter().map(|it| it.names().join(" ")).collect();
+        (keys.join(", "), bind.description())
+    });
+    list.collect()
+}
+
+#[test]
+fn a_bind_is_listed_with_its_keys_and_with_what_it_does() {
+    let list = listed(
+        r#"
+        binds."Mod+Shift+q" = close_window
+        binds."Mod+K, Ctrl+Return" = spawn(["foot", "-e", "top"])
+        binds."Mod+MouseLeft" = drag_to_move
+        binds."Mod+minus" = width(by_share(-0.1))
+        binds."Mod+3" = show_workspace(number(3))
+        bind "XF86AudioMute" { run = [spawn_shell("mute")], title = "Mute" }
+        bind "Mod+F1" { run = [] }
+        "#,
+    );
+    let expected = [
+        ("Super 3", "Show workspace 3"),
+        ("Super K, Ctrl Return", "Run foot -e top"),
+        ("Super MouseLeft", "Drag the window"),
+        ("Super Shift Q", "Close the window"),
+        ("Super -", "Reduce the width by 10%"),
+        ("Super F1", "Do nothing"),
+        ("AudioMute", "Mute"),
+    ];
+    let expected = expected.map(|(keys, text)| (keys.to_owned(), text.to_owned()));
+    assert_eq!(list, expected);
+}
+
+#[test]
+fn a_mistake_says_where_it_is_and_what_would_correct_it() {
+    let text = "binds.\"Mod+W\" = close_window\n  binds.\"Mod+Q\" = close_windw";
+    let mistakes: Vec<_> = invalid(text).mistakes().collect();
+    let [mistake] = &mistakes[..] else {
+        panic!("there is one mistake: {mistakes:?}");
+    };
+    let file = mistake.file.as_deref().unwrap_or_default();
+    assert!(file.ends_with("transom.stav"), "{file}");
+    assert_eq!(mistake.at, (2, 19));
+    assert_eq!(mistake.line, "  binds.\"Mod+Q\" = close_windw");
+    let help = mistake.help.as_deref().unwrap_or_default();
+    assert!(help.contains("close_window"), "{help}");
 }
 
 #[test]

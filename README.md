@@ -21,7 +21,7 @@ It is being built around a few ideas:
 
 ## Building
 
-The compositor needs a stable Rust toolchain, version 1.89 or newer, and the development files of a few system libraries. The [build guide](docs/guide/building.md) lists them.
+The compositor needs a stable Rust toolchain, version 1.95 or newer, and the development files of a few system libraries. The [build guide](docs/guide/building.md) lists them.
 
 ```sh
 cargo build --release

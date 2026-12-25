@@ -9,7 +9,7 @@ use smithay::{
     utils::Transform,
 };
 
-use transom_config::{Config, Start};
+use transom_config::{Config, Invalid, Start};
 use transom_core::{Action, Origin, OutputId};
 
 use crate::{
@@ -218,6 +218,16 @@ impl Headless {
     /// Uses another configuration.
     pub fn configure(&mut self, config: &Config, now: Duration) {
         self.compositor.configure(config, now);
+    }
+
+    /// Shows what is wrong in a configuration, or takes that away.
+    pub fn show_mistakes(&mut self, error: Option<&Invalid>, now: Duration) {
+        self.compositor.show_mistakes(error, now);
+    }
+
+    /// Whether the user has ended the session.
+    pub fn is_over(&self) -> bool {
+        self.compositor.is_over()
     }
 
     /// Lets a key go down or up at the time `now`. `code` is that of the

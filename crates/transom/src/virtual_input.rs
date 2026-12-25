@@ -39,7 +39,7 @@ use crate::{
     compositor::State,
     keyboard::{Voice, XKB_OFFSET, modifiers},
     pointer::Scroll,
-    render,
+    render, ui,
 };
 
 /// The largest keymap in bytes that a program may send.
@@ -216,17 +216,28 @@ impl State {
         let layout = state.key_get_layout(code.into());
         let map = state.get_keymap();
         let symbols = map.key_get_syms_by_level(code.into(), layout, 0);
+        let symbol = state.key_get_one_sym(code.into());
         let held = keyboard.held(code);
         let modifiers = [&before, &after].map(|voice| modifiers(&voice.modifiers, false));
         let is_handed_back = self.writing.is_from_method(object);
         if is_handed_back && is_pressed && self.writing.is_late(code, time) {
             return;
         }
+        if is_pressed && !is_handed_back && self.ui.takes_all() {
+            self.keyboard.take_key(held);
+            self.key_for_view(ui::key_event(symbol, &after.modifiers), now);
+            return;
+        }
         let answer = match is_handed_back {
             true => Answer::Pass,
-            false => self
-                .keyboard
-                .decide_for_program(held, is_pressed, symbols, modifiers, now),
+            false => {
+                let keyboard = &mut self.keyboard;
+                let answer = keyboard.decide_for_program(held, is_pressed, symbols, modifiers, now);
+                match is_pressed {
+                    true => self.end_list(held, symbol, answer, now),
+                    false => answer,
+                }
+            }
         };
         match answer {
             Answer::Pass => {

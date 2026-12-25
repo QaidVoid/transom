@@ -11,6 +11,7 @@ publish.workspace = true
 calloop.workspace = true
 rustix.workspace = true
 smithay.workspace = true
+smudge.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

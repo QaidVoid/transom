@@ -20,6 +20,8 @@ struct Config {
   clipboard:             Clipboard = {}
   ## What happens while you drag something out of a window, such as a file.
   dragging:              Dragging = {}
+  ## What Transom itself shows on the screen.
+  notices:               Notices = {}
   ## What `Mod` stands for in the names of keys.
   mod_key:               ModKey = super
   ## What the keys do, such as `binds { "Mod+Q" = close_window }`.
@@ -282,6 +284,13 @@ struct Dragging {
   ## How long the pointer has to stay over a window before that one comes to the
   ## front, in milliseconds. Without this, it does not.
   raise_after_ms:  Option<Int where 0..=10000>
+}
+
+## What Transom itself shows on the screen.
+struct Notices {
+  ## Whether a mistake in the configuration is shown until it is corrected. The
+  ## log has it in any case.
+  mistakes: Bool = true
 }
 
 ## Another layout of the keyboard.
@@ -601,3 +610,7 @@ type Action =
   | keep_outputs
   ## Takes these changes back at once.
   | restore_outputs
+  ## Shows a list of all binds, or hides it. The next key hides it as well.
+  | show_binds(switch: Switch = toggle)
+  ## Ends the session and all programs in it. With `ask`, you have to confirm it.
+  | quit(ask: Bool = true)

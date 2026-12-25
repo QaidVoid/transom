@@ -47,6 +47,49 @@ pub struct Stroke {
     pub trigger: Trigger,
 }
 
+impl Stroke {
+    /// The names of everything that is held, with the trigger at the end.
+    pub fn names(&self) -> Vec<String> {
+        let held = self.modifiers;
+        let modifiers = [
+            (held.logo, "Super"),
+            (held.ctrl, "Ctrl"),
+            (held.alt, "Alt"),
+            (held.alt_gr, "AltGr"),
+            (held.shift, "Shift"),
+        ];
+        let modifiers = modifiers.into_iter().filter(|(is_held, _)| *is_held);
+        let names = modifiers.map(|(_, name)| name.to_owned());
+        names.chain([self.trigger.name()]).collect()
+    }
+}
+
+impl Trigger {
+    fn name(self) -> String {
+        let known = POINTER.iter().find(|(_, trigger)| *trigger == self);
+        match self {
+            Self::Symbol(Keysym::space) => "Space".to_owned(),
+            Self::Symbol(Keysym::Prior) => "PageUp".to_owned(),
+            Self::Symbol(Keysym::Next) => "PageDown".to_owned(),
+            Self::Symbol(symbol) => match symbol.key_char() {
+                Some(sign) if !sign.is_whitespace() && !sign.is_control() => {
+                    sign.to_uppercase().collect()
+                }
+                _ => {
+                    let name = xkb::keysym_get_name(symbol);
+                    name.strip_prefix("XF86").unwrap_or(&name).to_owned()
+                }
+            },
+            Self::Code(code) => format!("code:{code}"),
+            Self::Button(_) | Self::Scroll(_) if known.is_some() => {
+                known.map_or_else(String::new, |(name, _)| (*name).to_owned())
+            }
+            Self::Button(code) => format!("button:{code}"),
+            Self::Scroll(direction) => format!("{direction:?}"),
+        }
+    }
+}
+
 /// Why the text of a bind names no keys.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum KeyError {

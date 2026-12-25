@@ -77,7 +77,7 @@ use smithay::{
     },
 };
 use tracing::{debug, info, warn};
-use transom_config::{Config, OutputSettings, Start};
+use transom_config::{Config, Invalid, OutputSettings, Start};
 use transom_core::{Action, DragKind, Input, NewOutput, Origin, OutputId, WindowState};
 
 use crate::{
@@ -106,6 +106,7 @@ use crate::{
     screen::Screen,
     switching::OutputPicture,
     trust::{self, Pass, Source, Trust},
+    ui::Ui,
     virtual_input::{self, Doer, VirtualKeyboards},
     waits::{Counted, MAX_COMMITS, Waits},
     windows::Windows,
@@ -216,6 +217,8 @@ impl Compositor {
             activation: XdgActivationState::new::<State>(&handle),
             starts: Vec::new(),
             terminal: None,
+            ui: Ui::default(),
+            is_over: false,
         };
         Ok(Self {
             display,
@@ -320,6 +323,7 @@ impl Compositor {
         }
         if is_new(|old, new| old.keyboard == new.keyboard && old.binds == new.binds) {
             self.state.configure_keyboard(config, now);
+            self.state.refresh_binds(now);
         }
         if is_new(|old, new| old.clipboard == new.clipboard) {
             self.state.configure_clipboard(config);
@@ -442,6 +446,22 @@ impl Compositor {
         self.state.terminal.take()
     }
 
+    /// Whether the user wants to end the session.
+    pub fn is_over(&self) -> bool {
+        self.state.is_over
+    }
+
+    /// Shows what is wrong in the configuration that was read last, or takes
+    /// that away. The settings do not change by this.
+    pub fn show_mistakes(&mut self, error: Option<&Invalid>, now: Duration) {
+        let config = self.config.as_ref();
+        let is_wanted = config.is_none_or(|config| config.notices.mistakes);
+        match error.filter(|_| is_wanted) {
+            Some(error) => self.state.show_mistakes(error, config.is_none(), now),
+            None => self.state.hide_mistakes(now),
+        }
+    }
+
     /// Something that can be read when requests have arrived.
     pub(crate) fn requests(&self) -> io::Result<OwnedFd> {
         self.display.as_fd().try_clone_to_owned()
@@ -503,6 +523,7 @@ impl Compositor {
             self.state.tell_outputs();
             self.state.screens.iter_mut().for_each(Screen::change);
         }
+        self.state.follow_ui(now);
         self.state.check_drag();
         self.state.focus_keyboard();
         self.state.check_hold(now);
@@ -571,6 +592,7 @@ impl Compositor {
             .chain(self.state.overlooked.deadline())
             .chain(self.state.recovery.deadline())
             .chain(self.state.openings())
+            .chain(self.state.ui.deadline())
             .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
     }
@@ -665,11 +687,14 @@ impl Compositor {
             layers,
             popups,
             cursor,
+            ui,
             ..
         } = &mut self.state;
         let screen = screens.iter().find(|screen| screen.id == id)?;
+        ui.render(id);
         let hosts = Hosts { windows, layers };
-        let elements = elements(backend.renderer(), screen, hosts, popups, cursor, now);
+        let own = (cursor, &*ui);
+        let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
         let picture = render::picture(backend.renderer(), &screen.output, &elements);
         Some(picture)
     }
@@ -681,7 +706,7 @@ fn elements<'a>(
     screen: &Screen,
     hosts: Hosts<'a>,
     popups: &Popups,
-    cursor: &mut Cursor,
+    (cursor, ui): (&mut Cursor, &'a Ui),
     now: Duration,
 ) -> Vec<Element<'a>> {
     let Hosts { windows, layers } = hosts;
@@ -689,6 +714,7 @@ fn elements<'a>(
     let (above, below) = layers::around(windows, id);
     let mut elements = Vec::new();
     cursor.elements(renderer, screen.bounds(), scale, &mut elements);
+    ui.elements(renderer, id, scale, &mut elements);
     popups.elements(renderer, hosts, id, scale, &mut elements);
     layers.elements(renderer, above, id, scale, &mut elements);
     windows.elements(renderer, id, scale, now, &mut elements);
@@ -803,6 +829,9 @@ pub(crate) struct State {
     pub(crate) starts: Vec<Start>,
     /// The number of the terminal that the user wants to see.
     pub(crate) terminal: Option<i32>,
+    pub(crate) ui: Ui,
+    /// Whether the user wants to end the session.
+    pub(crate) is_over: bool,
 }
 
 /// When content of a surface can be taken in that must not be seen before `time`
@@ -869,11 +898,13 @@ impl State {
             popups,
             cursor,
             monitors,
+            ui,
             ..
         } = self;
         let hosts = Hosts { windows, layers };
         let pictures = screens.iter().map(|screen| {
-            let elements = elements(backend.renderer(), screen, hosts, popups, cursor, now);
+            let own = (&mut *cursor, &*ui);
+            let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
             (screen.output.clone(), elements)
         });
         let pictures = pictures.collect();
@@ -929,6 +960,7 @@ impl State {
             popups,
             cursor,
             monitors,
+            ui,
             ..
         } = self;
         let hosts = Hosts { windows, layers };
@@ -947,12 +979,17 @@ impl State {
             layers.aim(above, id, scale, targets);
             windows.aim(id, scale, targets);
             layers.aim(below, id, scale, targets);
-            let elements = elements(backend.renderer(), screen, hosts, popups, cursor, now);
+            ui.render(id);
+            let own = (&mut *cursor, &*ui);
+            let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
             let surfaces = surfaces(screen, hosts, popups, cursor);
             if let Some(finished) = screen.draw(backend, &elements, surfaces, now)?
                 && !measure(event_loop, finished, id, now)
             {
                 screen.finished(now);
+            }
+            if ui.is_moving(id) {
+                screen.change();
             }
         }
         Ok(())

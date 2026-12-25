@@ -158,8 +158,8 @@ smithay::render_elements! {
     Part = CropRenderElement<SurfacePicture>,
     /// The last picture of a client that is gone.
     Kept = &'a SurfacePicture,
-    /// The cursor of a theme.
-    Pointer = RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
+    /// The cursor of a theme, or something that Transom itself shows.
+    Own = RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     /// An area with one color.
     Solid = SolidColorRenderElement,
 }

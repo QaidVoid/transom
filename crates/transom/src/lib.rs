@@ -53,6 +53,7 @@ mod targets;
 pub mod terminal;
 mod transaction;
 pub mod trust;
+mod ui;
 mod virtual_input;
 mod waits;
 mod watch;

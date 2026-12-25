@@ -31,10 +31,12 @@ use smithay::{
     },
 };
 use tracing::warn;
-use transom_config::{Answer, Command, Config, Held, LayoutChoice, Matcher, Modifiers, Press};
-use transom_core::{Action, Origin};
+use transom_config::{
+    Answer, Binds, Command, Config, Held, LayoutChoice, Matcher, Modifiers, Press,
+};
+use transom_core::{Action, Origin, Switch};
 
-use crate::{compositor::State, virtual_input::Doer};
+use crate::{compositor::State, ui, virtual_input::Doer};
 
 /// The distance between the codes of the kernel and those of XKB.
 pub(crate) const XKB_OFFSET: u32 = 8;
@@ -140,6 +142,17 @@ impl Keyboard {
             Some(foreign) => modifiers(&foreign.modifiers, false),
             None => modifiers(&self.handle.modifier_state(), is_nested),
         }
+    }
+
+    /// The binds in use.
+    pub(crate) fn binds(&self) -> &Binds {
+        self.matcher.binds()
+    }
+
+    /// Keeps the release of a key from the window, because it did not get the
+    /// press.
+    pub(crate) fn take_key(&mut self, code: u32) {
+        self.matcher.take(Held::Key(code));
     }
 
     /// Finds out what to do about a button or a step of a wheel.
@@ -345,6 +358,8 @@ impl State {
             false => KeyState::Released,
         };
         let mut is_cancelled = false;
+        let is_for_view = is_pressed && self.ui.takes_all();
+        let mut event = None;
         let is_waking = is_pressed && self.wake_monitors();
         let answer = handle.input_intercept(
             KeyboardSource::MAIN,
@@ -368,8 +383,17 @@ impl State {
                     state.keyboard.matcher.take(Held::Key(code.raw()));
                     return Answer::Take;
                 }
+                if is_for_view {
+                    event = ui::key_event(key.modified_sym(), after);
+                    state.keyboard.matcher.take(Held::Key(code.raw()));
+                    return Answer::Take;
+                }
                 let modifiers = [&before, after].map(|it| modifiers(it, is_nested));
-                state.keyboard.decide(is_pressed, modifiers, &key, now)
+                let answer = state.keyboard.decide(is_pressed, modifiers, &key, now);
+                match is_pressed {
+                    true => state.end_list(code.raw(), key.modified_sym(), answer, now),
+                    false => answer,
+                }
             },
         );
         match answer {
@@ -392,8 +416,36 @@ impl State {
             Some((Answer::Take, _)) => {}
             Some((Answer::Run(commands), _)) => self.run(&commands),
         }
+        if is_for_view {
+            self.key_for_view(event, now);
+        }
         self.focus_keyboard();
         self.tell_modifiers();
+    }
+
+    /// Hides the list of binds because a key goes down. When that key is no
+    /// bind, nobody else gets it.
+    pub(crate) fn end_list(
+        &mut self,
+        code: u32,
+        symbol: Keysym,
+        answer: Answer,
+        now: Duration,
+    ) -> Answer {
+        if symbol.is_modifier_key() || !self.ui.lists_binds() {
+            return answer;
+        }
+        let is_about_list = |command: &Command| matches!(command, Command::ShowBinds(_));
+        match &answer {
+            Answer::Run(commands) if commands.iter().any(is_about_list) => return answer,
+            Answer::Run(_) | Answer::Take => {}
+            Answer::Pass => self.keyboard.take_key(code),
+        }
+        self.show_binds(Some(false), now);
+        match answer {
+            Answer::Pass => Answer::Take,
+            answer => answer,
+        }
     }
 
     /// Gives a key of the user to the window with the keyboard. That one does not
@@ -593,6 +645,15 @@ impl State {
                 }
                 Command::KeepOutputs => self.monitors.keep(),
                 Command::RestoreOutputs => self.monitors.restore(),
+                Command::ShowBinds(switch) => {
+                    let is_shown = match switch {
+                        Switch::On => Some(true),
+                        Switch::Off => Some(false),
+                        Switch::Toggle => None,
+                    };
+                    self.show_binds(is_shown, self.windows.now());
+                }
+                Command::Quit { ask } => self.quit(*ask, self.windows.now()),
                 Command::EnterMode(_) | Command::LeaveMode | Command::Drag(_) => {}
             }
         }

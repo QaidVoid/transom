@@ -4,7 +4,7 @@ There is no release yet. Transom can run on your monitors or in a window of your
 
 ## The compositor
 
-You need a stable Rust toolchain, version 1.89 or newer, together with a C compiler and `pkg-config`. You also need the development files of these libraries:
+You need a stable Rust toolchain, version 1.95 or newer, together with a C compiler and `pkg-config`. You also need the development files of these libraries:
 
 - libinput
 - libseat
@@ -28,8 +28,10 @@ target/release/transom -- weston-simple-egl
 In a graphical session, this opens a window and starts the program inside it. The windows of programs are arranged by the layout of your configuration, with a line around each. Close the window to end the session. Without a program after `--`, only the programs of the configuration start.
 
 - The configuration is read from `~/.config/transom/transom.stav`, or from another file with `--config FILE`. So far, a session uses its workspaces, `layout`, `keyboard`, `cursor`, `clipboard`, `dragging`, `focus_follows_pointer`, `binds`, `modes`, `rules`, `programs`, `startup` and `env`. There are no binds without a configuration.
-- A saved change is used at once, in the main file and in every file that it includes. When there is a mistake in it, the session stays as it is and the log says what is wrong. When the mistake is there from the start, the built-in settings are used and privileged protocols are closed for every program.
+- A saved change is used at once, in the main file and in every file that it includes. When there is a mistake in it, the session stays as it is. A message on the screen and the log say what is wrong and where. The message goes away when you correct the mistake or click on it, and `notices.mistakes = false` leaves it to the log. When the mistake is there from the start, the built-in settings are used and privileged protocols are closed for every program.
 - A program that writes one of these files should write a new file beside it and rename it. A file that is open for writing is not read until it is closed, but nobody can tell whether a program that closed it was finished.
+- `show_binds()` shows a list of all your binds with their keys. The next key hides it. A `title` in a `bind` replaces the description that Transom has for it.
+- `quit()` ends the session after a question, and `quit(ask = false)` ends it at once.
 - When a change takes a privileged protocol away from a program that uses it, that program is disconnected.
 - The session around the window keeps the Super key for itself. Inside of the window, Alt and Super therefore change places for binds, and `Mod+Return` is Alt and Return.
 - What you copy can still be pasted after its program ended, up to 16 MB of it. That does not apply to passwords that their program marks as such, nor to windows with the rule `keep_clipboard = false`. A clipboard manager does not learn about that rule, so it needs a setting of its own. Turn `clipboard.keep` off when a clipboard manager keeps the content.

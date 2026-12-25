@@ -202,6 +202,7 @@ impl State {
             }
         }
         self.follow_drag(location);
+        self.point_at_ui(location, now);
         let (output, hit) = self.hit(location);
         let is_free = self.pointer.held.is_empty()
             && self.pointer.drag.is_none()
@@ -243,6 +244,9 @@ impl State {
         let Some(screen) = screen else {
             return (None, Hit::default());
         };
+        if self.ui.takes_pointer(location) {
+            return (Some(screen.id), Hit::default());
+        }
         let start = screen.bounds().loc;
         let mut hit = screen.targets().hit(location - start);
         if let Some((_, origin)) = &mut hit.surface {
@@ -429,9 +433,14 @@ impl State {
         if !is_pressed {
             self.release_drag(code);
             self.pointer.held.retain(|held| held.code != code);
+            self.press_on_ui(code, false, now);
             return self.keyboard.release_button(code, self.is_nested()) && is_known;
         }
         if is_known {
+            return false;
+        }
+        if self.ui.takes_all() {
+            self.press_on_ui(code, true, now);
             return false;
         }
         match self
@@ -439,6 +448,10 @@ impl State {
             .press(Press::Button(code), self.is_nested(), now)
         {
             Answer::Pass if self.pointer.drag.is_some() || self.carries() => false,
+            Answer::Pass if self.press_on_ui(code, true, now) => {
+                self.dismiss_grabs();
+                false
+            }
             Answer::Pass => {
                 if self.pointer.held.is_empty() && !self.is_locked() {
                     self.click(now);
@@ -505,7 +518,8 @@ impl State {
             (0, Axis::Horizontal, scroll.x),
             (1, Axis::Vertical, scroll.y),
         ] {
-            if part.turned != 0 && self.turn(index, part.turned, now) {
+            let is_bound = part.turned != 0 && !self.ui.takes_all();
+            if is_bound && self.turn(index, part.turned, now) {
                 continue;
             }
             if part.is_over {
@@ -525,7 +539,7 @@ impl State {
                 .relative_direction(axis, direction);
             is_empty = false;
         }
-        if !is_empty {
+        if !is_empty && !self.scroll_ui(&scroll, now) {
             let handle = self.pointer.handle.clone();
             handle.axis(self, frame);
             handle.frame(self);

@@ -11,6 +11,7 @@ use crate::{
     cursor::Cursor,
     dragging::Dragging,
     keyboard::Keyboard,
+    notices::Notices,
     outputs::{Gpu, OutputSettings},
     rules::Rules,
 };
@@ -34,6 +35,8 @@ pub struct Config {
     pub clipboard: Clipboard,
     /// What happens while something is dragged out of a window.
     pub dragging: Dragging,
+    /// What Transom shows without being asked.
+    pub notices: Notices,
     /// What the keys do.
     pub binds: Binds,
     /// What happens to some windows without being asked for.

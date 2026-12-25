@@ -149,6 +149,12 @@ pub(crate) enum Source {
     },
     KeepOutputs,
     RestoreOutputs,
+    ShowBinds {
+        switch: SourceSwitch,
+    },
+    Quit {
+        ask: bool,
+    },
     DragToMove,
     DragToResize,
 }
@@ -284,6 +290,8 @@ impl From<Source> for Command {
             }
             Source::KeepOutputs => return Self::KeepOutputs,
             Source::RestoreOutputs => return Self::RestoreOutputs,
+            Source::ShowBinds { switch } => return Self::ShowBinds(switch.into()),
+            Source::Quit { ask } => return Self::Quit { ask },
             Source::DragToMove => return Self::Drag(DragKind::Move),
             Source::DragToResize => return Self::Drag(DragKind::Resize(None)),
             Source::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.into()),
