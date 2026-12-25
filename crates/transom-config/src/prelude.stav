@@ -14,6 +14,11 @@ struct Config {
   outputs:               Map<Str, OutputSettings> = {} block output
   ## The layouts of the keyboard and how it repeats keys.
   keyboard:              Keyboard = {}
+  ## How mice, touchpads and other devices behave, for each kind of them.
+  input:                 Input = {}
+  ## The settings of single devices, by the name that the device reports. They
+  ## count more than those in `input`. The log has the names of all devices.
+  devices:               Map<Str, DeviceSettings> = {} block device
   ## How the pointer looks and when it hides.
   cursor:                Cursor = {}
   ## How copying and pasting works.
@@ -241,6 +246,82 @@ struct Keyboard {
 
   check len(self.layouts) <= 4 : "XKB cannot use more than four layouts at once"
 }
+
+## How the devices of each kind behave.
+struct Input {
+  mouse:          DeviceSettings = {}
+  touchpad:       DeviceSettings = {}
+  trackball:      DeviceSettings = {}
+  ## The small stick between the keys of some laptops.
+  pointing_stick: DeviceSettings = {}
+  tablet:         DeviceSettings = {}
+  touchscreen:    DeviceSettings = {}
+}
+
+## How a device behaves. A setting that is not there is as usual for the device,
+## and one that the device does not have does nothing.
+struct DeviceSettings {
+  ## Whether the device does anything.
+  enabled:            Option<Bool>
+  ## Whether a touchpad does nothing while a mouse is connected.
+  off_with_mouse:     Option<Bool>
+  ## How fast the pointer is, from -1 to 1. The middle is 0.
+  speed:              Option<Float where -1.0..=1.0>
+  ## Whether the pointer goes further when the movement is fast.
+  acceleration:       Option<Acceleration>
+  ## Whether the content follows the fingers, as on a touchscreen.
+  natural_scroll:     Option<Bool>
+  ## What scrolls, beside a wheel.
+  scroll_method:      Option<ScrollMethod>
+  ## The button that scrolls while it is held, for the method `button`.
+  scroll_button:      Option<MouseButton>
+  ## Whether that button stays held until it is pressed again.
+  scroll_button_lock: Option<Bool>
+  ## Whether the left and the right button change places.
+  left_handed:        Option<Bool>
+  ## Whether the left and the right button together are the middle one.
+  middle_emulation:   Option<Bool>
+  ## Whether a tap on a touchpad is a click.
+  tap:                Option<Bool>
+  ## Which buttons taps with two and three fingers are.
+  tap_buttons:        Option<TapButtons>
+  ## Whether a tap and a movement right after it drag something.
+  tap_and_drag:       Option<Bool>
+  ## Whether such a drag goes on for a moment when the finger leaves.
+  drag_lock:          Option<Bool>
+  ## Which button it is when you press a touchpad down.
+  click_method:       Option<ClickMethod>
+  ## Whether a touchpad does nothing while you type.
+  off_while_typing:   Option<Bool>
+  ## The first two rows of a matrix that corrects the places of a touchscreen.
+  calibration:        Option<List<Float where -1000.0..=1000.0>>
+  ## The output that a tablet or a touchscreen belongs to, by its connector, such
+  ## as `DP-1`, or by the name of its settings in `outputs`.
+  output:             Option<Str>
+
+  check self.calibration == none || len(self.calibration ?? []) == 6 : "`calibration` needs six numbers"
+}
+
+## With `flat` the pointer always goes equally far.
+type Acceleration = flat | adaptive
+
+type ScrollMethod = off | two_fingers | edge | button
+
+## With `areas` the place of the finger decides which button it is, and with
+## `fingers` their number.
+type ClickMethod = areas | fingers
+
+## What two fingers and three fingers are, in this order.
+type TapButtons = right_middle | middle_right
+
+## A button of a mouse. `other` takes its code in the kernel.
+type MouseButton =
+  | left
+  | right
+  | middle
+  | back
+  | forward
+  | other(code: Int where 256..=767)
 
 ## How the pointer looks and when it hides.
 struct Cursor {

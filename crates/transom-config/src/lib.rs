@@ -10,6 +10,7 @@ mod clipboard;
 mod config;
 mod cursor;
 mod describe;
+mod devices;
 mod dragging;
 mod keyboard;
 mod keys;
@@ -25,6 +26,10 @@ pub use clipboard::Clipboard;
 pub use config::{Config, Program, Protocol, SandboxGrant};
 pub use cursor::Cursor;
 pub use describe::Topic;
+pub use devices::{
+    Acceleration, ClickMethod, DeviceKind, DeviceKinds, DeviceSettings, Devices, MouseButton,
+    ScrollMethod, TapButtons,
+};
 pub use dragging::Dragging;
 pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};

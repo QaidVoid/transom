@@ -23,6 +23,7 @@ use smithay::{
     output::Output,
     reexports::{
         drm::control::crtc,
+        input::Device,
         rustix::time::Timespec,
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
@@ -85,6 +86,7 @@ use crate::{
     carry::Carried,
     clipboard::{self, Clipboard},
     cursor::{Cursor, Defaults},
+    devices::Devices,
     drag,
     feedback::{self, Sight},
     foreign::{self, Exports},
@@ -218,6 +220,7 @@ impl Compositor {
             starts: Vec::new(),
             terminal: None,
             ui: Ui::default(),
+            devices: Devices::default(),
             is_over: false,
         };
         Ok(Self {
@@ -329,6 +332,9 @@ impl Compositor {
             self.state.configure_clipboard(config);
         }
         self.state.dragging = config.dragging;
+        if is_new(|old, new| old.devices == new.devices) {
+            self.state.devices.configure(&config.devices);
+        }
         if is_new(|old, new| old.cursor == new.cursor) {
             self.state.cursor.configure(&config.cursor);
             self.state.change_cursor();
@@ -395,14 +401,32 @@ impl Compositor {
         }
     }
 
-    /// Moves the pointer to a place on the first output, where `(0, 0)` is its
-    /// start and `(1, 1)` its end.
-    pub(crate) fn move_pointer_within(&mut self, (x, y): (f64, f64), now: Duration) {
-        if let Some(screen) = self.state.screens.first() {
+    /// Moves the pointer to a place on an output, where `(0, 0)` is its start
+    /// and `(1, 1)` its end. It is the first one when there is no such output.
+    pub(crate) fn move_pointer_within(
+        &mut self,
+        (x, y): (f64, f64),
+        output: Option<OutputId>,
+        now: Duration,
+    ) {
+        let screens = &self.state.screens;
+        let screen = screens.iter().find(|screen| Some(screen.id) == output);
+        if let Some(screen) = screen.or(screens.first()) {
             let area = screen.bounds();
             let place = Point::from((area.size.w * x, area.size.h * y));
             self.move_pointer(area.loc + place, now);
         }
+    }
+
+    /// The input devices of this machine.
+    pub(crate) fn devices(&mut self) -> &mut Devices {
+        &mut self.state.devices
+    }
+
+    /// The output that a device belongs to.
+    pub(crate) fn output_of(&self, device: &Device) -> Option<OutputId> {
+        let output = self.state.devices.output_of(device)?;
+        self.state.windows.model.find_output(output).ok()
     }
 
     /// Handles a button that goes down or up. `code` is that of the kernel.
@@ -843,6 +867,7 @@ pub(crate) struct State {
     /// The number of the terminal that the user wants to see.
     pub(crate) terminal: Option<i32>,
     pub(crate) ui: Ui,
+    pub(crate) devices: Devices,
     /// Whether the user wants to end the session.
     pub(crate) is_over: bool,
 }

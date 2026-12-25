@@ -13,8 +13,9 @@ use transom_core::{
 
 use super::*;
 use crate::{
-    Clipboard, Cursor, Dragging, Gpu, LayoutChoice, Notices, OutputChange, OutputMode,
-    OutputPosition, OutputSettings, Turn,
+    Acceleration, ClickMethod, Clipboard, Cursor, DeviceKind, DeviceKinds, DeviceSettings, Devices,
+    Dragging, Gpu, LayoutChoice, MouseButton, Notices, OutputChange, OutputMode, OutputPosition,
+    OutputSettings, ScrollMethod, TapButtons, Turn,
     binds::{Bind, Binds, Command, Mode, Start},
     config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
@@ -121,6 +122,18 @@ fn every_setting_reaches_the_model() {
         env { EDITOR = "vi" }
         clipboard { primary = false, keep = false }
         notices.mistakes = false
+        input {
+          touchpad {
+            tap = true, tap_buttons = middle_right, tap_and_drag = false, drag_lock = true,
+            click_method = fingers, off_while_typing = false, off_with_mouse = true,
+            natural_scroll = true, scroll_method = two_fingers
+          }
+          trackball { scroll_method = button, scroll_button = other(277), scroll_button_lock = true }
+        }
+        device "Some mouse" {
+          enabled = true, speed = -0.5, acceleration = flat, left_handed = true,
+          middle_emulation = true, output = "DP-1", calibration = [1, 0, 0.5, 0, 1, 0]
+        }
         dragging {
           edge = 5, scroll_after_ms = 6, scroll_speed = 7, switch_after_ms = 800, raise_after_ms = 9,
         }
@@ -202,6 +215,42 @@ fn every_setting_reaches_the_model() {
             keep: false,
         },
         notices: Notices { mistakes: false },
+        devices: Devices {
+            kinds: DeviceKinds {
+                touchpad: DeviceSettings {
+                    tap: Some(true),
+                    tap_buttons: Some(TapButtons::MiddleRight),
+                    tap_and_drag: Some(false),
+                    drag_lock: Some(true),
+                    click_method: Some(ClickMethod::Fingers),
+                    off_while_typing: Some(false),
+                    off_with_mouse: Some(true),
+                    natural_scroll: Some(true),
+                    scroll_method: Some(ScrollMethod::TwoFingers),
+                    ..DeviceSettings::default()
+                },
+                trackball: DeviceSettings {
+                    scroll_method: Some(ScrollMethod::Button),
+                    scroll_button: Some(MouseButton::Other { code: 277 }),
+                    scroll_button_lock: Some(true),
+                    ..DeviceSettings::default()
+                },
+                ..DeviceKinds::default()
+            },
+            named: BTreeMap::from([(
+                "Some mouse".to_owned(),
+                DeviceSettings {
+                    enabled: Some(true),
+                    speed: Some(-0.5),
+                    acceleration: Some(Acceleration::Flat),
+                    left_handed: Some(true),
+                    middle_emulation: Some(true),
+                    output: Some("DP-1".to_owned()),
+                    calibration: Some([1.0, 0.0, 0.5, 0.0, 1.0, 0.0]),
+                    ..DeviceSettings::default()
+                },
+            )]),
+        },
         dragging: Dragging {
             edge: 5,
             scroll_after: Duration::from_millis(6),
@@ -1043,4 +1092,20 @@ fn only_small_steps_repeat_unless_the_bind_says_otherwise() {
     assert!(repeats(
         "bind \"a\" { run = [close_window], repeat = true }"
     ));
+}
+
+#[test]
+fn the_settings_of_a_device_count_more_than_those_of_its_kind() {
+    let text = r#"
+        input { touchpad { tap = true, speed = 0.5 }, mouse.speed = 0.1 }
+        device "Pad" { speed = -1 }
+    "#;
+    let devices = read(&[("transom.stav", text)]).expect("it is fine").devices;
+    let touchpad = Some(DeviceKind::Touchpad);
+    let named = devices.settings_of(touchpad, "Pad");
+    assert_eq!((named.tap, named.speed), (Some(true), Some(-1.0)));
+    let other = devices.settings_of(touchpad, "Another");
+    assert_eq!((other.tap, other.speed), (Some(true), Some(0.5)));
+    let keyboard = devices.settings_of(Some(DeviceKind::Keyboard), "Keys");
+    assert_eq!(keyboard, DeviceSettings::default());
 }

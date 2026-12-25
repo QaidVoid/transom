@@ -92,6 +92,20 @@ binds {
 
 When a monitor cannot be as the settings say, it keeps what it shows, and a message tells you why.
 
+`input` has the settings of mice, touchpads and other devices, for each kind of them. `device` has those of a single one, by the name that it reports. The log says `an input device is connected` with the name and the kind of each device. What you do not set stays as is usual for the device.
+
+```stav
+input {
+  mouse { acceleration = flat, speed = 0.2 }
+  touchpad { tap = true, natural_scroll = true, off_while_typing = true }
+}
+
+device "ABC Trackball" { scroll_method = button, scroll_button = back }
+device "ABC Pen Display" { output = "DP-1" }
+```
+
+Tablets move the pointer only when they report places like a mouse. Pens and touchscreens do nothing yet.
+
 A change with `confirm` goes away after 15 seconds unless `keep_outputs` follows. This also happens when you turn off the last monitor, so you cannot lock yourself out.
 
 ## The checks

@@ -6,6 +6,7 @@ use calloop::{Dispatcher, EventLoop, LoopHandle};
 use smithay::{
     backend::{
         drm::{DrmEvent, DrmEventMetadata, DrmEventTime},
+        input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         session::{
             Event, Session,
@@ -14,7 +15,7 @@ use smithay::{
         udev::{UdevBackend, UdevEvent},
     },
     reexports::{
-        input::Libinput,
+        input::{Libinput, event::EventTrait},
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
 };
@@ -109,7 +110,7 @@ pub(crate) fn open(
     handle
         .insert_source(
             LibinputInputBackend::new(devices.clone()),
-            |event, (), compositor| input::handle(event, compositor, now()),
+            |event, (), compositor| handle_input(event, compositor),
         )
         .map_err(|error| insert_failed(error.into()))?;
     handle
@@ -129,6 +130,21 @@ pub(crate) fn open(
         })
         .map_err(|error| insert_failed(error.into()))?;
     Ok((compositor, session))
+}
+
+fn handle_input(event: InputEvent<LibinputInputBackend>, compositor: &mut Compositor) {
+    let output = match &event {
+        InputEvent::PointerMotionAbsolute { event } => {
+            let device = event.device();
+            compositor.output_of(&device)
+        }
+        _ => None,
+    };
+    match event {
+        InputEvent::DeviceAdded { device } => compositor.devices().add(device),
+        InputEvent::DeviceRemoved { device } => compositor.devices().remove(&device),
+        event => input::handle(event, output, compositor, now()),
+    }
 }
 
 /// Waits until the session may open devices.

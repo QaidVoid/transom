@@ -7,11 +7,15 @@ use smithay::backend::input::{
     PointerButtonEvent, PointerMotionEvent,
 };
 
+use transom_core::OutputId;
+
 use crate::{compositor::Compositor, pointer::Scroll};
 
-/// Hands something that a user did to the compositor.
+/// Hands something that a user did to the compositor. `output` is the
+/// one that the device belongs to.
 pub(crate) fn handle<B: InputBackend>(
     event: InputEvent<B>,
+    output: Option<OutputId>,
     compositor: &mut Compositor,
     now: Duration,
 ) {
@@ -25,7 +29,7 @@ pub(crate) fn handle<B: InputBackend>(
         }
         InputEvent::PointerMotionAbsolute { event } => {
             let place = (event.x_transformed(1), event.y_transformed(1));
-            compositor.move_pointer_within(place, now);
+            compositor.move_pointer_within(place, output, now);
         }
         InputEvent::PointerButton { event } => {
             let is_pressed = event.state() == ButtonState::Pressed;

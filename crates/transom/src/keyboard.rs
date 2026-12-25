@@ -10,7 +10,7 @@ use smithay::{
         Seat, SeatHandler, SeatState,
         keyboard::{
             KeyboardHandle, KeyboardSource, Keycode, KeymapFile, KeymapFileId, Keysym,
-            KeysymHandle, Layout, ModifiersState, XkbConfig, xkb,
+            KeysymHandle, Layout, LedState, ModifiersState, XkbConfig, xkb,
         },
         pointer::CursorImageStatus,
     },
@@ -811,6 +811,10 @@ impl SeatHandler for State {
             self.cursor.set_image(image);
             self.change_cursor();
         }
+    }
+
+    fn led_state_changed(&mut self, _: &Seat<Self>, lights: LedState) {
+        self.devices.set_lights(lights);
     }
 }
 

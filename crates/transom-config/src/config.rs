@@ -9,6 +9,7 @@ use crate::{
     binds::Binds,
     clipboard::Clipboard,
     cursor::Cursor,
+    devices::Devices,
     dragging::Dragging,
     keyboard::Keyboard,
     notices::Notices,
@@ -29,6 +30,8 @@ pub struct Config {
     pub outputs: BTreeMap<String, OutputSettings>,
     /// The layouts of the keyboard and how it repeats keys.
     pub keyboard: Keyboard,
+    /// How keyboards, mice and other input devices behave.
+    pub devices: Devices,
     /// How the pointer looks and when it hides.
     pub cursor: Cursor,
     /// How copying and pasting works.

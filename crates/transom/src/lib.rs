@@ -8,6 +8,7 @@ pub mod compositor;
 mod constraints;
 mod cursor;
 mod cursor_theme;
+mod devices;
 pub mod displays;
 mod drag;
 mod edid;

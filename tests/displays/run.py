@@ -40,6 +40,7 @@ class Machine:
             "-device virtio-gpu-pci,id=ignored,addr=10",
             "-device virtio-gpu-pci,id=used,addr=11,max_outputs=2",
             "-device virtio-keyboard-pci",
+            "-device qemu-xhci,id=usb",
             f"-qmp unix:{path},server,nowait",
         ]
         programs = [str(transom), str(shared), shutil.which("seatd")]
@@ -106,6 +107,20 @@ class Machine:
             self.ask("input-send-event", events=events)
             time.sleep(0.02)
 
+    def plug(self, driver):
+        self.ask("device_add", driver=driver, id=driver, bus="usb.0")
+
+    def click(self, button):
+        for is_down in (True, False):
+            event = {"type": "btn", "data": {"down": is_down, "button": button}}
+            self.ask("input-send-event", events=[event])
+
+    def point(self, x, y):
+        """Moves a tablet. The end is 32767."""
+        axes = {"x": x, "y": y}.items()
+        events = [{"type": "abs", "data": {"axis": axis, "value": at}} for axis, at in axes]
+        self.ask("input-send-event", events=events)
+
     def type_into(self, name, text):
         """Types a line until the program that writes this file has it."""
         for character in text + "\n":
@@ -155,6 +170,19 @@ def scenario(machine, shared):
         machine.press("meta_l", "t")
         return not is_off(machine.picture("second", 1))
 
+    def scrolls_to(button, wanted):
+        def is_right(picture):
+            if size(picture) == wanted:
+                return not is_off(picture)
+            machine.click(button)
+            time.sleep(0.2)
+            return False
+
+        machine.wait_for_picture("scrolled", is_right)
+
+    def has_lights(state):
+        return lambda: set((shared / "lights").read_text().split()) == {state}
+
     machine.wait_for_file("switch.ready")
     machine.wait_for("a window", shows_window)
     machine.type_into("switch", "before")
@@ -187,13 +215,33 @@ def scenario(machine, shared):
     machine.press("a")
     machine.wait_for_picture("awake", lambda it: not is_off(it))
     expect("a monitor sleeps until a key goes down", True)
+    machine.press("caps_lock")
+    machine.wait_for("a light", has_lights("1"))
+    machine.press("caps_lock")
+    machine.wait_for("no light", has_lights("0"))
+    expect("the keyboard shows Caps Lock", True)
+    machine.plug("usb-mouse")
+    scrolls_to("wheel-down", (640, 480))
+    expect("a mouse that is plugged in gets its settings", True)
+    (shared / "usual").touch()
+    scrolls_to("wheel-down", full)
+    expect("a setting that is gone does not stay with the mouse", True)
     (shared / "on").touch()
     machine.wait_for("the second monitor", shows_window_on_second)
+    machine.press("meta_l", "f")
+    machine.plug("usb-tablet")
+    time.sleep(2)
+    machine.point(16000, 16000)
+    machine.click("left")
+    machine.press("meta_l", "r")
+    machine.wait_for_picture("mapped", lambda it: size(it) == (800, 600), 1)
+    expect("a tablet moves the pointer on its monitor", size(machine.picture("other")) == full)
     (shared / "off").touch()
     machine.wait_for_picture("unplugged", is_off, 1)
     machine.wait_for_picture("alone", lambda it: not is_off(it))
     expect("a monitor can be plugged in and unplugged", True)
     expect("all of that happens in one session", not (shared / "change.code").exists())
+    machine.press("meta_l", "q")
 
     machine.wait_for_file("change.code")
     machine.wait_for_file("after.ready")

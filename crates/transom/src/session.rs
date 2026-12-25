@@ -278,7 +278,7 @@ fn open_window(
     let mut compositor = Compositor::new(Backend::Nested(Box::new(nested)), handle.clone(), now())?;
     compositor.add_output(output);
     insert(handle, events, move |event, (), compositor| match event {
-        WinitEvent::Input(event) => input::handle(event, compositor, now()),
+        WinitEvent::Input(event) => input::handle(event, None, compositor, now()),
         WinitEvent::Resized { size, scale_factor } => compositor.resize(size, scale_factor),
         WinitEvent::Redraw => compositor.refreshed(now()),
         WinitEvent::CloseRequested => stop.stop(),
