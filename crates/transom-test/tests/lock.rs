@@ -613,3 +613,21 @@ fn play(random: &mut Unstructured<'_>) -> Result<()> {
 fn a_locked_session_stays_out_of_sight_whatever_lockers_do() {
     arbtest::arbtest(play).budget_ms(3_000);
 }
+
+#[test]
+fn a_monitor_that_sleeps_does_not_delay_the_lock_and_wakes_covered() {
+    let monitors = [monitor("DP-1"), monitor("DP-2")];
+    let mut harness = Harness::on_monitors(&monitors, &config("sleeps"));
+    let program = harness.connect();
+    let switch = harness[program].power_switch(1);
+    harness[program].set_power(switch, false);
+    harness.settle();
+    let outputs = ["DP-1", "DP-2"].map(|it| harness.output_at(it).expect("it is on"));
+    let locker = lock(&mut harness);
+    cover(&mut harness, locker, 0);
+    wait(&mut harness, locker, &outputs[..1]);
+    cover(&mut harness, locker, 1);
+    harness[program].set_power(switch, true);
+    harness.show();
+    assert_eq!(color(&mut harness, outputs[1]), GREEN);
+}

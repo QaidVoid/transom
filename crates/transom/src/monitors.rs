@@ -106,8 +106,8 @@ pub(crate) struct Monitors {
     is_empty: bool,
     /// Whether something may have been connected or disconnected.
     pub(crate) is_stale: bool,
-    /// Whether the user turned the monitors off until the next input.
-    pub(crate) is_dark: bool,
+    /// Whether a monitor that sleeps may be gone.
+    pub(crate) is_doubtful: bool,
 }
 
 /// The reasons why the monitors stay as they are.
@@ -221,8 +221,7 @@ impl Monitors {
 
     /// The time at which a change goes away again.
     pub(crate) fn deadline(&self) -> Option<Duration> {
-        let trial = self.trial.as_ref().filter(|_| !self.is_dark);
-        trial.map(|trial| trial.until)
+        self.trial.as_ref().map(|trial| trial.until)
     }
 
     /// Takes a change back when nobody kept it in time.
@@ -302,8 +301,30 @@ impl Monitors {
         self.is_empty = undo.is_empty;
     }
 
-    /// Learns which monitors are connected now.
-    pub(crate) fn connect(&mut self, heads: Vec<Head>) {
+    /// Learns which monitors are connected now. Some of those that sleep look as
+    /// if they were disconnected, or say nothing about themselves. The ones for
+    /// which `sleeps` is true stay as they were, unless there is certainly
+    /// another one in their place.
+    pub(crate) fn connect(&mut self, mut heads: Vec<Head>, sleeps: impl Fn(&Output) -> bool) {
+        self.is_doubtful = false;
+        let shown = self.shown.iter().filter(|shown| sleeps(&shown.output));
+        for Shown { lit, .. } in shown {
+            let mut before = self.heads.iter();
+            let before = before.find(|head| head.is(&lit.connector, &lit.monitor));
+            let present = heads
+                .iter_mut()
+                .find(|head| head.connector == lit.connector);
+            match (before, present) {
+                (Some(before), None) => heads.push(before.clone()),
+                (Some(before), Some(present))
+                    if present.monitor == Monitor::default() && present != before =>
+                {
+                    *present = before.clone();
+                }
+                _ => continue,
+            }
+            self.is_doubtful = true;
+        }
         if self.heads != heads {
             self.heads = heads;
             self.is_empty = false;

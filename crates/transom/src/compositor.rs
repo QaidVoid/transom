@@ -102,6 +102,7 @@ use crate::{
     offers,
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
+    power::Power,
     presses::{Attention, Presses},
     progress::{self, Overlooked},
     recovery::Recovery,
@@ -233,6 +234,7 @@ impl Compositor {
             taskbars: Taskbars::new(&handle),
             lock: Lock::new(&handle),
             idle: Idle::new(&handle),
+            power: Power::new(&handle),
             has_news: true,
             is_over: false,
         };
@@ -597,6 +599,7 @@ impl Compositor {
         self.state.draw(now)?;
         self.state.confirm_lock();
         self.state.follow_idle(now);
+        self.state.power.tell(&self.state.screens);
         self.state.overlooked.check(now);
         self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
@@ -659,7 +662,7 @@ impl Compositor {
     /// Whether every output shows the latest state.
     pub(crate) fn is_idle(&self) -> bool {
         let state = &self.state;
-        let is_shown = state.monitors.is_dark || state.screens.iter().all(Screen::is_idle);
+        let is_shown = state.screens.iter().all(Screen::is_idle);
         state.windows.is_settled() && is_shown && !state.recovery.is_waiting()
     }
 
@@ -726,7 +729,7 @@ impl Compositor {
     /// Takes the monitors back and draws everything again, as soon as that is
     /// possible.
     pub(crate) fn resume(&mut self, now: Duration) {
-        self.state.monitors.is_dark = false;
+        self.state.light(|_| true);
         self.state.recovery.begin(now);
         self.state.recover(now);
     }
@@ -929,6 +932,7 @@ pub(crate) struct State {
     pub(crate) taskbars: Taskbars,
     pub(crate) lock: Lock,
     pub(crate) idle: Idle,
+    pub(crate) power: Power,
     /// Whether other programs may learn something new, apart from windows.
     pub(crate) has_news: bool,
     /// Whether the user wants to end the session.
@@ -1061,7 +1065,6 @@ impl State {
             layers,
             popups,
             cursor,
-            monitors,
             ui,
             lock,
             ..
@@ -1071,7 +1074,7 @@ impl State {
             if !screen.is_due(now) {
                 continue;
             }
-            if is_waiting || !backend.is_ready() || monitors.is_dark {
+            if is_waiting || !backend.is_ready() || screen.is_dark {
                 screen.hold();
                 continue;
             }

@@ -313,15 +313,12 @@ impl Displays {
         }
     }
 
-    /// Lets all monitors sleep until the next frame.
-    pub(crate) fn darken(&mut self) {
-        for Screen {
-            output, display, ..
-        } in &self.shown
-        {
-            if let Err(error) = display.with_compositor(|display| display.clear()) {
-                warn!(output = output.name(), %error, "a monitor could not be turned off");
-            }
+    /// Lets a monitor sleep until its next frame.
+    pub(crate) fn darken(&mut self, output: &Output) {
+        let screen = self.shown.iter().find(|screen| screen.output == *output);
+        let cleared = screen.map(|screen| screen.display.with_compositor(|it| it.clear()));
+        if let Some(Err(error)) = cleared {
+            warn!(output = output.name(), %error, "a monitor could not be turned off");
         }
     }
 

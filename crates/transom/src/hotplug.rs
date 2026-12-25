@@ -7,14 +7,13 @@ use smithay::{
     output::{Output, Scale},
     utils::Point,
 };
-use tracing::{info, warn};
+use tracing::warn;
 use transom_config::OutputChange;
 use transom_core::{Input, OutputId, OutputIdentity, OutputRef};
 
 use crate::{
     compositor::State,
     monitors::{self, Refusal, Shown, Wish},
-    screen::Screen,
     switching::{Outcome, Switching},
 };
 
@@ -27,13 +26,12 @@ impl State {
     }
 
     /// Uses the monitors that are connected in the way that the settings say,
-    /// when something changed. Those that sleep are left alone, because some of
-    /// them look as if they were disconnected then.
+    /// when something changed. Nothing happens while all of them sleep.
     ///
     /// Returns whether other monitors than before are not as the settings say.
     pub(crate) fn follow_monitors(&mut self, now: Duration) -> bool {
         self.monitors.elapse(now);
-        if self.monitors.is_dark || !self.monitors.is_stale {
+        if self.is_dark() || !self.monitors.is_stale {
             return false;
         }
         let Some(heads) = self.backend.heads() else {
@@ -41,7 +39,12 @@ impl State {
         };
         self.monitors.is_stale = false;
         self.has_news = true;
-        self.monitors.connect(heads);
+        let screens = &self.screens;
+        let sleeps = |output: &Output| {
+            let mut screens = screens.iter();
+            screens.any(|screen| screen.is_dark && screen.output == *output)
+        };
+        self.monitors.connect(heads, sleeps);
         let wishes = self.monitors.wishes();
         let outcome = self.switch(&wishes, now, |switching, wanted| switching.follow(wanted));
         self.show_monitors(wishes, outcome, now);
@@ -86,22 +89,14 @@ impl State {
         result
     }
 
-    /// Lets all monitors sleep until the user does something.
-    pub(crate) fn turn_monitors_off(&mut self) {
-        info!("the monitors sleep");
-        self.monitors.is_dark = true;
-        self.backend.darken();
-    }
-
-    /// Lets the monitors show something again, because the user did something.
-    /// Returns whether they slept.
+    /// Lets the monitors show something again when all of them slept, because the
+    /// user did something. Returns whether they did.
     pub(crate) fn wake_monitors(&mut self, now: Duration) -> bool {
-        if !std::mem::take(&mut self.monitors.is_dark) {
+        if !self.is_dark() {
             return false;
         }
         self.idle.note(now);
-        info!("the monitors wake");
-        self.screens.iter_mut().for_each(Screen::start_over);
+        self.light(|_| true);
         true
     }
 
@@ -177,7 +172,7 @@ impl State {
                         screen.fit(transform);
                     }
                     if touched.contains(&output) {
-                        screen.start_over();
+                        screen.light();
                     }
                     self.windows.tell(Input::OutputRenamed {
                         output: id,

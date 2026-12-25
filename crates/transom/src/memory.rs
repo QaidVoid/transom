@@ -168,7 +168,9 @@ impl Memory {
             }
         }
         self.trouble = Trouble::default();
-        self.darken();
+        for (_, display) in &mut self.displays {
+            display.darken();
+        }
         Ok(())
     }
 
@@ -245,11 +247,11 @@ impl Memory {
             && heads.any(|head| head.is(&lit.connector, &lit.monitor))
     }
 
-    /// Lets all displays be black until their next frames.
-    pub(crate) fn darken(&mut self) {
-        for (_, display) in &mut self.displays {
-            display.visible = None;
-            display.coming = None;
+    /// Lets a display be black until its next frame.
+    pub(crate) fn darken(&mut self, output: &Output) {
+        let mut displays = self.displays.iter_mut();
+        if let Some((_, display)) = displays.find(|(other, _)| other == output) {
+            display.darken();
         }
     }
 
@@ -416,6 +418,11 @@ impl Memory {
 }
 
 impl Display {
+    fn darken(&mut self) {
+        self.visible = None;
+        self.coming = None;
+    }
+
     /// Takes a frame, unless it has to be refused.
     fn take(
         &mut self,

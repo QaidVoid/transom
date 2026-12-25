@@ -40,6 +40,7 @@ mod pace;
 mod pick;
 mod pointer;
 mod popups;
+mod power;
 mod presses;
 mod probe;
 mod programs;

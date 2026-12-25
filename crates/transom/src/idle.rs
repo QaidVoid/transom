@@ -123,14 +123,12 @@ impl State {
             idle,
             screens,
             backend,
-            monitors,
             ..
         } = self;
         idle.inhibitors.retain(Resource::is_alive);
-        let is_seen = !monitors.is_dark && backend.is_seen();
         let mut inhibitors = idle.inhibitors.iter();
-        let is_awake =
-            is_seen && inhibitors.any(|surface| screens.iter().any(|it| it.shows(surface)));
+        let is_awake = backend.is_seen()
+            && inhibitors.any(|surface| screens.iter().any(|it| it.shows(surface)));
         idle.tell(is_awake, now);
     }
 }

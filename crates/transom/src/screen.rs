@@ -101,6 +101,8 @@ pub(crate) struct Screen {
     /// The same for the frame that comes next.
     coming: Targets,
     is_coming: bool,
+    /// Whether the monitor sleeps, so it shows nothing and takes no frame.
+    pub(crate) is_dark: bool,
     /// Whether the frame that is visible hides the session.
     is_hiding: bool,
     /// The same for the frame that is on the way, if there is one.
@@ -142,6 +144,7 @@ impl Screen {
             targets: Targets::default(),
             coming: Targets::default(),
             is_coming: false,
+            is_dark: false,
             is_hiding: false,
             will_hide: None,
             offer,
@@ -189,7 +192,7 @@ impl Screen {
     /// Whether nothing of the session can be seen here, now and with the frame
     /// that is on the way.
     pub(crate) fn hides_session(&self) -> bool {
-        self.is_hiding && self.will_hide != Some(false)
+        self.is_dark || (self.is_hiding && self.will_hide != Some(false))
     }
 
     pub(crate) fn change(&mut self) {
@@ -222,7 +225,7 @@ impl Screen {
     }
 
     pub(crate) fn is_idle(&self) -> bool {
-        self.schedule.is_idle()
+        self.is_dark || self.schedule.is_idle()
     }
 
     /// Draws everything again, because the display forgot what it had.
@@ -232,6 +235,12 @@ impl Screen {
         self.is_hiding = false;
         self.will_hide = None;
         self.schedule.start_over();
+    }
+
+    /// Notes that the monitor does not sleep any more.
+    pub(crate) fn light(&mut self) {
+        self.is_dark = false;
+        self.start_over();
     }
 
     /// The time at which [`elapse`](Self::elapse) has something to do.
@@ -437,7 +446,7 @@ impl Screen {
 
     /// Whether something of a surface can be seen here in the latest picture.
     pub(crate) fn shows(&self, surface: &WlSurface) -> bool {
-        is_visible(self.seen.as_ref(), surface)
+        !self.is_dark && is_visible(self.seen.as_ref(), surface)
     }
 
     /// When content of a surface can be taken in that must not be seen before

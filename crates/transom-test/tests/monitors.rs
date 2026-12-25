@@ -4,7 +4,9 @@ use std::{fs, path::Path, time::Duration};
 
 use transom_config::Config;
 use transom_core::{Action, OutputRef, WorkspaceRef};
-use transom_test::{ClientId, Fate, Harness, KeyEvent, Place, VirtualMonitor, Window};
+use transom_test::{
+    ClientId, Fate, Harness, KeyEvent, Place, PowerEvent, PowerSwitch, VirtualMonitor, Window,
+};
 
 const SUPER: u32 = 125;
 const F1: u32 = 59;
@@ -354,6 +356,134 @@ fn a_monitor_that_seems_to_be_gone_while_it_sleeps_keeps_its_windows() {
     harness.tap(&[A]);
     harness.show();
     assert_eq!(harness[client].outputs_of(Place::Main(window)), [1]);
+}
+
+/// A program with a switch for each of two monitors.
+fn switches(harness: &mut Harness) -> (ClientId, [PowerSwitch; 2]) {
+    let client = harness.connect();
+    let switches = [0, 1].map(|output| harness[client].power_switch(output));
+    harness.settle();
+    for switch in switches {
+        assert_eq!(harness[client].power_events(switch), [PowerEvent::On]);
+    }
+    (client, switches)
+}
+
+fn set_power(harness: &mut Harness, client: ClientId, switch: PowerSwitch, is_on: bool) {
+    harness[client].set_power(switch, is_on);
+    harness.show();
+}
+
+fn is_black(harness: &mut Harness, connector: &str) -> bool {
+    let output = harness.output_at(connector).expect("the output exists");
+    harness.is_black(output)
+}
+
+#[test]
+fn a_monitor_that_a_program_turns_off_sleeps_while_another_one_is_used() {
+    let mut harness = two("single", "");
+    let client = harness.connect();
+    harness.act(NEXT);
+    let hidden = open(&mut harness, client);
+    harness.act(NEXT);
+    open(&mut harness, client);
+    assert_eq!(harness[client].outputs_of(Place::Main(hidden)), [1]);
+    let (program, [_, second]) = switches(&mut harness);
+    set_power(&mut harness, program, second, false);
+    assert_eq!(harness[program].power_events(second), [PowerEvent::Off]);
+    assert!(is_black(&mut harness, "DP-2"));
+    assert!(!is_black(&mut harness, "DP-1"));
+
+    harness[client].take_typed();
+    harness.tap(&[A]);
+    harness.point(20.0, 20.0);
+    harness[client].draw(hidden, 100, 80, [0, 255, 0]);
+    harness.advance(Duration::from_secs(1));
+    assert_eq!(harness[client].take_typed(), "a");
+    assert!(is_black(&mut harness, "DP-2"));
+
+    set_power(&mut harness, program, second, true);
+    assert_eq!(harness[program].power_events(second), [PowerEvent::On]);
+    assert!(!is_black(&mut harness, "DP-2"));
+}
+
+#[test]
+fn an_input_wakes_all_monitors_when_programs_turned_off_every_one() {
+    let mut harness = two("every", "");
+    let (program, switches) = switches(&mut harness);
+    for switch in switches {
+        set_power(&mut harness, program, switch, false);
+    }
+    set_power(&mut harness, program, switches[1], true);
+    assert!(is_black(&mut harness, "DP-1") && !is_black(&mut harness, "DP-2"));
+    set_power(&mut harness, program, switches[1], false);
+    for switch in switches {
+        harness[program].power_events(switch);
+    }
+    assert!(is_black(&mut harness, "DP-1") && is_black(&mut harness, "DP-2"));
+    harness.point(20.0, 20.0);
+    harness.show();
+    assert!(!is_black(&mut harness, "DP-1") && !is_black(&mut harness, "DP-2"));
+    for switch in switches {
+        assert_eq!(harness[program].power_events(switch), [PowerEvent::On]);
+    }
+}
+
+#[test]
+fn a_monitor_that_sleeps_wakes_with_another_mode() {
+    let mut harness = two("dark-mode", "");
+    let (program, [_, second]) = switches(&mut harness);
+    set_power(&mut harness, program, second, false);
+    harness[program].power_events(second);
+    let small = r#"output "DP" { connector = "DP-2", mode = { width = 80, height = 60 } }"#;
+    harness.configure(&load("dark-mode-small", small));
+    harness.show();
+    assert_eq!(size(&mut harness, "DP-2"), (80, 60));
+    assert!(!is_black(&mut harness, "DP-2"));
+    assert_eq!(harness[program].power_events(second), [PowerEvent::On]);
+}
+
+#[test]
+fn a_program_learns_that_its_monitor_is_gone() {
+    let mut harness = two("switch-gone", "");
+    let (program, [_, second]) = switches(&mut harness);
+    harness.unplug("DP-2");
+    harness.settle();
+    assert_eq!(harness[program].power_events(second), [PowerEvent::Failed]);
+    set_power(&mut harness, program, second, false);
+    assert!(!is_black(&mut harness, "DP-1"));
+}
+
+#[test]
+fn a_monitor_that_seems_to_be_gone_stays_until_it_should_wake() {
+    let mut harness = two("doubt", "");
+    let client = harness.connect();
+    harness.act(NEXT);
+    harness.point(150.0, 40.0);
+    let window = open(&mut harness, client);
+    let (program, [_, second]) = switches(&mut harness);
+    set_power(&mut harness, program, second, false);
+    harness.unplug("DP-2");
+    harness.plug(&monitor("DP-3", Some("3")));
+    harness.show();
+    assert_eq!(harness[client].outputs_of(Place::Main(window)), [1]);
+    assert!(!is_black(&mut harness, "DP-3"));
+
+    set_power(&mut harness, program, second, true);
+    assert_eq!(harness.output_at("DP-2"), None);
+    assert_ne!(harness[client].outputs_of(Place::Main(window)), [1]);
+}
+
+#[test]
+fn another_monitor_can_replace_one_that_sleeps() {
+    let mut harness = two("replaced", "");
+    let (program, [_, second]) = switches(&mut harness);
+    let before = harness.output_at("DP-2");
+    set_power(&mut harness, program, second, false);
+    harness.plug(&monitor("DP-2", Some("4")));
+    harness.show();
+    assert_ne!(harness.output_at("DP-2"), before);
+    assert!(!is_black(&mut harness, "DP-2"));
 }
 
 #[test]

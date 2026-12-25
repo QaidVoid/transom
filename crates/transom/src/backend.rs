@@ -162,12 +162,17 @@ impl Backend {
         }
     }
 
-    /// Lets all monitors sleep until the next frame.
-    pub(crate) fn darken(&mut self) {
+    /// Whether an output can sleep. A window of another session cannot.
+    pub(crate) fn can_darken(&self) -> bool {
+        !matches!(self, Self::Nested(_))
+    }
+
+    /// Lets a monitor sleep until its next frame.
+    pub(crate) fn darken(&mut self, output: &Output) {
         match self {
-            Self::Headless(memory) => memory.darken(),
+            Self::Headless(memory) => memory.darken(output),
             Self::Nested(_) => {}
-            Self::Displays(displays) => displays.darken(),
+            Self::Displays(displays) => displays.darken(output),
         }
     }
 

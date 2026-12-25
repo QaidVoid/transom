@@ -217,8 +217,7 @@ impl State {
     /// Tells the program that the session is locked, once nobody can see it any
     /// more.
     pub(crate) fn confirm_lock(&mut self) {
-        let is_seen = !self.monitors.is_dark && self.backend.is_seen();
-        let is_hidden = !is_seen || self.screens.iter().all(Screen::hides_session);
+        let is_hidden = !self.backend.is_seen() || self.screens.iter().all(Screen::hides_session);
         if !is_hidden || self.lock.owner().is_none() {
             return;
         }

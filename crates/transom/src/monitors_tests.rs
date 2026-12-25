@@ -24,7 +24,7 @@ fn monitors(heads: &[Head], settings: &[(&str, OutputSettings)]) -> Monitors {
     let mut monitors = Monitors::default();
     let settings = settings.iter().cloned();
     monitors.configure(&settings.map(|(name, it)| (name.into(), it)).collect());
-    monitors.connect(heads.to_vec());
+    monitors.connect(heads.to_vec(), |_| false);
     monitors
 }
 
@@ -76,9 +76,30 @@ fn a_monitor_that_is_on_keeps_its_identity_when_its_twin_arrives() {
     output.user_data().insert_if_missing(|| identity);
     let lit = wish.lit;
     monitors.shown.push(Shown { lit, output });
-    monitors.connect(vec![head("DP-1", Some("1")), head("DP-2", Some("1"))]);
+    monitors.connect(
+        vec![head("DP-1", Some("1")), head("DP-2", Some("1"))],
+        |_| false,
+    );
     let identities = names(&monitors).into_iter().map(|(identity, _)| identity);
     assert_eq!(identities.collect::<Vec<_>>(), ["ABC Wide 1", "DP-2"]);
+}
+
+#[test]
+fn a_monitor_that_says_nothing_while_it_sleeps_is_the_same_one() {
+    let known = head("DP-1", Some("1"));
+    let mut monitors = monitors(std::slice::from_ref(&known), &[]);
+    let lit = monitors.wishes().remove(0).lit;
+    let output = known.output(lit.mode);
+    monitors.shown.push(Shown { lit, output });
+    let silent = Head {
+        monitor: Monitor::default(),
+        offers: Vec::new(),
+        ..known.clone()
+    };
+    monitors.connect(vec![silent.clone()], |_| true);
+    assert_eq!(monitors.heads(), [known]);
+    monitors.connect(vec![silent.clone()], |_| false);
+    assert_eq!(monitors.heads(), [silent]);
 }
 
 #[test]
