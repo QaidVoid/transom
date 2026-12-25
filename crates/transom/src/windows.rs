@@ -1478,7 +1478,8 @@ impl Windows {
     }
 
     /// Follows a client that asks who draws the edges of a window, and whom it
-    /// wants to do that. Without `decoration`, it does not ask any more.
+    /// wants to do that. Without `decoration`, it does not ask any more. Every
+    /// question gets an answer, also when nothing changes.
     pub(crate) fn decorated(
         &mut self,
         toplevel: &ToplevelSurface,
@@ -1488,9 +1489,6 @@ impl Windows {
             return;
         };
         let window = &mut self.list[index];
-        if window.decoration == decoration {
-            return;
-        }
         window.decoration = decoration;
         window.is_waiting |= decoration.is_some();
         self.is_stale = true;

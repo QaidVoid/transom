@@ -397,6 +397,20 @@ fn a_program_draws_no_title_bar_unless_a_rule_wants_it() {
 }
 
 #[test]
+fn a_program_that_asks_again_who_draws_the_title_bar_gets_an_answer() {
+    let mut harness = configured("same_title_bar", HALVES);
+    let client = harness.connect();
+    let window = open_and_fill(&mut harness, client, RED);
+    for _ in 0..2 {
+        let before = harness[client].configures(window).len();
+        harness[client].ask_for_edges(window, Some(false));
+        let answer = last(&mut harness, client, window);
+        assert_eq!(answer.draws_edges, Some(false));
+        assert_eq!(harness[client].configures(window).len(), before + 1);
+    }
+}
+
+#[test]
 fn a_program_can_ask_for_the_title_bar_of_an_open_window() {
     let rule = "rules = [{ when = { floating = true }, live = { decorations = client } }]";
     let mut harness = configured("late_title_bar", &format!("{HALVES}\n{rule}"));
