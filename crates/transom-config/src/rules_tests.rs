@@ -15,7 +15,7 @@ fn window<'a>(app_id: &'a str, title: &'a str) -> Identity<'a> {
 
 /// Whether the only rule is about the window.
 fn is_about(rules: &Rules, window: &Identity<'_>) -> bool {
-    rules.matching(window) == Matching(vec![0])
+    rules.matching(window).rules == [0]
 }
 
 const PLACE: Situation<'_> = Situation {
@@ -193,4 +193,38 @@ fn a_wrong_pattern_is_reported_at_its_place() {
 fn patterns_that_need_too_much_memory_are_refused() {
     let text = error(r#"rules = [{ windows = [{ title = "((\\w{100}){100}){100}" }] }]"#);
     assert!(text.contains("need too much memory"), "{text}");
+}
+
+#[test]
+fn a_scratchpad_takes_only_windows_that_fit() {
+    let rules = valid(
+        r#"
+        program chat { command = ["chat"] }
+        scratchpad chat { program = "chat", windows = [{ app_id = "Chat" }, { title = "Chat .*" }] }
+        scratchpad notes { windows = [{ app_id = "Notes" }] }
+        scratchpad any {}
+        "#,
+    )
+    .rules;
+    let takes = |app_id, title| {
+        let matching = rules.matching(&window(app_id, title));
+        ["chat", "notes", "any", "none"].map(|name| rules.fits_scratchpad(&matching, name))
+    };
+    assert_eq!(takes("Chat", ""), [true, false, false, false]);
+    assert_eq!(
+        takes("x", "Chat with somebody"),
+        [true, false, false, false]
+    );
+    assert_eq!(takes("Notes", ""), [false, true, false, false]);
+    assert_eq!(takes("x", ""), [false; 4]);
+}
+
+#[test]
+fn mistakes_in_a_scratchpad_are_reported() {
+    let text = error("scratchpad a {\n  windows = [{ app_id = \"(b\" }]\n}");
+    assert!(text.contains("transom.stav:2:"), "{text}");
+    let text = error("scratchpad a { program = \"none\" }");
+    assert!(text.contains("not in `programs`"), "{text}");
+    let text = error("scratchpad a { width = px(100) }");
+    assert!(text.contains("belong together"), "{text}");
 }

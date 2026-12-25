@@ -2,6 +2,7 @@
 //! so that a new window does not get what the user types for another one.
 
 use std::{
+    fs, iter,
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -26,6 +27,9 @@ const REMEMBERED: usize = 16;
 /// How many started programs are remembered.
 const STARTED: usize = 64;
 
+/// How far a client can descend from a started program.
+const NESTING: usize = 16;
+
 /// A key or a button.
 #[derive(Debug)]
 struct Press {
@@ -48,12 +52,20 @@ pub(crate) struct Presses {
     started: Vec<(Pid, Beginning)>,
 }
 
+/// What a program was started for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// For the workspace with this number.
+    Workspace(u32),
+    /// For a scratchpad, by the number of the start.
+    Scratchpad(u64),
+}
+
 /// How a program began.
 #[derive(Debug, Clone, Copy)]
 struct Beginning {
     moment: u64,
-    /// The number of the workspace that it was started for.
-    workspace: Option<u32>,
+    purpose: Option<Purpose>,
 }
 
 /// When the user dealt with a client.
@@ -64,7 +76,7 @@ pub(crate) struct Attention {
     used: AtomicU64,
     /// When it learned about a key that types something.
     typed: AtomicU64,
-    /// How it began, if it was started for a workspace.
+    /// How it began, if it was started for something.
     beginning: OnceLock<Beginning>,
 }
 
@@ -80,12 +92,23 @@ impl Attention {
     pub(crate) fn workspace(&self) -> Option<u32> {
         let used = self.used.load(Ordering::Relaxed);
         let beginning = self.beginning.get();
-        beginning.filter(|it| it.moment == used)?.workspace
+        match beginning.filter(|it| it.moment == used)?.purpose? {
+            Purpose::Workspace(number) => Some(number),
+            Purpose::Scratchpad(_) => None,
+        }
+    }
+
+    /// The number of the start for a scratchpad that this client comes from.
+    pub(crate) fn scratchpad(&self) -> Option<u64> {
+        match self.beginning.get()?.purpose? {
+            Purpose::Scratchpad(number) => Some(number),
+            Purpose::Workspace(_) => None,
+        }
     }
 
     fn begin(&self, beginning: Beginning) {
         self.used.store(beginning.moment, Ordering::Relaxed);
-        if beginning.workspace.is_some() {
+        if beginning.purpose.is_some() {
             self.beginning.get_or_init(|| beginning);
         }
     }
@@ -130,25 +153,27 @@ impl Presses {
     }
 
     /// Notes that the compositor started a program, which leads a process group
-    /// of its own, maybe for a workspace.
-    pub(crate) fn started(&mut self, program: Pid, workspace: Option<u32>) {
+    /// of its own.
+    pub(crate) fn started(&mut self, program: Pid, purpose: Option<Purpose>) {
         let moment = self.tick();
         self.started.retain(|(known, _)| *known != program);
         if self.started.len() == STARTED {
             self.started.remove(0);
         }
-        self.started
-            .push((program, Beginning { moment, workspace }));
+        self.started.push((program, Beginning { moment, purpose }));
     }
 
     /// Notes that a client connected. When it belongs to a program that the
     /// compositor started, the start is what counts. One that the compositor
-    /// connected itself says for which `workspace` that was.
+    /// connected itself says for what `purpose` that was.
+    ///
+    /// A program can leave the process group. It then still counts as started for
+    /// a scratchpad when it descends from one that was.
     pub(crate) fn connected(
         &mut self,
         client: &Client,
         handle: &DisplayHandle,
-        workspace: Option<u32>,
+        purpose: Option<Purpose>,
     ) {
         let process = client.get_credentials(handle).ok();
         let process = process.and_then(|process| Pid::from_raw(process.pid));
@@ -158,8 +183,26 @@ impl Presses {
         let start = start.map(|(_, beginning)| *beginning);
         attention(client).begin(start.unwrap_or_else(|| Beginning {
             moment: self.tick(),
-            workspace,
+            purpose: purpose.or_else(|| self.scratchpad_of(process?)),
         }));
+    }
+
+    /// The start for a scratchpad from which a process descends.
+    fn scratchpad_of(&self, process: Pid) -> Option<Purpose> {
+        let is_for_one = |beginning: &Beginning| {
+            let purpose = beginning.purpose;
+            matches!(purpose, Some(Purpose::Scratchpad(_)))
+        };
+        let starts = self.started.iter().filter(|(_, it)| is_for_one(it));
+        let starts: Vec<_> = starts.collect();
+        if starts.is_empty() {
+            return None;
+        }
+        let mut line = iter::successors(Some(process), |process| parent(*process)).take(NESTING);
+        line.find_map(|process| {
+            let mut starts = starts.iter();
+            starts.find(|(program, _)| *program == process)?.1.purpose
+        })
     }
 
     /// Notes that the user dropped something on a client. That has no number, so
@@ -185,3 +228,14 @@ impl Presses {
         is_known || (client.is_some() && self.dropped_on.as_ref() == client)
     }
 }
+
+/// The process that started another one.
+fn parent(process: Pid) -> Option<Pid> {
+    let status = fs::read_to_string(format!("/proc/{}/stat", process.as_raw_nonzero())).ok()?;
+    let (_, status) = status.rsplit_once(')')?;
+    Pid::from_raw(status.split_whitespace().nth(1)?.parse().ok()?)
+}
+
+#[cfg(test)]
+#[path = "presses_tests.rs"]
+mod tests;

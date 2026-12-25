@@ -22,7 +22,7 @@ use tracing::{info, warn};
 use transom_config::{Config, Program, Start};
 use transom_ipc::SOCKET_VARIABLE;
 
-use crate::{compositor::Compositor, trust::Source};
+use crate::{compositor::Compositor, presses::Purpose, trust::Source};
 
 /// What every program that the compositor starts has in common.
 #[derive(Debug)]
@@ -73,19 +73,18 @@ impl Programs {
         self.named.clone_from(&config.programs);
     }
 
-    /// Starts what a bind or a workspace asked for. The windows belong to the
-    /// workspace with this number, if there is one.
-    pub(crate) fn run(&self, compositor: &mut Compositor, start: &Start, workspace: Option<u32>) {
+    /// Starts what a bind, a workspace or a scratchpad asked for.
+    pub(crate) fn run(&self, compositor: &mut Compositor, start: &Start, purpose: Option<Purpose>) {
         match start {
             Start::Command(command) => self.start(compositor, command),
             Start::Line(line) => {
                 let arguments = ["-c".to_owned(), line.clone()];
                 self.report(
                     line,
-                    self.spawn(compositor, "sh", &arguments, (None, workspace)),
+                    self.spawn(compositor, "sh", &arguments, (None, purpose)),
                 );
             }
-            Start::Program(name) => self.start_named(compositor, name, workspace),
+            Start::Program(name) => self.start_named(compositor, name, purpose),
         }
     }
 
@@ -105,7 +104,7 @@ impl Programs {
         &self,
         compositor: &mut Compositor,
         name: &str,
-        workspace: Option<u32>,
+        purpose: Option<Purpose>,
     ) {
         let Some(program) = self.named.get(name) else {
             return;
@@ -114,7 +113,10 @@ impl Programs {
             return;
         };
         let trusted = program.protocols.is_some().then_some(name);
-        let pid = self.spawn(compositor, command, arguments, (trusted, workspace));
+        let pid = self.spawn(compositor, command, arguments, (trusted, purpose));
+        if pid.is_err() {
+            compositor.program_ended(purpose, false);
+        }
         self.report(command, pid);
     }
 
@@ -126,8 +128,7 @@ impl Programs {
     }
 
     /// A `trusted` program gets a connection of its own under this name, which it
-    /// uses instead of the socket. The windows belong to the workspace with this
-    /// number, if there is one.
+    /// uses instead of the socket.
     ///
     /// The token comes before the connection. Otherwise the program would seem to
     /// be used since its start as soon as it hands the token in.
@@ -136,10 +137,10 @@ impl Programs {
         compositor: &mut Compositor,
         program: &str,
         arguments: &[String],
-        (trusted, workspace): (Option<&str>, Option<u32>),
+        (trusted, purpose): (Option<&str>, Option<Purpose>),
     ) -> io::Result<u32> {
-        let token = compositor.make_token();
-        let connection = trusted.map(|name| connection(compositor, name, workspace));
+        let token = compositor.make_token(purpose);
+        let connection = trusted.map(|name| connection(compositor, name, purpose));
         let connection = connection.transpose()?;
         let mut command = Command::new(program);
         command
@@ -161,13 +162,14 @@ impl Programs {
         let mut child = self.start_as_usual(&mut command)?;
         let pid = child.id();
         let process = Pid::from_child(&child);
-        compositor.started(process, workspace);
+        compositor.started(process, purpose);
         let end = pidfd_open(process, PidfdFlags::empty())?;
         let end = Generic::new(end, Interest::READ, Mode::OneShot);
         let name = program.to_owned();
         self.event_loop
-            .insert_source(end, move |_, _, _| {
+            .insert_source(end, move |_, _, compositor| {
                 let status = child.wait()?;
+                compositor.program_ended(purpose, status.success());
                 info!(program = name, pid, %status, "a program ended");
                 Ok(PostAction::Remove)
             })
@@ -200,10 +202,10 @@ impl Programs {
 fn connection(
     compositor: &mut Compositor,
     name: &str,
-    workspace: Option<u32>,
+    purpose: Option<Purpose>,
 ) -> io::Result<UnixStream> {
     let (ours, theirs) = UnixStream::pair()?;
-    compositor.connect_for(ours, Source::Program(name.to_owned()), workspace)?;
+    compositor.connect_for(ours, Source::Program(name.to_owned()), purpose)?;
     Ok(theirs)
 }
 

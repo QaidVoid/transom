@@ -30,6 +30,9 @@ impl State {
             return Ok(());
         }
         let old = std::mem::replace(&mut self.settings, settings);
+        let new = &self.settings.scratchpads;
+        self.scratchpad_places
+            .retain(|(name, _), _| old.scratchpads.get(name) == new.get(name));
         changes.workspaces |=
             (&old.fixed, old.dynamic) != (&self.settings.fixed, self.settings.dynamic);
         if old.fixed != self.settings.fixed {
@@ -320,7 +323,7 @@ impl State {
                 self.strip_mut(host).remove(id);
                 self.workspaces.remove(&id);
                 self.forget_in_pins(id);
-                self.close_scratchpads(id);
+                self.leave_with_scratchpads(id, self.strip(host).shown());
                 changes.workspaces = true;
             }
 

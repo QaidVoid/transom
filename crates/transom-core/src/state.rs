@@ -46,6 +46,8 @@ pub struct State {
     /// Where the user put floating windows that closed, by their program and
     /// their output.
     places: BTreeMap<(String, OutputIdentity), Spot>,
+    /// The same for scratchpads, by their names.
+    scratchpad_places: BTreeMap<(String, OutputIdentity), Spot>,
     /// The scratchpads that have a window or wait for one, by name.
     scratchpads: BTreeMap<String, Scratchpad>,
     /// How many programs were started for scratchpads.
@@ -143,6 +145,8 @@ pub struct Window {
     has_own_placement: bool,
     /// Whether somebody tiled it before it came into a scratchpad.
     was_tiled: bool,
+    /// Whether only its scratchpad pinned it.
+    was_unpinned: bool,
     /// Whether it opened with a fixed size, so that it floats by default.
     /// Later limits do not make it float or tile it.
     opened_fixed: bool,
@@ -188,6 +192,7 @@ impl State {
             chosen: None,
             drag: None,
             places: BTreeMap::new(),
+            scratchpad_places: BTreeMap::new(),
             scratchpads: BTreeMap::new(),
             starts: 0,
             moments: 0,
@@ -268,7 +273,8 @@ impl State {
                 name,
                 number,
                 window,
-            } => self.end_start(name, number, window, &mut changes)?,
+                select,
+            } => self.end_start(name, number, window.map(|id| (id, select)), &mut changes)?,
             Input::Pointer {
                 output,
                 window,
@@ -287,9 +293,11 @@ impl State {
         self.choose_output(is_for_user && after != (before.0, before.2));
         let follower = before.2.filter(|_| !picks_window);
         self.present_pins(follower, &mut changes);
+        self.hide_scratchpad_without_focus(before.2, &mut changes);
         self.bring_into_view(&mut changes);
         self.find_spots(&mut changes);
         self.note_focus(before.2, &mut changes);
+        self.remember_scratchpads();
         changes.focus = before != (self.active, self.chosen, self.focused_window());
         Ok(changes)
     }

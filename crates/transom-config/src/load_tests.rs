@@ -7,9 +7,9 @@ use std::{
 use transom_core::{
     Action, ActionKind, Anchor, Centering, Change, Direction, DragKind, FixedWorkspace,
     FloatCommand, FloatingPlace, FloatingSettings, Gaps, Grip, LayoutKind, Length,
-    MAX_WORKSPACE_NUMBER, OutputIdentity, OutputRef, Part, PinTo, Point, Raise, ScrollerSettings,
-    Settings, Spot, Step, Switch, TileSettings, ViewChange, WindowCommand, WindowRef, WindowState,
-    WorkspaceRef,
+    MAX_WORKSPACE_NUMBER, OutputIdentity, OutputRef, Part, PinTo, Point, Raise, ScratchpadSettings,
+    ScrollerSettings, Settings, Spot, Step, Switch, TileSettings, ViewChange, WindowCommand,
+    WindowRef, WindowState, WorkspaceRef,
 };
 
 use super::*;
@@ -123,6 +123,12 @@ fn every_setting_reaches_the_model() {
         program sound { command = ["sound"] }
         startup = ["sound", "bar"]
         locker = "bar"
+        scratchpad sound {
+          program = "sound", width = share(1), height = px(300)
+          position = { x = center(0), y = start(5) }
+          hide_without_focus = true, everywhere = true, group = "tools"
+        }
+        scratchpad notes {}
         env { EDITOR = "vi" }
         clipboard { primary = false, keep = false }
         notices.mistakes = false
@@ -197,6 +203,23 @@ fn every_setting_reaches_the_model() {
                 drag_out: true,
                 pins_over_fullscreen: false,
             },
+            scratchpads: BTreeMap::from([
+                (
+                    "sound".into(),
+                    ScratchpadSettings {
+                        has_program: true,
+                        spot: Some(Spot {
+                            x: Anchor::Center(0),
+                            y: Anchor::Start(5),
+                            size: Some((Length::Share(1_000_000), Length::Pixels(300))),
+                        }),
+                        hides_without_focus: true,
+                        is_everywhere: true,
+                        group: Some("tools".into()),
+                    },
+                ),
+                ("notes".into(), ScratchpadSettings::default()),
+            ]),
         },
         border: 3,
         gpu: Gpu {
@@ -325,6 +348,7 @@ fn every_setting_reaches_the_model() {
         ]),
         startup: vec!["sound".into(), "bar".into()],
         workspace_startup: [(1, Vec::new()), (2, vec!["bar".into()])].into(),
+        scratchpad_programs: [("sound".into(), "sound".into())].into(),
         locker: Some("bar".into()),
         env: BTreeMap::from([("EDITOR".into(), "vi".into())]),
         strict_protocols: true,

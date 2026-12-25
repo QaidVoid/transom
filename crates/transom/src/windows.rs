@@ -31,7 +31,7 @@ use smithay::{
         xdg_toplevel_tag::XdgToplevelTagSurfaceData,
     },
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use transom_config::{
     Decorations, FocusRequests, HideFrom, Identity, Live, Matching, Opening, Privacy, Rules,
     Situation,
@@ -56,6 +56,13 @@ use crate::{
 
 /// The largest width and height that a client is believed to have.
 const LARGEST: i32 = u16::MAX as i32;
+
+/// How long a program that was started for a scratchpad has to open its window.
+const SLOW_START: Duration = Duration::from_secs(30);
+
+/// How long a window can take to open in another program after the one that was
+/// started for it ended.
+const HANDOVER: Duration = Duration::from_secs(5);
 
 /// How long a window waits at most until the output that it leaves shows a
 /// picture without it.
@@ -119,6 +126,8 @@ pub(crate) struct Windows {
     pub(crate) pointer: Option<transom_core::Point>,
     /// The numbers of the fixed workspaces that were shown.
     used: BTreeSet<u32>,
+    /// The programs that were started for scratchpads and have no window yet.
+    starts: Vec<Awaited>,
     /// Whether the windows may have to be told something.
     is_stale: bool,
     /// Whether [`describe`](Self::describe) may say something else than before.
@@ -164,9 +173,25 @@ struct Window {
     entry: Option<ForeignToplevelHandle>,
     /// Whether the entry says what is true.
     is_listed: bool,
+    /// The start for a scratchpad whose token its client used for it.
+    start: Option<u64>,
     /// Whether the client asks who draws the edges, and whom it wants to.
     decoration: Option<Option<Mode>>,
     frame: Frame,
+}
+
+/// A program that was started for a scratchpad and has no window yet.
+#[derive(Debug)]
+struct Awaited {
+    /// The name of the scratchpad.
+    scratchpad: String,
+    number: u64,
+    /// Whether the program was asked for.
+    is_begun: bool,
+    /// Until when its window belongs to the scratchpad.
+    until: Duration,
+    /// The windows that were open before.
+    others: BTreeSet<WindowId>,
 }
 
 /// What a client asked for before its window opened.
@@ -227,6 +252,7 @@ impl Windows {
             unresponsive: Vec::new(),
             pointer: None,
             used: BTreeSet::new(),
+            starts: Vec::new(),
             landing: None,
             landing_frame: Frame::new(FOCUSED),
             is_stale: false,
@@ -272,6 +298,15 @@ impl Windows {
         self.is_stale |= changes.windows || changes.focus || !changes.arrange.is_empty();
         for id in &changes.close {
             self.close(*id);
+        }
+        if let Some(start) = &changes.start {
+            self.starts.push(Awaited {
+                scratchpad: start.scratchpad.clone(),
+                number: start.number,
+                is_begun: false,
+                until: self.now + SLOW_START,
+                others: self.model.windows().map(|(id, _)| id).collect(),
+            });
         }
         Ok(changes)
     }
@@ -323,6 +358,7 @@ impl Windows {
             is_waiting: false,
             entry: None,
             is_listed: false,
+            start: None,
             decoration: None,
             frame: Frame::new(UNFOCUSED),
         });
@@ -646,16 +682,18 @@ impl Windows {
     fn map(&mut self, index: usize) {
         let new = self.new_window(index);
         let has_focus = new.select;
+        let start = self.start_of(&self.list[index]).map(|start| start.number);
         let mut model = std::mem::take(&mut self.model);
         let id = self.open(&mut model, index, new);
         self.model = model;
+        self.starts.retain(|other| Some(other.number) != start);
         let Some(id) = id else {
             return;
         };
         let opening = self.rules.opening(&self.list[index].matching);
         let window = &mut self.list[index];
         window.id = Some(id);
-        let is_missed = !has_focus && opening.focus.is_none();
+        let is_missed = !has_focus && opening.focus.is_none() && start.is_none();
         window.opening = opening;
         self.is_stale = true;
         if is_missed {
@@ -923,8 +961,14 @@ impl Windows {
     }
 
     fn open(&self, model: &mut Model, index: usize, new: NewWindow) -> Option<WindowId> {
+        let select = new.select;
         let opened = model.apply(Input::WindowOpened(new));
         let id = opened.ok()?.new_window?;
+        if let Some(start) = self.start_of(&self.list[index])
+            && let Err(refusal) = model.apply(start.over(Some(id), select))
+        {
+            debug!(%refusal, "a scratchpad did not take its window");
+        }
         let opening = self.rules.opening(&self.list[index].matching);
         let is_floating = model.window(id).is_some_and(|window| window.is_floating);
         let mut actions = if is_floating {
@@ -1473,13 +1517,103 @@ impl Windows {
         self.tell(self::action(action, Origin::Client));
     }
 
+    /// The programs that have to be started for scratchpads, by the names of these
+    /// and with the numbers of the starts.
+    pub(crate) fn take_starts(&mut self) -> Vec<(String, u64)> {
+        let new = self.starts.iter_mut().filter(|start| !start.is_begun);
+        new.map(|start| {
+            start.is_begun = true;
+            (start.scratchpad.clone(), start.number)
+        })
+        .collect()
+    }
+
+    /// Notes that a program ended that was started for a scratchpad. It may have
+    /// handed over to one that runs already, unless it failed.
+    pub(crate) fn start_ended(&mut self, number: u64, is_success: bool) {
+        let mut starts = self.starts.iter_mut();
+        let Some(start) = starts.find(|start| start.number == number) else {
+            return;
+        };
+        if is_success {
+            start.until = start.until.min(self.now + HANDOVER);
+        } else {
+            self.give_up(number);
+        }
+    }
+
+    /// Ends the wait for the window of a scratchpad.
+    fn give_up(&mut self, number: u64) {
+        let position = self.starts.iter().position(|start| start.number == number);
+        let Some(start) = position.map(|index| self.starts.remove(index)) else {
+            return;
+        };
+        warn!(
+            scratchpad = start.scratchpad,
+            "no window came for a scratchpad"
+        );
+        self.tell(start.over(None, false));
+    }
+
+    /// The start to which a window belongs that opens now: that of its token, of
+    /// its program, or of a scratchpad that takes windows like this one.
+    fn start_of(&self, window: &Window) -> Option<&Awaited> {
+        if window.toplevel.parent().is_some() {
+            return None;
+        }
+        let find = |number| {
+            self.starts
+                .iter()
+                .find(|start| Some(start.number) == number)
+        };
+        let client = window.toplevel.wl_surface().client();
+        let program = client.and_then(|client| attention(&client).scratchpad());
+        let fits = |start: &&Awaited| self.takes(start, window);
+        find(window.start)
+            .or_else(|| find(program))
+            .or_else(|| self.starts.iter().find(fits))
+    }
+
+    fn takes(&self, start: &Awaited, window: &Window) -> bool {
+        self.rules
+            .fits_scratchpad(&window.matching, &start.scratchpad)
+    }
+
+    /// Lets a scratchpad have a window that is open already, because the program
+    /// that was started for it asked for the focus of that. One that was there
+    /// before has to fit. Returns whether it is in the scratchpad now.
+    fn hand_over(&mut self, index: usize, number: u64) -> bool {
+        let window = &self.list[index];
+        let starts = &self.starts;
+        let start = starts.iter().find(|start| start.number == number);
+        let Some((start, id)) = start.zip(window.id) else {
+            return false;
+        };
+        let is_new = !start.others.contains(&id);
+        let is_free = self
+            .model
+            .window(id)
+            .is_some_and(|known| known.scratchpad.is_none() && known.parent.is_none());
+        if !is_free || !(is_new || self.takes(start, window)) {
+            return false;
+        }
+        let input = start.over(Some(id), !self.is_unexpected(window));
+        self.starts.retain(|start| start.number != number);
+        self.tell(input);
+        true
+    }
+
     /// Follows a client that asks for the focus. `press` is the moment of what
     /// the user did for that, when the client could prove it. A window that does
-    /// not get the focus is marked.
-    pub(crate) fn activate(&mut self, surface: &WlSurface, press: Option<u64>) {
+    /// not get the focus is marked. `start` is the number of the start for a
+    /// scratchpad, when the proof comes from that.
+    pub(crate) fn activate(&mut self, surface: &WlSurface, press: Option<u64>, start: Option<u64>) {
         let Some(index) = self.position(surface) else {
             return;
         };
+        if self.list[index].id.is_none() {
+            self.list[index].start = start;
+        }
         let window = &self.list[index];
         let requests = window
             .id
@@ -1493,6 +1627,10 @@ impl Windows {
             }
             return;
         };
+        if start.is_some_and(|start| self.hand_over(index, start)) {
+            return;
+        }
+        let window = &self.list[index];
         let is_wanted = match requests {
             Some(FocusRequests::Ignore) => return,
             Some(FocusRequests::Allow) => true,
@@ -1569,7 +1707,9 @@ impl Windows {
     pub(crate) fn deadline(&self) -> Option<Duration> {
         let waiting = self.questions.iter().filter(|question| !question.is_late);
         let questions = waiting.map(|question| question.until);
+        let starts = self.starts.iter().map(|start| start.until);
         questions
+            .chain(starts)
             .chain(self.transactions.deadline())
             .chain(self.scene.deadline())
             .min()
@@ -1589,6 +1729,24 @@ impl Windows {
                 self.is_stale = true;
                 info!("a client does not answer");
             }
+        }
+        let late = self.starts.iter().filter(|start| start.until <= now);
+        let late: Vec<_> = late.map(|start| start.number).collect();
+        for number in late {
+            self.give_up(number);
+        }
+    }
+}
+
+impl Awaited {
+    /// What the model learns when the wait is over, with the window that came and
+    /// whether it gets the focus.
+    fn over(&self, window: Option<WindowId>, select: bool) -> Input {
+        Input::ScratchpadStarted {
+            name: self.scratchpad.clone(),
+            number: self.number,
+            window,
+            select,
         }
     }
 }

@@ -25,6 +25,8 @@ pub struct Rules {
     app_ids: Patterns,
     titles: Patterns,
     tags: Patterns,
+    /// The windows that scratchpads take, by the names of these.
+    scratchpads: Vec<(String, Vec<Fit>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +99,10 @@ pub struct Situation<'a> {
 /// The rules that are about one window. This holds until its [`Identity`]
 /// changes or other rules are loaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Matching(Vec<usize>);
+pub struct Matching {
+    rules: Vec<usize>,
+    scratchpads: Vec<usize>,
+}
 
 /// How a window opens. A field without a value leaves things as they would be
 /// without rules.
@@ -231,12 +236,24 @@ impl Rules {
                 && !rule.except.iter().any(fits)
         };
         let rules = self.rules.iter().enumerate();
-        Matching(
-            rules
+        let scratchpads = self.scratchpads.iter().enumerate();
+        Matching {
+            rules: rules
                 .filter(|(_, rule)| is_about(rule))
                 .map(|(index, _)| index)
                 .collect(),
-        )
+            scratchpads: scratchpads
+                .filter(|(_, (_, windows))| windows.iter().any(fits))
+                .map(|(index, _)| index)
+                .collect(),
+        }
+    }
+
+    /// Whether the scratchpad with this name takes a window of another program
+    /// than its own. `matching` has to come from these rules.
+    pub fn fits_scratchpad(&self, matching: &Matching, name: &str) -> bool {
+        let mut scratchpads = matching.scratchpads.iter();
+        scratchpads.any(|index| self.scratchpads.get(*index).is_some_and(|it| it.0 == name))
     }
 
     /// How a window opens. `matching` has to come from these rules.
@@ -293,7 +310,10 @@ impl Rules {
     }
 
     fn get<'a>(&'a self, matching: &'a Matching) -> impl Iterator<Item = &'a Rule> {
-        matching.0.iter().filter_map(|index| self.rules.get(*index))
+        matching
+            .rules
+            .iter()
+            .filter_map(|index| self.rules.get(*index))
     }
 }
 
@@ -316,7 +336,7 @@ pub(crate) struct Source {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SourceMatch {
+pub(crate) struct SourceMatch {
     app_id: Option<String>,
     title: Option<String>,
     tag: Option<String>,
@@ -340,9 +360,15 @@ struct SourceOpening {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SourcePosition {
+pub(crate) struct SourcePosition {
     x: ipc::Anchor,
     y: ipc::Anchor,
+}
+
+impl SourcePosition {
+    pub(crate) fn anchors(self) -> (Anchor, Anchor) {
+        (self.x.in_model(), self.y.in_model())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -451,6 +477,7 @@ fn pattern_error(evaluated: &Evaluated, path: &[String], error: &regex::Error) -
 /// when there is no error.
 pub(crate) fn read(
     sources: Vec<Source>,
+    scratchpads: impl Iterator<Item = (String, Vec<SourceMatch>)>,
     evaluated: &Evaluated,
     errors: &mut Vec<FileDiagnostic>,
 ) -> Rules {
@@ -458,34 +485,40 @@ pub(crate) fn read(
     let mut titles = Collected::default();
     let mut tags = Collected::default();
     let mut rules = Vec::with_capacity(sources.len());
+    let mut read = |at: [&str; 3], matches: Vec<SourceMatch>| -> Vec<Fit> {
+        let matches = matches.into_iter().enumerate();
+        matches
+            .map(|(index, source)| {
+                let index = index.to_string();
+                let path = |name| [at[0], at[1], at[2], &index, name];
+                Fit {
+                    app_id: app_ids.add(source.app_id, path("app_id")),
+                    title: titles.add(source.title, path("title")),
+                    tag: tags.add(source.tag, path("tag")),
+                    x11: source.x11,
+                    first: source.first_seconds.map(Duration::from_secs),
+                }
+            })
+            .collect()
+    };
     for (index, source) in sources.into_iter().enumerate() {
         let rule = index.to_string();
-        let mut read = |field: &str, matches: Vec<SourceMatch>| {
-            let matches = matches.into_iter().enumerate();
-            matches
-                .map(|(index, source)| {
-                    let index = index.to_string();
-                    let path = |name| ["rules", &rule, field, &index, name];
-                    Fit {
-                        app_id: app_ids.add(source.app_id, path("app_id")),
-                        title: titles.add(source.title, path("title")),
-                        tag: tags.add(source.tag, path("tag")),
-                        x11: source.x11,
-                        first: source.first_seconds.map(Duration::from_secs),
-                    }
-                })
-                .collect()
-        };
         rules.push(Rule {
-            windows: read("windows", source.windows),
-            except: read("except", source.except),
+            windows: read(["rules", &rule, "windows"], source.windows),
+            except: read(["rules", &rule, "except"], source.except),
             open: source.open.into_opening(index),
             when: source.when,
             live: source.live,
         });
     }
+    let scratchpads = scratchpads.map(|(name, windows)| {
+        let windows = read(["scratchpads", &name, "windows"], windows);
+        (name, windows)
+    });
+    let scratchpads = scratchpads.collect();
     Rules {
         rules,
+        scratchpads,
         app_ids: app_ids.compile(evaluated, errors),
         titles: titles.compile(evaluated, errors),
         tags: tags.compile(evaluated, errors),
@@ -497,9 +530,7 @@ impl SourceOpening {
         Opening {
             workspace: self.workspace.map(|workspace| (workspace.in_model(), rule)),
             is_floating: self.floating,
-            position: self
-                .position
-                .map(|position| (position.x.in_model(), position.y.in_model())),
+            position: self.position.map(SourcePosition::anchors),
             width: self.width.map(InModel::in_model),
             height: self.height.map(InModel::in_model),
             is_maximized: self.maximized,

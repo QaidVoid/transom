@@ -283,8 +283,8 @@ fn turn(
         warn!(%error, number, "the terminal could not be shown");
     }
     compositor.run(now())?;
-    for (start, workspace) in compositor.take_starts() {
-        programs.run(compositor, &start, workspace);
+    for (start, purpose) in compositor.take_starts() {
+        programs.run(compositor, &start, purpose);
     }
     alarm.set(compositor.deadline())?;
     Ok(compositor.flush()?)

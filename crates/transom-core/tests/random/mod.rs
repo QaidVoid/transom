@@ -10,9 +10,9 @@ use transom_core::{
     Action, Anchor, Axis, Centering, Change, Direction, DragKind, FixedWorkspace, FloatCommand,
     FloatingPlace, FloatingSettings, Gaps, Grip, Handling, Input, LayoutKind, Length, Limits,
     NewOutput, NewWindow, Origin, OutputId, OutputIdentity, OutputRef, Part, Permissions, Pin,
-    PinTo, Placement, Plan, Point, Raise, Rect, ScrollerSettings, Settings, Size, Spot, State,
-    Step, Switch, TileSettings, ViewChange, Window, WindowCommand, WindowId, WindowRef,
-    WindowState, WorkspaceId, WorkspaceRef,
+    PinTo, Placement, Plan, Point, Raise, Rect, ScratchpadSettings, ScrollerSettings, Settings,
+    Size, Spot, State, Step, Switch, TileSettings, ViewChange, Window, WindowCommand, WindowId,
+    WindowRef, WindowState, WorkspaceId, WorkspaceRef,
 };
 
 /// The furthest that a window can be from the middle.
@@ -646,6 +646,23 @@ fn name(bytes: Bytes) -> Result<String> {
     Ok((*bytes.choose(&["a", "b", "c"])?).into())
 }
 
+fn scratchpads(bytes: Bytes) -> Result<BTreeMap<String, ScratchpadSettings>> {
+    let mut scratchpads = BTreeMap::new();
+    for _ in 0..bytes.int_in_range(0..=3)? {
+        let settings = ScratchpadSettings {
+            has_program: bytes.ratio(3, 4)?,
+            spot: maybe(bytes, spot)?,
+            hides_without_focus: bytes.ratio(1, 3)?,
+            is_everywhere: bytes.ratio(1, 3)?,
+            group: maybe(bytes, |bytes| {
+                Ok((*bytes.choose(&["one", "one", "other"])?).to_owned())
+            })?,
+        };
+        scratchpads.insert(name(bytes)?, settings);
+    }
+    Ok(scratchpads)
+}
+
 fn identity(bytes: Bytes) -> Result<OutputIdentity> {
     Ok(OutputIdentity(
         (*bytes.choose(&["A", "B", "C", "V", "desk"])?).into(),
@@ -722,6 +739,7 @@ fn settings(bytes: Bytes) -> Result<Settings> {
             drag_out: bytes.ratio(1, 4)?,
             pins_over_fullscreen: bytes.ratio(2, 3)?,
         },
+        scratchpads: scratchpads(bytes)?,
     })
 }
 
@@ -909,6 +927,7 @@ impl Desk {
                 name: name(bytes)?,
                 number: bytes.int_in_range(0..=9)?,
                 window,
+                select: bytes.arbitrary()?,
             },
             _ => by_user(self.action(bytes, window)?),
         })

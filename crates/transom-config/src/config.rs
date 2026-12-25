@@ -60,6 +60,9 @@ pub struct Config {
     /// The name of the program that is started when the one that locked the
     /// session died. It is in [`programs`](Self::programs).
     pub locker: Option<String>,
+    /// The names of the programs that scratchpads start, by the names of these.
+    /// Each of them is in [`programs`](Self::programs).
+    pub scratchpad_programs: BTreeMap<String, String>,
     /// Environment variables for every started program.
     pub env: BTreeMap<String, String>,
     /// Whether only programs that list their protocols may use privileged ones.

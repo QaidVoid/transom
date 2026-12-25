@@ -9,7 +9,7 @@ use serde::Deserialize;
 use stav::{Diagnostics, Evaluated};
 use transom_core::{
     Centering, FixedWorkspace, FloatingPlace, FloatingSettings, Gaps, OutputIdentity, Raise,
-    ScrollerSettings, Settings, TileSettings,
+    ScratchpadSettings, ScrollerSettings, Settings, Spot, TileSettings,
 };
 
 use transom_ipc as ipc;
@@ -53,6 +53,7 @@ pub(crate) struct Source {
     modes: BTreeMap<String, SourceMode>,
     rules: Vec<rules::Source>,
     panel_rules: Vec<privacy::Source>,
+    scratchpads: BTreeMap<String, SourceScratchpad>,
     programs: BTreeMap<String, Program>,
     startup: Vec<String>,
     locker: Option<String>,
@@ -68,6 +69,19 @@ struct SourceWorkspace {
     output: Option<String>,
     layout: Option<ipc::LayoutName>,
     startup: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceScratchpad {
+    program: Option<String>,
+    windows: Vec<rules::SourceMatch>,
+    position: Option<rules::SourcePosition>,
+    width: Option<ipc::Length>,
+    height: Option<ipc::Length>,
+    hide_without_focus: bool,
+    everywhere: bool,
+    group: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -147,9 +161,12 @@ impl Source {
     /// Turns the settings of an evaluated configuration into those of the
     /// compositor.
     pub(crate) fn into_config(self, evaluated: &Evaluated) -> Result<Config, Diagnostics> {
-        let source = self;
+        let mut source = self;
         let mut errors = Vec::new();
-        let rules = rules::read(source.rules, evaluated, &mut errors);
+        let matches = source.scratchpads.iter_mut();
+        let matches = matches.map(|(name, it)| (name.clone(), std::mem::take(&mut it.windows)));
+        let matches = matches.filter(|(_, windows)| !windows.is_empty());
+        let rules = rules::read(source.rules, matches, evaluated, &mut errors);
         let panel_rules = privacy::read(source.panel_rules, evaluated, &mut errors);
         let layouts = source.keyboard.layouts.clone();
         let keyboard = keyboard::read(source.keyboard, evaluated, &mut errors);
@@ -175,6 +192,11 @@ impl Source {
         let startups = source.workspaces.values();
         let startups = startups.map(|source| (source.number, source.startup.clone()));
         let workspace_startup = startups.collect();
+        let started = source.scratchpads.iter();
+        let started = started.filter_map(|(name, it)| Some((name.clone(), it.program.clone()?)));
+        let scratchpad_programs = started.collect();
+        let scratchpads = source.scratchpads.into_iter();
+        let scratchpads = scratchpads.map(|(name, it)| (name, it.into())).collect();
         let mut fixed: Vec<_> = source.workspaces.into_iter().map(fixed_workspace).collect();
         fixed.sort_by_key(|workspace| workspace.number);
         let SourceLayout {
@@ -196,6 +218,7 @@ impl Source {
                 scroller: scroller.into(),
                 tile: tile.into(),
                 floating: floating.into(),
+                scratchpads,
             },
             border,
             gpu: source.gpu,
@@ -215,6 +238,7 @@ impl Source {
             programs: source.programs,
             startup: source.startup,
             workspace_startup,
+            scratchpad_programs,
             locker: source.locker,
             env: source.env,
             strict_protocols: source.strict_protocols,
@@ -230,6 +254,25 @@ fn fixed_workspace((name, source): (String, SourceWorkspace)) -> FixedWorkspace 
         name: Some(name),
         output: source.output.map(OutputIdentity),
         layout: source.layout.map(InModel::in_model),
+    }
+}
+
+impl From<SourceScratchpad> for ScratchpadSettings {
+    fn from(source: SourceScratchpad) -> Self {
+        let size = source.width.zip(source.height);
+        let size = size.map(|(width, height)| (width.in_model(), height.in_model()));
+        let has_place = source.position.is_some() || size.is_some();
+        let (x, y) = source
+            .position
+            .map(rules::SourcePosition::anchors)
+            .unwrap_or_default();
+        Self {
+            has_program: source.program.is_some(),
+            spot: has_place.then_some(Spot { x, y, size }),
+            hides_without_focus: source.hide_without_focus,
+            is_everywhere: source.everywhere,
+            group: source.group,
+        }
     }
 }
 

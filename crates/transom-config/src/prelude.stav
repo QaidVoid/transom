@@ -54,6 +54,9 @@ struct Config {
   rules:                 List<WindowRule> = []
   ## The same for panels, notifications, launchers and wallpapers.
   panel_rules:           List<PanelRule> = []
+  ## Windows that are one key away, by a name of your choice. The action
+  ## `scratchpad` shows and hides them.
+  scratchpads:           Map<Str, Scratchpad> = {} block scratchpad
   ## Programs that Transom starts, by a name of your choice.
   programs:              Map<Str, Program> = {} block program
   ## The names of the programs that start with the session, in this order.
@@ -80,6 +83,9 @@ struct Config {
   check len(toSet(flatten(map(values(self.workspaces), fn(w: FixedWorkspace) = w.startup)) ++ keys(self.programs))) == len(
     self.programs,
   ) : "`startup` of a workspace names a program that is not in `programs`"
+  check len(toSet(map(filter(values(self.scratchpads), fn(s: Scratchpad) = s.program != none), fn(s: Scratchpad) = s.program ?? "") ++ keys(self.programs))) == len(
+    self.programs,
+  ) : "`program` of a scratchpad names one that is not in `programs`"
   check self.locker == none || contains(
     keys(self.programs),
     self.locker ?? "",
@@ -98,6 +104,29 @@ struct FixedWorkspace {
   ## The names of the programs that start when it is shown for the first time.
   ## Their windows open here, also when you went somewhere else meanwhile.
   startup: List<Str> = []
+}
+
+## A window that is one key away.
+struct Scratchpad {
+  ## The name of the program that starts when there is no window yet. Its first
+  ## window becomes the one of the scratchpad.
+  program:            Option<Str>
+  ## Which windows of other programs it may take instead, once its own was
+  ## started. This is for programs that hand over to one that runs already.
+  windows:            List<WindowMatch> = []
+  ## Where it is shown. Without a place, it is in the center. When you move it or
+  ## change its size, it stays that way on this output.
+  position:           Option<Position>
+  width:              Option<Length>
+  height:             Option<Length>
+  ## Whether it hides when another window gets the focus.
+  hide_without_focus: Bool = false
+  ## Whether every workspace of its output shows it while it is open.
+  everywhere:         Bool = false
+  ## The name of a group. Showing a scratchpad hides the others of its group.
+  group:              Option<Str>
+
+  check (self.width == none) == (self.height == none) : "`width` and `height` belong together"
 }
 
 type ModKey = super | alt

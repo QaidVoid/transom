@@ -107,7 +107,7 @@ use crate::{
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
     power::Power,
-    presses::{Attention, Presses},
+    presses::{Attention, Presses, Purpose},
     progress::{self, Overlooked},
     recovery::Recovery,
     relations,
@@ -301,14 +301,20 @@ impl Compositor {
 
     /// Makes a token that gives a program the focus, for one that is about to
     /// start.
-    pub(crate) fn make_token(&mut self) -> String {
-        self.state.make_token()
+    pub(crate) fn make_token(&mut self, purpose: Option<Purpose>) -> String {
+        self.state.make_token(purpose)
     }
 
     /// Notes that a program was started, which leads a process group of its own.
-    /// Its windows belong to the workspace with this number, if there is one.
-    pub(crate) fn started(&mut self, program: Pid, workspace: Option<u32>) {
-        self.state.presses.started(program, workspace);
+    pub(crate) fn started(&mut self, program: Pid, purpose: Option<Purpose>) {
+        self.state.presses.started(program, purpose);
+    }
+
+    /// Notes that a program ended or could not be started.
+    pub(crate) fn program_ended(&mut self, purpose: Option<Purpose>, is_success: bool) {
+        if let Some(Purpose::Scratchpad(number)) = purpose {
+            self.state.windows.start_ended(number, is_success);
+        }
     }
 
     /// Adds the client at the other end of `stream`, which comes from `source`.
@@ -320,13 +326,13 @@ impl Compositor {
         self.connect_for(stream, source, None)
     }
 
-    /// Adds a client like [`connect`](Self::connect). Its windows belong to the
-    /// workspace with this number, if there is one.
+    /// Adds a client like [`connect`](Self::connect), whose program was started for
+    /// something.
     pub(crate) fn connect_for(
         &mut self,
         stream: UnixStream,
         source: Source,
-        workspace: Option<u32>,
+        purpose: Option<Purpose>,
     ) -> io::Result<()> {
         let client = ClientState {
             compositor: CompositorClientState::default(),
@@ -339,7 +345,7 @@ impl Compositor {
         let line = stream.try_clone()?;
         let client = handle.insert_client(stream, Arc::new(client))?;
         self.lines.add(&client, line);
-        self.state.presses.connected(&client, &handle, workspace);
+        self.state.presses.connected(&client, &handle, purpose);
         Ok(())
     }
 
@@ -507,9 +513,9 @@ impl Compositor {
         self.state.release_keys(now);
     }
 
-    /// What binds and workspaces wanted to be started since the last call. What
-    /// is for a workspace comes with the number of that.
-    pub(crate) fn take_starts(&mut self) -> Vec<(Start, Option<u32>)> {
+    /// What binds, workspaces and scratchpads wanted to be started since the last
+    /// call.
+    pub(crate) fn take_starts(&mut self) -> Vec<(Start, Option<Purpose>)> {
         std::mem::take(&mut self.state.starts)
     }
 
@@ -521,8 +527,25 @@ impl Compositor {
         };
         for number in self.state.windows.first_uses() {
             let names = config.workspace_startup.get(&number).into_iter().flatten();
-            let starts = names.map(|name| (Start::Program(name.clone()), Some(number)));
+            let purpose = Some(Purpose::Workspace(number));
+            let starts = names.map(|name| (Start::Program(name.clone()), purpose));
             self.state.starts.extend(starts);
+        }
+    }
+
+    /// Starts the programs of the scratchpads that were shown without a window.
+    fn begin_scratchpads(&mut self) {
+        for (name, number) in self.state.windows.take_starts() {
+            let config = self.config.as_ref();
+            let program = config.and_then(|config| config.scratchpad_programs.get(&name));
+            match program {
+                Some(program) => {
+                    let start = Start::Program(program.clone());
+                    let purpose = Some(Purpose::Scratchpad(number));
+                    self.state.starts.push((start, purpose));
+                }
+                None => self.state.windows.start_ended(number, false),
+            }
         }
     }
 
@@ -630,6 +653,7 @@ impl Compositor {
             self.state.screens.iter_mut().for_each(Screen::change);
         }
         self.begin_workspaces();
+        self.begin_scratchpads();
         self.state.follow_ui(now);
         self.state.check_drag();
         self.state.focus_keyboard();
@@ -1011,8 +1035,8 @@ pub(crate) struct State {
     pub(crate) carried: Option<Carried>,
     pub(crate) display: DisplayHandle,
     pub(crate) inhibitors: KeyboardShortcutsInhibitState,
-    /// What binds want to be started.
-    pub(crate) starts: Vec<(Start, Option<u32>)>,
+    /// What has to be started, and what for.
+    pub(crate) starts: Vec<(Start, Option<Purpose>)>,
     /// The number of the terminal that the user wants to see.
     pub(crate) terminal: Option<i32>,
     pub(crate) ui: Ui,

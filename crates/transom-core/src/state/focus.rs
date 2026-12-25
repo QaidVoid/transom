@@ -118,6 +118,7 @@ impl State {
         self.set_state(id, WindowState::Minimized, Switch::Off, changes);
         if self.is_stowed(id) {
             self.open_scratchpad(id, self.current_workspace(), changes);
+            self.select(self.root(id), changes);
         }
         if self.windows[&id].accepts_focus {
             self.select(id, changes);

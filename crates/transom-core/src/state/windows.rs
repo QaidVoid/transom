@@ -72,6 +72,7 @@ impl State {
             natural: new.size,
             has_own_placement: new.floating.is_some(),
             was_tiled: false,
+            was_unpinned: false,
             opened_fixed: new.limits.is_fixed(),
             pointer: new.pointer,
             found_spot: None,

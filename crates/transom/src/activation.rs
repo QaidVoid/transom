@@ -13,7 +13,7 @@ use smithay::{
     },
 };
 
-use crate::compositor::State;
+use crate::{compositor::State, presses::Purpose};
 
 /// How long after a key or a button a client can make a valid token of it.
 const RECENT: Duration = Duration::from_secs(5);
@@ -34,6 +34,8 @@ struct Origin {
     /// The moment of the key or button that it comes from. Without one, it was
     /// never valid.
     press: Option<u64>,
+    /// What the program was started for that got it from the compositor.
+    purpose: Option<Purpose>,
     is_used: AtomicBool,
 }
 
@@ -42,6 +44,7 @@ impl Origin {
         Self {
             made,
             press,
+            purpose: None,
             is_used: AtomicBool::new(false),
         }
     }
@@ -63,10 +66,13 @@ fn origin(data: &XdgActivationTokenData) -> Option<&Origin> {
 
 impl State {
     /// Makes a token for a program that is about to start.
-    pub(crate) fn make_token(&mut self) -> String {
+    pub(crate) fn make_token(&mut self, purpose: Option<Purpose>) -> String {
         let now = self.windows.now();
         self.forget_tokens(now);
-        let origin = Origin::new(now, Some(self.presses.tick()));
+        let origin = Origin {
+            purpose,
+            ..Origin::new(now, Some(self.presses.tick()))
+        };
         let data = XdgActivationTokenData::default();
         data.user_data.insert_if_missing_threadsafe(|| origin);
         let (token, _) = self.activation.create_external_token(data);
@@ -115,7 +121,12 @@ impl XdgActivationHandler for State {
     ) {
         let now = self.windows.now();
         if let Some(origin) = origin(&data) {
-            self.windows.activate(&surface, origin.redeem(now));
+            let press = origin.redeem(now);
+            let start = match origin.purpose.filter(|_| press.is_some()) {
+                Some(Purpose::Scratchpad(number)) => Some(number),
+                _ => None,
+            };
+            self.windows.activate(&surface, press, start);
         }
     }
 }

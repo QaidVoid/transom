@@ -23,6 +23,7 @@ use crate::{
     memory::Memory,
     modes::Offer,
     monitors::Head,
+    presses::Purpose,
     trust::Source,
 };
 
@@ -244,7 +245,33 @@ impl Headless {
         let source = Source::Ordinary;
         Ok(self
             .compositor
-            .connect_for(stream, source, Some(workspace))?)
+            .connect_for(stream, source, Some(Purpose::Workspace(workspace)))?)
+    }
+
+    /// Adds a client like [`connect`](Self::connect), as one of the program that
+    /// was started for a scratchpad. `number` is that of the start, which counts
+    /// from 1.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the client cannot be registered.
+    pub fn connect_for_scratchpad(&mut self, stream: UnixStream, number: u64) -> Result<(), Error> {
+        let source = Source::Ordinary;
+        Ok(self
+            .compositor
+            .connect_for(stream, source, Some(Purpose::Scratchpad(number)))?)
+    }
+
+    /// Makes the token that the program gets which is started for a scratchpad.
+    pub fn token_for_scratchpad(&mut self, number: u64) -> String {
+        self.compositor
+            .make_token(Some(Purpose::Scratchpad(number)))
+    }
+
+    /// Notes that the program that was started for a scratchpad ended.
+    pub fn scratchpad_program_ended(&mut self, number: u64, is_success: bool) {
+        self.compositor
+            .program_ended(Some(Purpose::Scratchpad(number)), is_success);
     }
 
     /// Uses another configuration.

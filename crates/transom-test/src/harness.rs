@@ -349,6 +349,31 @@ impl Harness {
         self.add(ours)
     }
 
+    /// Connects a new client of the program that was started for a scratchpad.
+    /// `number` is that of the start, which counts from 1.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the client cannot connect.
+    pub fn connect_for_scratchpad(&mut self, number: u64) -> ClientId {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
+        self.compositor
+            .connect_for_scratchpad(theirs, number)
+            .expect("the compositor accepts a client");
+        self.add(ours)
+    }
+
+    /// The token that the program got which was started for a scratchpad.
+    pub fn token_for_scratchpad(&mut self, number: u64) -> String {
+        self.compositor.token_for_scratchpad(number)
+    }
+
+    /// Lets the program end that was started for a scratchpad.
+    pub fn end_scratchpad_program(&mut self, number: u64, is_success: bool) {
+        self.compositor.scratchpad_program_ended(number, is_success);
+        self.settle();
+    }
+
     /// Connects a new client that knows the protocols for windows and panels only
     /// up to this version.
     ///

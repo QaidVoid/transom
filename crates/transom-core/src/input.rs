@@ -1,5 +1,7 @@
 //! What enters the model, and what comes out of it.
 
+use std::collections::BTreeMap;
+
 use std::collections::BTreeSet;
 
 use crate::{
@@ -92,6 +94,8 @@ pub enum Input {
         /// The window that it brought, or none when it failed or took too
         /// long.
         window: Option<WindowId>,
+        /// Whether the window gets the focus when it is shown.
+        select: bool,
     },
     /// The pointer is over something else than before, or a button was
     /// pressed.
@@ -498,6 +502,24 @@ pub struct Settings {
     pub tile: TileSettings,
     /// The settings of floating windows.
     pub floating: FloatingSettings,
+    /// The settings of scratchpads, by name. One without any can be used too.
+    pub scratchpads: BTreeMap<String, ScratchpadSettings>,
+}
+
+/// The settings of a scratchpad.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScratchpadSettings {
+    /// Whether it has a program that can be started.
+    pub has_program: bool,
+    /// Where its window is shown. Without one, a window that comes in keeps its
+    /// place, and one that was started for it opens in the center.
+    pub spot: Option<Spot>,
+    /// Whether it hides when another window gets the focus.
+    pub hides_without_focus: bool,
+    /// Whether every workspace of its output shows it while it is open.
+    pub is_everywhere: bool,
+    /// The name of a group. Opening it hides the others of the same group.
+    pub group: Option<String>,
 }
 
 impl Default for Settings {
@@ -512,6 +534,7 @@ impl Default for Settings {
             scroller: ScrollerSettings::default(),
             tile: TileSettings::default(),
             floating: FloatingSettings::default(),
+            scratchpads: BTreeMap::new(),
         }
     }
 }
@@ -602,6 +625,9 @@ pub enum Refusal {
     /// The scratchpad has another window.
     #[error("the scratchpad {0:?} has another window")]
     ScratchpadTaken(String),
+    /// The scratchpad has no window, and no program that could bring one.
+    #[error("the scratchpad {0:?} has no window and no program")]
+    NothingToStart(String),
     /// The start of a program is over, or a newer one took its place.
     #[error("this start is over")]
     StartIsOver,

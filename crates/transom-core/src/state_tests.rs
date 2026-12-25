@@ -5,8 +5,8 @@ use crate::layout::Layout;
 use crate::{
     Action, ActionKind, Allowed, Change, Changes, Direction, FixedWorkspace, FloatCommand, Gaps,
     Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId, OutputIdentity,
-    OutputRef, Permissions, Pin, Plan, Rect, Refusal, Settings, Size, Step, Switch, ViewChange,
-    WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId, WorkspaceRef,
+    OutputRef, Permissions, Pin, Plan, Rect, Refusal, ScratchpadSettings, Settings, Size, Step,
+    Switch, ViewChange, WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId, WorkspaceRef,
 };
 
 /// A state that is checked after every input.
@@ -946,6 +946,14 @@ fn every_action(output: OutputId, window: WindowId) -> Vec<Action> {
 #[test]
 fn an_action_needs_its_permission_and_that_of_the_workspace() {
     let mut desk = Desk::with_fixed(&[1, 2]);
+    let notes = ScratchpadSettings {
+        has_program: true,
+        ..ScratchpadSettings::default()
+    };
+    desk.apply(Input::Configured(Settings {
+        scratchpads: [("notes".into(), notes)].into(),
+        ..desk.state.settings.clone()
+    }));
     let output = desk.plug("A");
     let window = desk.open();
     let actions = every_action(output, window);

@@ -66,7 +66,9 @@ impl State {
                 window.home = home.unwrap_or(window.home);
             }
         }
-        self.window_mut(root).pin = pin;
+        let window = self.window_mut(root);
+        window.pin = pin;
+        window.was_unpinned = false;
         let window = &self.windows[&root];
         let (home, at) = (window.home, window.at);
         match (&window.pin, &window.scratchpad) {
