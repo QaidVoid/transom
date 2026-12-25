@@ -364,6 +364,23 @@ fn a_menu_without_a_reason_is_refused() {
 }
 
 #[test]
+fn a_submenu_needs_no_click_of_its_own() {
+    let (mut harness, [(client, window), _]) = halves("submenu", "");
+    click(&mut harness, 10.0, 10.0);
+    let first = pop_menu(&mut harness, client, Place::Main(window), menu(20, 20));
+    let second = pop(
+        &mut harness,
+        client,
+        Place::Popup(first),
+        menu(40, 5),
+        Some(0),
+    );
+    assert!(!harness[client].is_dismissed(second));
+    let focus = harness[client].keyboard_focus();
+    assert_eq!(focus, Some(Place::Popup(second)));
+}
+
+#[test]
 fn a_menu_opens_with_a_key_too() {
     let (mut harness, [left, _]) = halves("key", "");
     click(&mut harness, 10.0, 10.0);

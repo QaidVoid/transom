@@ -368,7 +368,8 @@ impl State {
     }
 
     /// Lets a popup have the keyboard and close with a click elsewhere, when
-    /// its client asks for that because of something that the user did.
+    /// its client asks for that because of something that the user did. A
+    /// popup of the topmost one with a grab needs no reason of its own.
     pub(crate) fn grab_popup(&mut self, surface: &PopupSurface, serial: Serial) {
         let surface = surface.wl_surface();
         let Some(popup) = self.popups.find(surface) else {
@@ -389,7 +390,8 @@ impl State {
         let may_focus =
             self.holder() == Some(&popup.host) || (is_free && self.layers.is_panel(&popup.host));
         let may_focus = may_focus && self.lock.is_open();
-        if !is_on_top || !may_focus || !self.presses.has(serial, client.as_ref()) {
+        let has_reason = !is_first || self.presses.has(serial, client.as_ref());
+        if !is_on_top || !may_focus || !has_reason {
             debug!("a popup without a reason was refused");
             self.dismiss_popups(|popup| popup.surface.wl_surface() == surface);
             return;
