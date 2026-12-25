@@ -1,6 +1,7 @@
 import type { LanguageRegistration } from 'shiki'
 import { defineConfig } from 'vitepress'
 
+import '../reference'
 import grammar from './stav.tmLanguage.json'
 
 const stav = { ...grammar, name: 'stav' } as unknown as LanguageRegistration

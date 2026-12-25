@@ -1,7 +1,9 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+
 type Field = { name: string; type: string; usual: string; block: string; text: string }
 type Item = { name: string; kind: 'struct' | 'choice'; text: string; fields: Field[] }
 
-const source = await Bun.file(new URL('../crates/transom-config/src/prelude.stav', import.meta.url)).text()
+const source = readFileSync(new URL('../crates/transom-config/src/prelude.stav', import.meta.url), 'utf8')
 
 const isOpen = (text: string) => (text.match(/[([{]/g) ?? []).length > (text.match(/[)\]}]/g) ?? []).length
 
@@ -143,5 +145,5 @@ const pages: [string, string, string, Item[]][] = [
 for (const [file, title, text, list] of pages) {
   const sections = list.map((item) => section(item, place))
   const page = [`# ${title}`, text, ...sections].join('\n\n')
-  await Bun.write(new URL(`reference/${file}.md`, import.meta.url), `${page}\n`)
+  writeFileSync(new URL(`reference/${file}.md`, import.meta.url), `${page}\n`)
 }
