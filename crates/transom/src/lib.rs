@@ -57,6 +57,7 @@ mod suggestions;
 mod surface;
 mod switching;
 mod targets;
+mod taskbars;
 pub mod terminal;
 mod transaction;
 pub mod trust;

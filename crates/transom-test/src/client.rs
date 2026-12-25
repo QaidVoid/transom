@@ -93,7 +93,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
     clipboard::Selections, constraints::Holds, input_method::Texts, keyboard::Keyboard,
-    outputs::Outputs, pointer::Pointer, relations::Relations, virtual_input::VirtualDevices,
+    outputs::Outputs, pointer::Pointer, relations::Relations, taskbar::Taskbar,
+    virtual_input::VirtualDevices,
 };
 
 /// Identifies a window of a [`Client`].
@@ -512,6 +513,21 @@ impl Client {
         self.paint(window, (0, 0), (width, height), color);
     }
 
+    /// Binds something that the compositor offers.
+    pub(crate) fn bind_offer<T>(&self, version: u32) -> T
+    where
+        T: Proxy + 'static,
+        State: Dispatch<T, ()>,
+    {
+        let interface = T::interface().name;
+        let mut offers = self.state.offers.iter();
+        let offer = offers.find(|offer| offer.interface == interface);
+        let offer = offer.unwrap_or_else(|| panic!("the compositor does not offer {interface}"));
+        let registry = self.state.registry.as_ref();
+        let registry = registry.expect("the client has the registry");
+        registry.bind(offer.name, version, &self.queue.handle(), ())
+    }
+
     /// Fills a window like [`draw`](Self::draw), but tells the compositor that
     /// only one part changed, as a careless client does.
     ///
@@ -754,7 +770,12 @@ impl Client {
         compositor.create_region(&self.queue.handle(), ())
     }
 
-    pub(crate) fn seat(&self) -> &WlSeat {
+    /// The seat of the user, for requests that name one.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor offers none.
+    pub fn seat(&self) -> &WlSeat {
         bound(&self.state.globals.seat)
     }
 
@@ -1419,6 +1440,7 @@ pub(crate) struct State {
     pub(crate) virtual_devices: VirtualDevices,
     pub(crate) texts: Texts,
     pub(crate) relations: Relations,
+    pub(crate) taskbar: Taskbar,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this

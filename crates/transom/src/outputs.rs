@@ -2,7 +2,7 @@
 
 use smithay::{
     output::Output,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     wayland::{
         compositor::{
             SurfaceData, TraversalAction, send_surface_state, with_surface_tree_downward,
@@ -139,6 +139,10 @@ impl State {
     }
 }
 
-impl OutputHandler for State {}
+impl OutputHandler for State {
+    fn output_bound(&mut self, output: Output, object: WlOutput) {
+        self.taskbars.output_bound(&output, &object);
+    }
+}
 
 impl FractionalScaleHandler for State {}

@@ -146,7 +146,8 @@ impl Headless {
         let event_loop = EventLoop::try_new()?;
         let memory = Memory::new(device)?;
         let backend = Backend::Headless(Box::new(memory));
-        let compositor = Compositor::new(backend, event_loop.handle(), Duration::ZERO)?;
+        let mut compositor = Compositor::new(backend, event_loop.handle(), Duration::ZERO)?;
+        compositor.has_audience = true;
         Ok(Self {
             event_loop,
             compositor,
@@ -283,10 +284,9 @@ impl Headless {
         self.compositor.act(action, origin);
     }
 
-    /// The state that other programs see, when it may be another one than
-    /// `last`.
-    pub fn news(&mut self, last: Option<&State>) -> Option<State> {
-        self.compositor.news(last)
+    /// The state that other programs know, once there was a first turn.
+    pub fn known(&self) -> Option<&State> {
+        self.compositor.known.as_deref()
     }
 
     /// The state that other programs would see if they looked now.

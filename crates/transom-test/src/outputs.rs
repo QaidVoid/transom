@@ -105,6 +105,14 @@ impl Outputs {
 }
 
 impl Client {
+    /// Binds the first output once more. It gets the last place in the list.
+    pub fn bind_output_again(&mut self) {
+        let output = self.bind_offer(3);
+        let outputs = &mut self.state_mut().outputs;
+        outputs.names.push(outputs.names[0]);
+        outputs.list.push(output);
+    }
+
     /// The outputs that a surface is on, by their places in the order in which
     /// they were added.
     pub fn outputs_of(&self, place: Place) -> Vec<usize> {

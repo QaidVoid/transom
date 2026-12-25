@@ -23,6 +23,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::{
         compositor::{Barrier, SurfaceData, with_states},
+        foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListState},
         shell::xdg::{
             ShellClient, SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData,
             dialog::ToplevelDialogHint,
@@ -43,7 +44,7 @@ use transom_core::{
 use transom_ipc as ipc;
 
 use crate::{
-    compositor::attention,
+    compositor::{State, attention},
     pace,
     render::{self, Element},
     scene::{self, Frame, Ghost, Scene, Shown, Space, View},
@@ -142,6 +143,11 @@ struct Window {
     is_leaving: bool,
     /// Whether the protocol wants a configure even when nothing changed.
     is_waiting: bool,
+    /// What stands for the window in the list from which programs choose what to
+    /// record.
+    entry: Option<ForeignToplevelHandle>,
+    /// Whether the entry says what is true.
+    is_listed: bool,
     /// Whether the client asks who draws the edges, and whom it wants to.
     decoration: Option<Option<Mode>>,
     frame: Frame,
@@ -292,6 +298,8 @@ impl Windows {
             is_led: false,
             is_leaving: false,
             is_waiting: false,
+            entry: None,
+            is_listed: false,
             decoration: None,
             frame: Frame::new(UNFOCUSED),
         });
@@ -301,7 +309,10 @@ impl Windows {
     pub(crate) fn remove(&mut self, toplevel: &ToplevelSurface) {
         if let Some(index) = self.position(toplevel.wl_surface()) {
             self.unmap(index);
-            self.list.remove(index);
+            let window = self.list.remove(index);
+            if let Some(entry) = window.entry {
+                entry.send_closed();
+            }
         }
     }
 
@@ -363,9 +374,37 @@ impl Windows {
         self.scene.is_covered(output)
     }
 
+    /// The open window that other programs know by this number.
+    pub(crate) fn with_number(&self, number: u64) -> Option<WindowId> {
+        let mut ids = self.list.iter().filter_map(|window| window.id);
+        ids.find(|id| id.number() == number)
+    }
+
     /// How many configurations were loaded.
     pub(crate) fn generation(&self) -> u32 {
         self.generation
+    }
+
+    /// Keeps the list of windows up to date from which programs choose what to
+    /// record.
+    pub(crate) fn list_for_others(&mut self, list: &mut ForeignToplevelListState) {
+        for window in &mut self.list {
+            if window.id.is_none() {
+                if let Some(entry) = window.entry.take() {
+                    list.remove_toplevel(&entry);
+                }
+                window.is_listed = false;
+            } else if !std::mem::replace(&mut window.is_listed, true) {
+                with_texts(&window.toplevel, |[app_id, title, _]| match &window.entry {
+                    None => window.entry = Some(list.new_toplevel::<State>(title, app_id)),
+                    Some(entry) => {
+                        entry.send_title(title);
+                        entry.send_app_id(app_id);
+                        entry.send_done();
+                    }
+                });
+            }
+        }
     }
 
     /// What other programs may know about the open windows.
@@ -598,6 +637,7 @@ impl Windows {
     pub(crate) fn renamed(&mut self, toplevel: &ToplevelSurface) {
         self.has_news = true;
         if let Some(index) = self.position(toplevel.wl_surface()) {
+            self.list[index].is_listed = false;
             self.identify(index);
         }
     }

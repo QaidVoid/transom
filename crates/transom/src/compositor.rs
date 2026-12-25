@@ -107,6 +107,7 @@ use crate::{
     render::{self, DrawError, Element, Picture},
     screen::Screen,
     switching::OutputPicture,
+    taskbars::Taskbars,
     trust::{self, Pass, Source, Trust},
     ui::Ui,
     virtual_input::{self, Doer, VirtualKeyboards},
@@ -143,6 +144,10 @@ pub struct Compositor {
     pub(crate) config: Option<Config>,
     /// What is wrong in the files of the configuration as they are now.
     pub(crate) mistakes: Option<String>,
+    /// Whether programs on the socket want to know the state.
+    pub(crate) has_audience: bool,
+    /// The state that other programs know, if any of them wanted to.
+    pub(crate) known: Option<Arc<transom_ipc::State>>,
     pub(crate) state: State,
 }
 
@@ -223,6 +228,7 @@ impl Compositor {
             terminal: None,
             ui: Ui::default(),
             devices: Devices::default(),
+            taskbars: Taskbars::new(&handle),
             has_news: true,
             is_over: false,
         };
@@ -231,6 +237,8 @@ impl Compositor {
             lines: Lines::default(),
             config: None,
             mistakes: None,
+            has_audience: false,
+            known: None,
             state,
         })
     }
@@ -589,8 +597,27 @@ impl Compositor {
             }
             !is_over
         });
+        self.tell_others();
         self.lines.cut(&self.display.handle());
         Ok(())
+    }
+
+    /// Tells other programs what changed, if any of them wants to know.
+    fn tell_others(&mut self) {
+        let state = &mut self.state;
+        state.windows.list_for_others(&mut state.taskbars.names);
+        if self.has_audience || state.taskbars.has_audience() {
+            self.refresh_known();
+            if let Some(known) = &self.known {
+                let State {
+                    taskbars,
+                    screens,
+                    display,
+                    ..
+                } = &mut self.state;
+                taskbars.follow(known, screens, display);
+            }
+        }
     }
 
     /// Shows the changes of the layout that are ready. Returns whether there
@@ -882,6 +909,7 @@ pub(crate) struct State {
     pub(crate) terminal: Option<i32>,
     pub(crate) ui: Ui,
     pub(crate) devices: Devices,
+    pub(crate) taskbars: Taskbars,
     /// Whether other programs may learn something new, apart from windows.
     pub(crate) has_news: bool,
     /// Whether the user wants to end the session.

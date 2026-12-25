@@ -1,6 +1,6 @@
 //! What other programs may know about the session, and what they can do.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use smithay::wayland::shell::wlr_layer::Layer;
 use transom_config::{Bind, Command, Config, DeviceKind, Start};
@@ -33,17 +33,22 @@ pub(crate) enum Impossible {
 }
 
 impl Compositor {
-    /// The state of the session, when it may be another one than `last`.
-    pub fn news(&mut self, last: Option<&ipc::State>) -> Option<ipc::State> {
+    /// Updates what other programs know when it may have changed.
+    pub(crate) fn refresh_known(&mut self) {
         let state = &mut self.state;
         let has_news = std::mem::take(&mut state.has_news)
             | std::mem::take(&mut state.windows.has_news)
-            | last.is_none_or(|last| {
+            | self.known.as_ref().is_none_or(|known| {
                 let (active, mode) = state.keyboard.present();
-                last.keyboard.active != active || last.keyboard.mode.as_deref() != mode
+                known.keyboard.active != active || known.keyboard.mode.as_deref() != mode
             });
-        let next = has_news.then(|| self.describe())?;
-        (last != Some(&next)).then_some(next)
+        if !has_news {
+            return;
+        }
+        let next = self.describe();
+        if self.known.as_deref() != Some(&next) {
+            self.known = Some(Arc::new(next));
+        }
     }
 
     /// The state of the session.
@@ -286,10 +291,8 @@ impl Compositor {
         action.check()?;
         let mut command = Command::from(action);
         if let Some(number) = window {
-            let mut windows = self.state.windows.model.windows();
-            let (id, _) = windows
-                .find(|(id, _)| id.number() == number)
-                .ok_or(Impossible::NoWindow(number))?;
+            let id = self.state.windows.with_number(number);
+            let id = id.ok_or(Impossible::NoWindow(number))?;
             let Command::Model(action) = command else {
                 return Err(Impossible::NotAboutWindow);
             };

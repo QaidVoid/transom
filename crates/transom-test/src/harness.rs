@@ -390,10 +390,9 @@ impl Harness {
                 break;
             }
         }
-        if let Some(state) = self.compositor.news(Some(&self.known)) {
-            for event in self.known.changes(&state) {
-                self.known.apply(event);
-            }
+        let state = self.compositor.known().expect("there was a turn");
+        for event in self.known.changes(state) {
+            self.known.apply(event);
         }
         assert_eq!(
             self.known,

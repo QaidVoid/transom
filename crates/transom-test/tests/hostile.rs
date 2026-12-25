@@ -46,8 +46,8 @@ fn open(harness: &mut Harness) -> (ClientId, Window) {
 fn check(harness: &mut Harness, (client, window): (ClientId, Window)) {
     harness.advance(Duration::from_secs(30));
     harness.point(150.0, 100.0);
-    draw(harness, (client, window));
     harness.act(Action::FocusWindow(WindowRef::Last));
+    draw(harness, (client, window));
     harness.show();
     assert_eq!(harness[client].keyboard_focus(), Some(Place::Main(window)));
     harness[client].take_typed();

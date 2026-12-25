@@ -18,6 +18,7 @@ mod keyboard;
 mod outputs;
 mod pointer;
 mod relations;
+mod taskbar;
 mod virtual_input;
 
 pub use any::any;
@@ -34,6 +35,7 @@ pub use input_method::{Field, MethodEvent};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};
 pub use relations::ForeignParent;
+pub use taskbar::{ListedWindow, ListedWorkspace, NamedWindow, WorkspaceGroup};
 pub use transom::gl::Device;
 pub use transom::headless::{
     Counts, Fate, Picture, Scroll, ScrollAxis, ScrollSource, VirtualMonitor, VirtualOutput,

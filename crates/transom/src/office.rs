@@ -30,9 +30,8 @@ pub(crate) struct Office {
     bell: Bell,
     /// Reads the configuration, until that is not possible any more.
     reader: JoinHandle<()>,
-    has_audience: bool,
     /// What the programs know.
-    state: Option<Arc<State>>,
+    told: Option<Arc<State>>,
     /// The answers that are given after the changes that belong to them.
     answers: Vec<(ConnectionId, Result<Answer, String>)>,
     /// Those who wait until the configuration was read.
@@ -68,8 +67,7 @@ impl Office {
             server,
             bell,
             reader,
-            has_audience: false,
-            state: None,
+            told: None,
             answers: Vec::new(),
             waiting: Vec::new(),
             picking: Vec::new(),
@@ -81,8 +79,8 @@ impl Office {
     pub(crate) fn take(&mut self, call: Call, compositor: &mut Compositor, now: Duration) {
         let (id, question) = match call {
             Call::Audience(has_audience) => {
-                self.has_audience = has_audience;
-                self.state = None;
+                compositor.has_audience = has_audience;
+                self.told = None;
                 return;
             }
             Call::Left(id) => {
@@ -145,12 +143,12 @@ impl Office {
         let Some(server) = &self.server else {
             return;
         };
-        if self.has_audience
-            && let Some(state) = compositor.news(self.state.as_deref())
+        if compositor.has_audience
+            && let Some(state) = &compositor.known
+            && !self.told.as_ref().is_some_and(|it| Arc::ptr_eq(it, state))
         {
-            let state = Arc::new(state);
-            self.state = Some(state.clone());
-            server.publish(state);
+            self.told = Some(state.clone());
+            server.publish(state.clone());
         }
         if let Some(window) = compositor.take_pick() {
             let window = window.ok_or("no window was picked");
