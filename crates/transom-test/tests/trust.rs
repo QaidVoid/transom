@@ -9,7 +9,9 @@ use std::{
 };
 
 use transom_config::{Config, Program, Protocol, SandboxGrant};
-use transom_test::{ClientId, Harness, Source, VirtualOutput};
+use transom_test::{
+    ClientId, Edges, Harness, KeyboardInteractivity, Layer, PanelWish, Source, VirtualOutput,
+};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
     position: (0, 0),
@@ -61,6 +63,17 @@ fn sandbox(engine: Option<&str>, app_id: Option<&str>) -> Source {
     }
 }
 
+/// A panel along the upper edge.
+const BAR: PanelWish = PanelWish {
+    layer: Layer::Top,
+    size: (0, 10),
+    edges: Edges::Top.union(Edges::Left).union(Edges::Right),
+    zone: 0,
+    zone_edge: None,
+    margins: [0; 4],
+    keyboard: KeyboardInteractivity::None,
+};
+
 /// A strict configuration, in which each protocol is granted to the program and
 /// to the sandboxed application with its name.
 fn strict() -> Config {
@@ -107,6 +120,7 @@ fn globals_of(protocol: Protocol) -> BTreeSet<String> {
 fn ordinary_programs_may_do_everything_unless_the_rules_are_strict() {
     let mut harness = Harness::new(OUTPUT);
     assert_eq!(privileged(&mut harness, Source::Ordinary), all_privileged());
+    let mut harness = Harness::new(OUTPUT);
     harness.configure(&strict());
     assert_eq!(privileged(&mut harness, Source::Ordinary), BTreeSet::new());
 }
@@ -222,4 +236,28 @@ fn a_program_cannot_open_sandboxes_without_end() {
     drop(ends);
     open(300);
     assert!(open(301).is_some());
+}
+
+#[test]
+fn a_client_that_loses_the_permission_for_what_it_uses_is_disconnected() {
+    let mut harness = Harness::new(OUTPUT);
+    harness.configure(&strict());
+    let user = harness.connect_from(sandbox(Some("engine"), Some("LayerShell")));
+    let other = harness.connect_from(sandbox(Some("engine"), Some("DataControl")));
+    let panel = harness[user].open_panel(None, BAR);
+    harness.settle();
+    assert!(harness[user].panel_size(panel).is_some());
+
+    harness.configure(&strict());
+    harness.settle();
+    assert!(!harness[user].is_lost());
+
+    harness[user].expect_to_be_lost();
+    let mut config = strict();
+    let grants = &mut config.sandbox_grants;
+    grants.retain(|grant| grant.app_id != "LayerShell");
+    harness.configure(&config);
+    harness.settle();
+    assert!(harness[user].is_lost());
+    assert!(!harness[other].is_lost());
 }

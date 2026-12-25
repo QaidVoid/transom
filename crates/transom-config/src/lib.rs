@@ -25,7 +25,7 @@ pub use cursor::Cursor;
 pub use dragging::Dragging;
 pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};
-pub use load::{Invalid, load};
+pub use load::{Invalid, load, load_with};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};
 pub use outputs::{Gpu, OutputChange, OutputMode, OutputPosition, OutputSettings, Turn};
 pub use rules::{Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};

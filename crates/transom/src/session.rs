@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     env, io,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     thread,
     time::Duration,
 };
@@ -41,6 +41,7 @@ use crate::{
     report, socket,
     terminal::{self, OpenError},
     trust::Source,
+    watch::{self, Reading},
 };
 
 /// The output of a session without a display.
@@ -152,12 +153,21 @@ pub fn run(options: Options) -> Result<(), Error> {
         "started"
     );
 
-    let mut config = None;
+    let (sender, readings) = channel::channel();
+    let path = options.config;
+    thread::Builder::new()
+        .name("config".into())
+        .spawn(move || follow(path.as_deref(), &sender))?;
+    let mut first = None;
     let mut seat = None;
     let mut compositor = match options.show {
         Show::OnMonitors => {
-            let config = &*config.insert(read_config(options.config.as_deref()));
-            let (compositor, session) = terminal::open(&handle, config)?;
+            let reading = readings.recv().unwrap_or(Reading::Missing);
+            let config = match first.insert(reading) {
+                Reading::Good(config) => config.clone(),
+                Reading::Bad(_) | Reading::Missing => Box::default(),
+            };
+            let (compositor, session) = terminal::open(&handle, &config)?;
             seat = Some(session);
             compositor
         }
@@ -186,16 +196,19 @@ pub fn run(options: Options) -> Result<(), Error> {
         Ok(PostAction::Continue)
     })?;
     let programs = Rc::new(RefCell::new(Programs::new(name, files, handle.clone())));
-    let sender = follow_config(&handle, programs.clone(), options.command)?;
-    match config {
-        Some(config) => send(&sender, config),
-        None => {
-            let path = options.config;
-            thread::Builder::new()
-                .name("config".into())
-                .spawn(move || send(&sender, read_config(path.as_deref())))?;
-        }
+    let mut settings = Settings {
+        programs: Rc::downgrade(&programs),
+        command: Some(options.command),
+        is_started: false,
+    };
+    if let Some(reading) = first {
+        settings.apply(&mut compositor, reading);
     }
+    insert(&handle, readings, move |event, (), compositor| {
+        if let Event::Msg(reading) = event {
+            settings.apply(compositor, reading);
+        }
+    })?;
 
     let mut alarm = Alarm { handle, set: None };
     let mut result = Ok(());
@@ -317,49 +330,83 @@ fn stop_after(limit: Duration, stop: LoopSignal) -> io::Result<()> {
     Ok(())
 }
 
-/// Uses the configurations that arrive, and starts the programs with the first
-/// one.
-fn follow_config(
-    handle: &LoopHandle<'static, Compositor>,
-    programs: Rc<RefCell<Programs>>,
-    command: Vec<String>,
-) -> Result<channel::Sender<Config>, Error> {
-    let (sender, receiver) = channel::channel();
-    insert(handle, receiver, move |event, (), compositor| {
-        let Event::Msg(config) = event else {
-            return;
-        };
-        compositor.configure(&config, now());
-        let theme = compositor.cursor_theme();
-        programs.borrow_mut().configure(&config, theme);
-        let programs = programs.borrow();
-        for name in &config.startup {
-            programs.start_named(compositor, name);
+/// Reads the configuration on a thread of its own, again after each change.
+fn follow(path: Option<&Path>, sender: &channel::Sender<Reading>) {
+    let tell = |reading| sender.send(reading).is_ok();
+    match path {
+        Some(path) => watch::follow(path, tell),
+        None => {
+            tell(Reading::Missing);
         }
-        programs.start(compositor, &command);
-    })?;
-    Ok(sender)
-}
-
-fn send(sender: &channel::Sender<Config>, config: Config) {
-    if sender.send(config).is_err() {
-        warn!("the session ended before its configuration was loaded");
     }
 }
 
-/// Reads the configuration. The built-in one takes its place when it does not
-/// exist or has mistakes.
-fn read_config(path: Option<&Path>) -> Config {
-    let Some(path) = path.filter(|path| exists(path)) else {
-        info!("there is no configuration, so the built-in one is used");
-        return Config::default();
-    };
-    transom_config::load(path).unwrap_or_else(|error| {
-        error!("the configuration has mistakes, so the built-in one is used\n{error}");
-        Config::default()
-    })
+/// Uses the configurations that arrive.
+///
+/// This belongs to the event loop, which the programs hold on to. They cannot
+/// belong to it, because nothing would end with the session then.
+#[derive(Debug)]
+struct Settings {
+    programs: Weak<RefCell<Programs>>,
+    /// The program that starts after those of the configuration, until it is
+    /// started.
+    command: Option<Vec<String>>,
+    /// Whether the programs of the configuration were started.
+    is_started: bool,
 }
 
-fn exists(path: &Path) -> bool {
-    path.try_exists().unwrap_or(true)
+impl Settings {
+    /// Uses what was read, as far as it can be used. A mistake changes nothing.
+    /// At the start, the built-in settings take the place of a configuration
+    /// that is missing or has mistakes.
+    ///
+    /// The programs of the configuration start with the first one that has no
+    /// mistakes.
+    fn apply(&mut self, compositor: &mut Compositor, reading: Reading) {
+        let Some(programs) = self.programs.upgrade() else {
+            return;
+        };
+        let is_first = self.command.is_some();
+        let set = |compositor: &mut Compositor, config: &Config| {
+            compositor.configure(config, now());
+            let theme = compositor.cursor_theme();
+            programs.borrow_mut().configure(config, theme);
+        };
+        match reading {
+            Reading::Good(config) => {
+                info!("the configuration is used");
+                set(compositor, &config);
+                if !std::mem::replace(&mut self.is_started, true) {
+                    let programs = programs.borrow();
+                    for name in &config.startup {
+                        programs.start_named(compositor, name);
+                    }
+                }
+            }
+            Reading::Bad(error) if is_first => {
+                error!("the configuration has mistakes, so the built-in one is used\n{error}");
+                set(compositor, &cautious());
+            }
+            Reading::Bad(error) => {
+                error!("the configuration has mistakes, so nothing changes\n{error}");
+            }
+            Reading::Missing if is_first => {
+                info!("there is no configuration, so the built-in one is used");
+                set(compositor, &Config::default());
+            }
+            Reading::Missing => warn!("the configuration is gone, so nothing changes"),
+        }
+        if let Some(command) = self.command.take() {
+            programs.borrow().start(compositor, &command);
+        }
+    }
+}
+
+/// The built-in settings for somebody whose own ones cannot be read. Nobody
+/// knows whether those protect the privileged protocols, so these do.
+fn cautious() -> Config {
+    Config {
+        strict_protocols: true,
+        ..Config::default()
+    }
 }

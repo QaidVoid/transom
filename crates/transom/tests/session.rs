@@ -362,3 +362,46 @@ fn a_session_without_clients_sleeps() {
     thread::sleep(Duration::from_secs(2));
     assert_eq!(wakeups() - before, 0, "the main thread woke up");
 }
+
+#[test]
+fn a_saved_change_is_used_and_a_mistake_changes_nothing() {
+    let home = Home::new("reload");
+    let program = format!(
+        "programs.once.command = [\"sh\", \"-c\", \"echo x >> {}\"]\nstartup = [\"once\"]\n",
+        home.0.join("starts").display()
+    );
+    let config = home.write("my.stav", &program);
+    let config = config.to_str().expect("the path is text");
+    let _session = home.start(&["--config", config]);
+    let _ = home.line("starts");
+    let socket = home.socket("wayland-1");
+    let has_panels = || {
+        offers(&socket)
+            .iter()
+            .any(|name| name == "zwlr_layer_shell_v1")
+    };
+    assert!(has_panels());
+
+    home.write("my.stav", &format!("{program}strict_protocols = true\n"));
+    wait_for("the new settings", || (!has_panels()).then_some(()));
+    home.write("my.stav", "strict_protocols = maybe\n");
+    wait_for("the mistake in the log", || {
+        home.log("wayland-1")
+            .contains("nothing changes")
+            .then_some(())
+    });
+    assert!(!has_panels());
+    assert_eq!(home.line("starts"), "x");
+}
+
+#[test]
+fn privileged_protocols_are_protected_after_a_mistake_at_the_start() {
+    let home = Home::new("cautious");
+    let config = home.write("my.stav", "strict_protocols = maybe\n");
+    let script = write_to(&home, "a", "started");
+    let config = config.to_str().expect("the path is text");
+    let _session = home.start(&["--config", config, "--", "sh", "-c", &script]);
+    home.line("a");
+    let offers = offers(&home.socket("wayland-1"));
+    assert!(!offers.iter().any(|name| name == "zwlr_layer_shell_v1"));
+}

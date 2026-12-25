@@ -29,7 +29,7 @@ use smithay::{
         },
         wayland_server::{
             Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
-            backend::{ClientData, ClientId, GlobalId},
+            backend::{ClientData, ClientId, DisconnectReason, GlobalId},
             protocol::{
                 wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
             },
@@ -136,6 +136,8 @@ const MONOTONIC: u32 = 1;
 pub struct Compositor {
     display: Display<State>,
     lines: Lines,
+    /// The configuration in use.
+    config: Option<Config>,
     state: State,
 }
 
@@ -218,6 +220,7 @@ impl Compositor {
         Ok(Self {
             display,
             lines: Lines::default(),
+            config: None,
             state,
         })
     }
@@ -293,17 +296,69 @@ impl Compositor {
         Ok(())
     }
 
-    /// Uses another configuration. Until this is called for the first time,
-    /// nobody may use a privileged protocol.
+    /// Uses another configuration. What is the same as before stays untouched.
+    /// Until this is called for the first time, nobody may use a privileged
+    /// protocol.
+    ///
+    /// A client that uses such a protocol without being allowed to any more is
+    /// disconnected.
     pub fn configure(&mut self, config: &Config, now: Duration) {
-        self.state.trust.set(Trust::from(config));
+        let old = self.config.replace(config.clone());
+        let old = old.as_ref();
+        let is_new =
+            |is_same: fn(&Config, &Config) -> bool| old.is_none_or(|old| !is_same(old, config));
+        let trust = Trust::from(config);
+        if old.map(Trust::from).as_ref() != Some(&trust) {
+            self.state.trust.set(trust);
+            self.end_distrusted();
+        }
         self.state.monitors.configure(&config.outputs);
-        self.state.windows.configure(config);
-        self.state.configure_keyboard(config, now);
-        self.state.configure_clipboard(config);
+        if is_new(|old, new| {
+            old.settings == new.settings && old.border == new.border && old.rules == new.rules
+        }) {
+            self.state.windows.configure(config);
+        }
+        if is_new(|old, new| old.keyboard == new.keyboard && old.binds == new.binds) {
+            self.state.configure_keyboard(config, now);
+        }
+        if is_new(|old, new| old.clipboard == new.clipboard) {
+            self.state.configure_clipboard(config);
+        }
         self.state.dragging = config.dragging;
-        self.state.cursor.configure(&config.cursor);
-        self.state.change_cursor();
+        if is_new(|old, new| old.cursor == new.cursor) {
+            self.state.cursor.configure(&config.cursor);
+            self.state.change_cursor();
+        }
+        if old.is_some_and(|old| old.gpu != config.gpu) {
+            info!("another graphics card is used from the next start on");
+        }
+    }
+
+    /// Disconnects the clients that use a protocol which they may not use any
+    /// more.
+    fn end_distrusted(&self) {
+        let handle = self.display.handle();
+        let backend = handle.backend_handle();
+        for id in self.lines.clients() {
+            let Ok(data) = backend.get_client_data(id.clone()) else {
+                continue;
+            };
+            let Some(state) = data.downcast_ref::<ClientState>() else {
+                continue;
+            };
+            let mut misused = None;
+            let looked = backend.with_all_objects_for(id.clone(), |object| {
+                let needed = trust::privilege(object.interface().name);
+                misused = misused.or(needed.filter(|needed| !state.pass.allows(*needed)));
+            });
+            if let Some(protocol) = misused.filter(|_| looked.is_ok()) {
+                warn!(
+                    ?protocol,
+                    "a client lost its permission and is disconnected"
+                );
+                backend.kill_client(id.clone(), DisconnectReason::ConnectionClosed);
+            }
+        }
     }
 
     /// Uses other cursor themes than those of the environment.

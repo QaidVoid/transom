@@ -16,6 +16,11 @@ impl Lines {
         self.list.push((client.id(), line));
     }
 
+    /// All clients that did not end yet, as far as anybody knows.
+    pub(crate) fn clients(&self) -> impl Iterator<Item = &ClientId> {
+        self.list.iter().map(|(id, _)| id)
+    }
+
     /// Cuts the connections of all clients that count as gone.
     ///
     /// A client that breaks a rule outside a request of its own, for example with

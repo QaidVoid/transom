@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use arbtest::arbitrary::{Result, Unstructured};
-use transom_config::Config;
+use transom_config::{Clipboard, Config};
 use transom_core::{Action, LayoutKind, OutputRef, Settings, WorkspaceRef};
 use transom_test::{
     ClientId, Edges, Harness, KeyboardInteractivity, Layer, PanelWish, Sighting, VirtualOutput,
@@ -563,4 +563,33 @@ fn drawing_only_what_changed_looks_the_same_as_drawing_everything() {
     .size_min(1 << 9)
     .size_max(1 << 11)
     .budget_ms(3_000);
+}
+
+#[test]
+fn a_change_of_other_settings_draws_nothing_and_tells_clients_nothing() {
+    let (mut harness, client, window) = red_window();
+    let output = harness.first_output();
+    let config = Config {
+        settings: Settings {
+            layout: LayoutKind::Monocle,
+            ..Settings::default()
+        },
+        border: 0,
+        ..Config::default()
+    };
+    let before = harness.counts(output);
+    let keymaps = harness[client].keymap().1;
+    let configures = harness[client].configures(window).len();
+    harness.configure(&Config {
+        env: [("FLAVOR".to_owned(), "salt".to_owned())].into(),
+        clipboard: Clipboard {
+            has_primary: !config.clipboard.has_primary,
+            ..config.clipboard
+        },
+        ..config
+    });
+    harness.show();
+    assert_eq!(harness.counts(output), before);
+    assert_eq!(harness[client].keymap().1, keymaps);
+    assert_eq!(harness[client].configures(window).len(), configures);
 }

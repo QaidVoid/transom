@@ -55,4 +55,5 @@ mod transaction;
 pub mod trust;
 mod virtual_input;
 mod waits;
+mod watch;
 mod windows;

@@ -1,10 +1,10 @@
 //! Reading, checking and evaluating a configuration.
 
-use std::{fmt, fs, path::Path};
+use std::{borrow::Cow, fmt, fs, path::Path};
 
 use stav::{
-    AttrPath, Diagnostics, FileDiagnostic, Host, ImportRoot, Limits, Loader, MemoryLoader,
-    RootSpec, Severity,
+    AttrPath, Diagnostics, FileDiagnostic, Host, ImportRoot, Limits, LoadError, Loader,
+    MemoryLoader, RelPath, RootSpec, Severity,
 };
 use stav_caps::DiskLoader;
 
@@ -65,8 +65,66 @@ impl Default for Config {
 /// Fails when a file cannot be read, when the configuration has a mistake,
 /// and when it needs more steps or memory than it may use.
 pub fn load(path: &Path) -> Result<Config, Invalid> {
+    load_with(path, |_| {})
+}
+
+/// Loads a configuration like [`load`] does. `visit` gets the path of every
+/// file and directory that matters, before anything is read from it. Some of
+/// them may not exist.
+///
+/// # Errors
+///
+/// Fails under the same conditions as [`load`].
+pub fn load_with(path: &Path, visit: impl Fn(&Path) + 'static) -> Result<Config, Invalid> {
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    evaluate(DiskLoader::default(), &real)
+    let disk = DiskLoader::default();
+    evaluate(Visiting { disk, visit }, &real)
+}
+
+/// Reads files, after it has said which ones.
+struct Visiting<F> {
+    disk: DiskLoader,
+    visit: F,
+}
+
+impl<F: Fn(&Path)> Visiting<F> {
+    fn visit(&self, root: &ImportRoot, file: Option<&RelPath>) {
+        match file {
+            Some(file) => (self.visit)(&root.path().join(file.as_str())),
+            None => (self.visit)(root.path()),
+        }
+    }
+}
+
+impl<F: Fn(&Path)> Loader for Visiting<F> {
+    fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
+        self.disk.std_module(name)
+    }
+
+    fn read(&self, root: &ImportRoot, file: &RelPath) -> Result<String, LoadError> {
+        self.visit(root, Some(file));
+        self.disk.read(root, file)
+    }
+
+    fn read_within(
+        &self,
+        root: &ImportRoot,
+        file: &RelPath,
+        length: usize,
+    ) -> Result<String, LoadError> {
+        self.visit(root, Some(file));
+        self.disk.read_within(root, file, length)
+    }
+
+    fn is_file(&self, root: &ImportRoot, file: &RelPath) -> bool {
+        self.visit(root, Some(file));
+        self.disk.is_file(root, file)
+    }
+
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        self.visit(root, dir);
+        self.disk.list(root, dir)
+    }
 }
 
 fn evaluate(loader: impl Loader + 'static, entry: &Path) -> Result<Config, Invalid> {

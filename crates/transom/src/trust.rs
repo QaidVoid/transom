@@ -68,17 +68,28 @@ fn access(interface: &str) -> Option<Access> {
         | "zxdg_exporter_v2"
         | "zxdg_importer_v2"
         | "zxdg_output_manager_v1" => Access::Everyone,
-        "ext_data_control_manager_v1" | "zwlr_data_control_manager_v1" => {
-            Access::Privileged(Protocol::DataControl)
-        }
-        "wp_security_context_manager_v1" => Access::Privileged(Protocol::SecurityContext),
-        "zwlr_virtual_pointer_manager_v1" | "zwp_virtual_keyboard_manager_v1" => {
-            Access::Privileged(Protocol::VirtualInput)
-        }
-        "zwp_input_method_manager_v2" => Access::Privileged(Protocol::InputMethod),
-        "zwlr_layer_shell_v1" => Access::Privileged(Protocol::LayerShell),
-        _ => return None,
+        _ => Access::Privileged(privilege(interface)?),
     })
+}
+
+/// The beginnings of the names of privileged interfaces. The objects that a
+/// client creates through one of them have the same beginning.
+const PRIVILEGED: [(&str, Protocol); 8] = [
+    ("ext_data_control_", Protocol::DataControl),
+    ("wp_security_context_", Protocol::SecurityContext),
+    ("zwlr_data_control_", Protocol::DataControl),
+    ("zwlr_layer_", Protocol::LayerShell),
+    ("zwlr_virtual_pointer_", Protocol::VirtualInput),
+    ("zwp_input_method_", Protocol::InputMethod),
+    ("zwp_input_popup_surface_", Protocol::InputMethod),
+    ("zwp_virtual_keyboard_", Protocol::VirtualInput),
+];
+
+/// What a client needs for an object with this interface, if that is anything.
+pub(crate) fn privilege(interface: &str) -> Option<Protocol> {
+    let mut known = PRIVILEGED.iter();
+    let (_, protocol) = known.find(|(name, _)| interface.starts_with(name))?;
+    Some(*protocol)
 }
 
 /// What the configuration says about privileged protocols.
@@ -169,11 +180,14 @@ impl Pass {
     pub(crate) fn admits(&self, interface: &str) -> bool {
         match access(interface) {
             Some(Access::Everyone) => true,
-            Some(Access::Privileged(protocol)) => {
-                let rules = self.rules.0.read();
-                rules.is_ok_and(|trust| trust.allows(&self.source, protocol))
-            }
+            Some(Access::Privileged(protocol)) => self.allows(protocol),
             None => false,
         }
+    }
+
+    /// Whether the client may use a privileged protocol now.
+    pub(crate) fn allows(&self, protocol: Protocol) -> bool {
+        let rules = self.rules.0.read();
+        rules.is_ok_and(|trust| trust.allows(&self.source, protocol))
     }
 }
