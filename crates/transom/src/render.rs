@@ -8,10 +8,9 @@ use smithay::{
             Bind, ExportMem, Offscreen,
             damage::{self, OutputDamageTracker},
             element::{
-                Kind,
                 memory::MemoryRenderBufferRenderElement,
                 solid::SolidColorRenderElement,
-                surface::render_elements_from_surface_tree,
+                surface::{KindEvaluation, render_elements_from_surface_tree},
                 utils::{CropRenderElement, RescaleRenderElement},
             },
             gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
@@ -118,7 +117,7 @@ pub(crate) fn surface(
     surface: &WlSurface,
     at: Point<i32, Physical>,
     scale: f64,
-    kind: Kind,
+    kind: impl Into<KindEvaluation>,
 ) -> Vec<SurfacePicture> {
     render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, kind)
 }

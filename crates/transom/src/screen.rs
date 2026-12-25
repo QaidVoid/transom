@@ -1,6 +1,6 @@
 //! An output with everything that lives as long as its frames.
 
-use std::time::Duration;
+use std::{os::fd::OwnedFd, time::Duration};
 
 use smithay::{
     backend::{
@@ -24,7 +24,7 @@ use tracing::{debug, warn};
 use transom_core::OutputId;
 
 use crate::{
-    backend::Backend,
+    backend::{Accepted, Backend, Way, Work},
     feedback::Submitted,
     render::{self, DrawError, Element},
     schedule::{End, Schedule},
@@ -37,11 +37,17 @@ const USUAL_REFRESH: Duration = Duration::from_nanos(16_666_667);
 /// How often a surface that nobody can see may draw.
 const HIDDEN_REFRESH: Duration = Duration::from_secs(1);
 
+/// How long the display gets only finished pictures after it refused a frame.
+const CAUTION: Duration = Duration::from_secs(1);
+
 /// What became of the frames of an output since it appeared.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Frames that were drawn and accepted by the display.
     pub drawn: u64,
+    /// Frames that were accepted without drawing, because the display put the
+    /// pictures of clients and the cursor together itself.
+    pub direct: u64,
     /// Frames that were not drawn, because they would have looked the same.
     pub skipped: u64,
     /// Frames that failed or that the display did not take.
@@ -63,6 +69,10 @@ pub(crate) struct Screen {
     drawing: OutputDamageTracker,
     seen: Option<RenderElementStates>,
     is_retry: bool,
+    /// Until this time, the display gets only finished pictures.
+    careful_until: Duration,
+    /// When the frame was started that is finished since the last turn.
+    finished: Option<Duration>,
     callbacks: Vec<WlCallback>,
     feedback: Vec<Submitted>,
     hidden_until: Option<Duration>,
@@ -91,6 +101,8 @@ impl Screen {
             counts: Counts::default(),
             seen: None,
             is_retry: false,
+            careful_until: Duration::ZERO,
+            finished: None,
             callbacks: Vec::new(),
             feedback: Vec::new(),
             hidden_until: None,
@@ -135,8 +147,19 @@ impl Screen {
         self.schedule.change();
     }
 
-    pub(crate) fn is_due(&self) -> bool {
-        self.schedule.is_due()
+    /// Whether it is time to draw the next frame.
+    pub(crate) fn is_due(&mut self, now: Duration) -> bool {
+        self.schedule.is_due(now)
+    }
+
+    /// Notes that the display takes no frame at present.
+    pub(crate) fn hold(&mut self) {
+        self.schedule.hold();
+    }
+
+    /// Notes that a frame is finished just now which was started at `start`.
+    pub(crate) fn finished(&mut self, start: Duration) {
+        self.finished = Some(start);
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -158,7 +181,8 @@ impl Screen {
 
     /// Draws the elements, which go from the topmost one to the lowest, and
     /// hands the frame to the display. `surfaces` are those that want to know
-    /// about it, whether or not they can be seen.
+    /// about it, whether or not they can be seen. The result can be read once
+    /// the frame is finished, if that is not known yet.
     ///
     /// # Errors
     ///
@@ -170,7 +194,7 @@ impl Screen {
         elements: &[Element<'_>],
         surfaces: impl Iterator<Item = &'a WlSurface>,
         now: Duration,
-    ) -> Result<(), DrawError> {
+    ) -> Result<Option<OwnedFd>, DrawError> {
         let (changes, seen) = self
             .changes
             .damage_output(1, elements)
@@ -181,23 +205,26 @@ impl Screen {
         if !is_changed && !self.is_retry {
             self.counts.skipped += 1;
             self.schedule.rest(now);
-            return Ok(());
+            return Ok(None);
         }
-        let time = (now, &self.schedule);
-        let drawing = &mut self.drawing;
-        match backend.present(&self.output, drawing, elements, self.is_retry, time) {
-            Ok(frame) => {
-                debug!(
-                    pixels = frame.pixels,
-                    output = self.output.name(),
-                    "drew a frame"
-                );
-                self.counts.drawn += 1;
-                self.counts.pixels += frame.pixels;
-                self.is_retry = false;
-                self.schedule.submitted(now, frame.until);
-            }
-            Err(error @ DrawError::Show(SwapBuffersError::ContextLost(_))) => return Err(error),
+        let way = match self.is_retry {
+            true => Way::Complete,
+            false if now < self.careful_until => Way::Drawn,
+            false => Way::Any,
+        };
+        let mut result = self.present(backend, elements, way, now);
+        if let Err(error) = &result
+            && way != Way::Complete
+            && !is_fatal(error)
+        {
+            warn!(%error, output = self.output.name(), "a frame was refused");
+            self.counts.refused += 1;
+            self.careful_until = now + CAUTION;
+            result = self.present(backend, elements, Way::Complete, now);
+        }
+        match result {
+            Ok(frame) => Ok(self.accepted(frame, now)),
+            Err(error) if is_fatal(&error) => Err(error),
             Err(error) => {
                 if !self.is_retry {
                     warn!(%error, output = self.output.name(), "a frame was lost");
@@ -207,9 +234,47 @@ impl Screen {
                 self.feedback.drain(..).for_each(Submitted::refused);
                 self.schedule.rest(now);
                 self.schedule.change();
+                Ok(None)
             }
         }
-        Ok(())
+    }
+
+    fn present(
+        &mut self,
+        backend: &mut Backend,
+        elements: &[Element<'_>],
+        way: Way,
+        now: Duration,
+    ) -> Result<Option<Accepted>, DrawError> {
+        let time = (now, &self.schedule);
+        backend.present(&self.output, &mut self.drawing, elements, way, time)
+    }
+
+    /// Notes what the display does with a frame. Returns what can be read once
+    /// it is finished.
+    fn accepted(&mut self, frame: Option<Accepted>, now: Duration) -> Option<OwnedFd> {
+        self.is_retry = false;
+        let Some(frame) = frame else {
+            self.counts.skipped += 1;
+            self.schedule.rest(now);
+            return None;
+        };
+        let (output, pixels) = (self.output.name(), frame.pixels);
+        debug!(pixels, output, "made a frame");
+        match pixels {
+            0 => self.counts.direct += 1,
+            _ => self.counts.drawn += 1,
+        }
+        self.counts.pixels += pixels;
+        self.schedule.submitted(now, frame.until);
+        match frame.work {
+            Work::Unknown => None,
+            Work::Took(work) => {
+                self.schedule.took(work);
+                None
+            }
+            Work::Until(finished) => Some(finished),
+        }
     }
 
     /// Takes what the visible surfaces want to know about this frame.
@@ -245,6 +310,9 @@ impl Screen {
         surfaces: impl Iterator<Item = &'a WlSurface>,
         now: Duration,
     ) {
+        if let Some(start) = self.finished.take() {
+            self.schedule.took(now.saturating_sub(start));
+        }
         if let Some(end) = self.schedule.elapse(now) {
             self.answer(backend, end);
         }
@@ -279,6 +347,11 @@ impl Screen {
         }
         send(&mut self.callbacks, at);
     }
+}
+
+/// Whether nothing can be drawn any more after an error.
+fn is_fatal(error: &DrawError) -> bool {
+    matches!(error, DrawError::Show(SwapBuffersError::ContextLost(_)))
 }
 
 fn refresh(output: &Output) -> Duration {

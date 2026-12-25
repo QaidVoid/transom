@@ -27,6 +27,7 @@ mod memory;
 mod modes;
 mod nested;
 mod outputs;
+mod pace;
 mod pointer;
 mod popups;
 mod presses;

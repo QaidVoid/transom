@@ -42,6 +42,7 @@ use transom_core::{
 
 use crate::{
     compositor::attention,
+    pace,
     render::{self, Element},
     scene::{self, Frame, Ghost, Scene, Shown, Space, View},
     targets::{Owner, Targets},
@@ -1012,6 +1013,7 @@ impl Windows {
         renderer: &mut GlesRenderer,
         id: OutputId,
         scale: f64,
+        now: Duration,
         elements: &mut Vec<Element<'a>>,
     ) {
         let Some(output) = self.model.output(id) else {
@@ -1041,7 +1043,7 @@ impl Windows {
             };
             let (space, at) = self.space(window, shown, output, scale);
             let surface = window.toplevel.wl_surface();
-            let picture = render::surface(renderer, surface, at, scale, Kind::Unspecified);
+            let picture = render::surface(renderer, surface, at, scale, pace::kind_at(now));
             let is_cut = window.is_late || shown.is_led;
             if is_cut || space.is_tight {
                 let parts = picture.into_iter().filter_map(|surface| {

@@ -86,6 +86,18 @@ impl Harness {
         self.compositor.delay(output, refreshes);
     }
 
+    /// Lets an output take this long for every frame that is drawn.
+    pub fn slow_down(&mut self, output: OutputId, work: Duration) {
+        self.compositor.slow_down(output, work);
+    }
+
+    /// Lets an output show the picture of a client directly when that fills it.
+    /// In the next frames, as many as `objections` says, a test finds that this
+    /// is not possible.
+    pub fn take_pictures(&mut self, output: OutputId, objections: u32) {
+        self.compositor.take_pictures(output, objections);
+    }
+
     /// What became of the frames of an output.
     ///
     /// # Panics
@@ -336,7 +348,7 @@ impl Harness {
     /// Panics when the output is gone or cannot be drawn.
     pub fn full_redraw(&mut self, output: OutputId) -> Picture {
         self.compositor
-            .full_redraw(output)
+            .full_redraw(output, self.now)
             .expect("the output can be drawn")
             .expect("the output exists")
     }

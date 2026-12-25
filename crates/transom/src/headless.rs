@@ -233,6 +233,22 @@ impl Headless {
         }
     }
 
+    /// Lets an output take this long for every frame that is drawn.
+    pub fn slow_down(&mut self, output: OutputId, work: Duration) {
+        if let Some((Backend::Headless(memory), output)) = self.compositor.display(output) {
+            memory.slow_down(output, work);
+        }
+    }
+
+    /// Lets an output show the picture of a client directly when that fills it.
+    /// In the next frames, as many as `objections` says, a test finds that this
+    /// is not possible.
+    pub fn take_pictures(&mut self, output: OutputId, objections: u32) {
+        if let Some((Backend::Headless(memory), output)) = self.compositor.display(output) {
+            memory.take_pictures(output, objections);
+        }
+    }
+
     /// What became of the frames of an output, or nothing when it is gone.
     pub fn counts(&self, output: OutputId) -> Option<Counts> {
         let mut screens = self.compositor.screens().iter();
@@ -253,13 +269,17 @@ impl Headless {
         }
     }
 
-    /// Draws the present state of an output from nothing. Returns nothing when
+    /// Draws the state of an output at the time `now` from nothing. Returns nothing when
     /// the output is gone.
     ///
     /// # Errors
     ///
     /// Fails when a GL operation fails.
-    pub fn full_redraw(&mut self, output: OutputId) -> Result<Option<Picture>, Error> {
-        Ok(self.compositor.picture(output).transpose()?)
+    pub fn full_redraw(
+        &mut self,
+        output: OutputId,
+        now: Duration,
+    ) -> Result<Option<Picture>, Error> {
+        Ok(self.compositor.picture(output, now).transpose()?)
     }
 }

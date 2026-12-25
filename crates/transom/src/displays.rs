@@ -1,11 +1,12 @@
 //! The monitors of a graphics card.
 
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, time::Duration};
 
 use smithay::{
     backend::{
         allocator::{
             Fourcc,
+            dmabuf::Dmabuf,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
@@ -14,7 +15,14 @@ use smithay::{
             exporter::gbm::{GbmFramebufferExporter, NodeFilter},
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
-        renderer::gles::GlesRenderer,
+        renderer::{
+            element::{
+                Element as _, Kind, RenderElementPresentationState, RenderElementStates,
+                RenderingReason,
+            },
+            gles::GlesRenderer,
+            utils::CommitCounter,
+        },
         session::{
             Session,
             libseat::{self, LibSeatSession},
@@ -29,17 +37,19 @@ use smithay::{
         },
         rustix::fs::OFlags,
     },
-    utils::{DeviceFd, Transform},
+    utils::{DeviceFd, Physical, Rectangle, Transform},
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use transom_config::OutputSettings;
 
 use crate::{
+    backend::{Accepted, Way, Work},
     edid::Monitor,
     gl::{self, CreateError},
     gpus::Gpu,
     modes::{self, Offer},
     render::{self, DrawError, Element},
+    session::now,
 };
 
 /// The formats of the pictures, the best one first.
@@ -75,7 +85,44 @@ pub enum OpenError {
 pub(crate) struct Displays {
     renderer: GlesRenderer,
     manager: Manager,
-    shown: Vec<(Output, Display)>,
+    /// The device that draws, whose buffers the monitors can show.
+    node: Option<DrmNode>,
+    shown: Vec<Screen>,
+}
+
+/// A monitor that is on.
+#[derive(Debug)]
+struct Screen {
+    output: Output,
+    display: Display,
+    /// What was drawn last.
+    drawn: Option<CommitCounter>,
+    planes: Planes,
+}
+
+/// Where a monitor takes its picture from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Planes {
+    /// Whether the picture of a client is the whole picture.
+    is_direct: bool,
+    /// Whether the cursor is a picture of its own.
+    has_cursor: bool,
+    /// The number of other pictures of clients that lie above or below.
+    overlays: usize,
+    /// Why the picture of a client that fills the monitor is not shown
+    /// directly.
+    obstacle: Option<Obstacle>,
+}
+
+/// What keeps a monitor from showing the picture of a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Obstacle {
+    /// Something lies above it, or shines through.
+    Others,
+    /// Its memory is not one that a monitor can read.
+    Memory,
+    /// The driver refused it.
+    Driver,
 }
 
 /// A connector with a monitor.
@@ -117,6 +164,7 @@ impl Displays {
         let displays = Self {
             renderer,
             manager,
+            node,
             shown: Vec::new(),
         };
         Ok((displays, events))
@@ -166,7 +214,12 @@ impl Displays {
                         "turned on a monitor"
                     );
                     end = area.right();
-                    self.shown.push((output, display));
+                    self.shown.push(Screen {
+                        output,
+                        display,
+                        drawn: None,
+                        planes: Planes::default(),
+                    });
                 }
                 Err(error) => warn!(output = name, %error, "a monitor could not be turned on"),
             }
@@ -177,8 +230,16 @@ impl Displays {
         Ok(self
             .shown
             .iter()
-            .map(|(output, _)| output.clone())
+            .map(|screen| screen.output.clone())
             .collect())
+    }
+
+    /// Notes that the renderer can read a buffer of a client. Unless the client
+    /// said that it comes from another device, a monitor may show it directly.
+    pub(crate) fn adopt(&self, buffer: &Dmabuf) {
+        if buffer.node().is_none() {
+            buffer.set_node(self.node);
+        }
     }
 
     pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
@@ -198,7 +259,10 @@ impl Displays {
     /// Takes the monitors back. What they showed is forgotten.
     pub(crate) fn resume(&mut self) -> Result<(), DrmError> {
         self.manager.lock().activate(true)?;
-        for (output, display) in &self.shown {
+        for Screen {
+            output, display, ..
+        } in &self.shown
+        {
             if let Err(error) = display.frame_submitted() {
                 warn!(output = output.name(), %error, "a frame was lost");
             }
@@ -207,61 +271,124 @@ impl Displays {
         Ok(())
     }
 
-    /// Draws what changed and hands it to a monitor. Returns the number of
-    /// pixels, or nothing when the picture is the same as before.
+    /// Makes a frame that was started at `start` and hands it to a monitor.
+    /// Returns nothing when the monitor shows it already.
+    ///
+    /// The driver is asked first whether the monitor can show a picture the way
+    /// it is meant to. It can still refuse the frame after that.
     pub(crate) fn present(
         &mut self,
         output: &Output,
         elements: &[Element<'_>],
-        is_complete: bool,
-    ) -> Result<Option<u64>, DrawError> {
-        let display = self
+        way: Way,
+        start: Duration,
+    ) -> Result<Option<Accepted>, DrawError> {
+        let Screen {
+            display,
+            drawn,
+            planes,
+            ..
+        } = self
             .shown
             .iter_mut()
-            .find_map(|(other, display)| (other == output).then_some(display))
+            .find(|screen| screen.output == *output)
             .expect("every output has a monitor");
-        if is_complete {
+        if way == Way::Complete {
             display.with_compositor(|display| display.reset_buffer_ages());
         }
+        let flags = match way {
+            Way::Any => FrameFlags::DEFAULT | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY,
+            Way::Drawn | Way::Complete => FrameFlags::empty(),
+        };
         let frame = display
-            .render_frame(
-                &mut self.renderer,
-                elements,
-                render::BACKGROUND,
-                FrameFlags::empty(),
-            )
+            .render_frame(&mut self.renderer, elements, render::BACKGROUND, flags)
             .map_err(|error| DrawError::Monitor(Box::new(error)))?;
         if frame.is_empty {
             return Ok(None);
         }
-        let needs_wait = frame.needs_sync();
-        let PrimaryPlaneElement::Swapchain(picture) = &frame.primary_element else {
-            unreachable!("pictures of clients are never shown directly");
+        let present = Planes {
+            is_direct: matches!(frame.primary_element, PrimaryPlaneElement::Element(_)),
+            has_cursor: frame.cursor_element.is_some(),
+            overlays: frame.overlay_elements.len(),
+            obstacle: obstacle(elements, &frame.states, output),
         };
-        if needs_wait && picture.sync.wait().is_err() {
-            warn!(output = output.name(), "a frame may be shown too early");
+        if *planes != present {
+            debug!(output = output.name(), planes = ?present, "the picture is made of other parts");
+            *planes = present;
         }
-        let pixels = picture.damage.raw().next().map_or(0, |areas| {
-            let sizes = areas.map(|area| i64::from(area.size.w) * i64::from(area.size.h));
-            sizes.sum::<i64>().unsigned_abs()
-        });
+        let mut accepted = Accepted {
+            pixels: 0,
+            work: Work::Unknown,
+            until: None,
+        };
+        if let PrimaryPlaneElement::Swapchain(picture) = &frame.primary_element
+            && drawn.replace(picture.damage.current_commit()) != *drawn
+        {
+            if frame.needs_sync() && picture.sync.wait().is_err() {
+                warn!(output = output.name(), "a frame may be shown too early");
+            }
+            accepted.pixels = picture.damage.raw().next().map_or(0, |areas| {
+                let sizes = areas.map(|area| i64::from(area.size.w) * i64::from(area.size.h));
+                sizes.sum::<i64>().unsigned_abs()
+            });
+            accepted.work = match picture.sync.export() {
+                Some(finished) => Work::Until(finished),
+                None => Work::Took(now().saturating_sub(start)),
+            };
+        }
         drop(frame);
         display
             .queue_frame(())
             .map_err(|error| DrawError::Monitor(Box::new(error)))?;
-        Ok(Some(pixels))
+        Ok(Some(accepted))
     }
 
     /// Notes that the frame which was on the way to a monitor is visible.
     /// Returns its output.
     pub(crate) fn shown(&mut self, crtc: crtc::Handle) -> Option<&Output> {
         let mut shown = self.shown.iter();
-        let (output, display) = shown.find(|(_, display)| display.crtc() == crtc)?;
+        let Screen {
+            output, display, ..
+        } = shown.find(|screen| screen.display.crtc() == crtc)?;
         if let Err(error) = display.frame_submitted() {
             warn!(output = output.name(), %error, "a frame was lost");
         }
         Some(output)
     }
+}
+
+/// Why the picture of a client that fills an output is not shown directly.
+/// Returns nothing when it is, or when there is none.
+fn obstacle(
+    elements: &[Element<'_>],
+    states: &RenderElementStates,
+    output: &Output,
+) -> Option<Obstacle> {
+    let (size, scale) = render::extent(output);
+    let area = Rectangle::<_, Physical>::from_size(size);
+    let mut is_below = false;
+    for element in elements {
+        let state = states.element_render_state(element.id().clone());
+        let Some(state) = state.filter(|state| state.visible_area > 0) else {
+            continue;
+        };
+        if element.kind() == Kind::Cursor {
+            continue;
+        }
+        if !element.geometry(scale.into()).contains_rect(area) {
+            is_below = true;
+            continue;
+        }
+        return match state.presentation_state {
+            RenderElementPresentationState::Rendering { .. } if is_below => Some(Obstacle::Others),
+            RenderElementPresentationState::Rendering { reason } => Some(match reason {
+                Some(RenderingReason::ScanoutFailed) => Obstacle::Driver,
+                _ => Obstacle::Memory,
+            }),
+            _ => None,
+        };
+    }
+    None
 }
 
 impl Connected {

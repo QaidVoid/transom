@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use calloop::{Interest, LoopHandle};
+use calloop::{Interest, LoopHandle, Mode as Trigger, PostAction, generic::Generic};
 use rustix::process::Pid;
 use smithay::{
     backend::{
@@ -556,7 +556,11 @@ impl Compositor {
     }
 
     /// Draws an output from nothing. Returns nothing when the output is gone.
-    pub(crate) fn picture(&mut self, id: OutputId) -> Option<Result<Picture, DrawError>> {
+    pub(crate) fn picture(
+        &mut self,
+        id: OutputId,
+        now: Duration,
+    ) -> Option<Result<Picture, DrawError>> {
         let State {
             backend,
             screens,
@@ -568,7 +572,7 @@ impl Compositor {
         } = &mut self.state;
         let screen = screens.iter().find(|screen| screen.id == id)?;
         let hosts = Hosts { windows, layers };
-        let elements = elements(backend.renderer(), screen, hosts, popups, cursor);
+        let elements = elements(backend.renderer(), screen, hosts, popups, cursor, now);
         let picture = render::picture(backend.renderer(), &screen.output, &elements);
         Some(picture)
     }
@@ -581,6 +585,7 @@ fn elements<'a>(
     hosts: Hosts<'a>,
     popups: &Popups,
     cursor: &mut Cursor,
+    now: Duration,
 ) -> Vec<Element<'a>> {
     let Hosts { windows, layers } = hosts;
     let (id, scale) = (screen.id, screen.scale());
@@ -589,9 +594,30 @@ fn elements<'a>(
     cursor.elements(renderer, screen.bounds(), scale, &mut elements);
     popups.elements(renderer, hosts, id, scale, &mut elements);
     layers.elements(renderer, above, id, scale, &mut elements);
-    windows.elements(renderer, id, scale, &mut elements);
+    windows.elements(renderer, id, scale, now, &mut elements);
     layers.elements(renderer, below, id, scale, &mut elements);
     elements
+}
+
+/// Lets an output know when the GPU has finished the frame that was started at
+/// `start`.
+fn measure(
+    event_loop: &LoopHandle<'static, Compositor>,
+    finished: OwnedFd,
+    id: OutputId,
+    start: Duration,
+) {
+    let finished = Generic::new(finished, Interest::READ, Trigger::Level);
+    let result = event_loop.insert_source(finished, move |_, _, compositor| {
+        let mut screens = compositor.state.screens.iter_mut();
+        if let Some(screen) = screens.find(|screen| screen.id == id) {
+            screen.finished(start);
+        }
+        Ok(PostAction::Remove)
+    });
+    if let Err(error) = result {
+        warn!(%error, "the time of a frame could not be measured");
+    }
 }
 
 /// The surfaces that want to know about the frames of an output.
@@ -733,6 +759,7 @@ impl State {
     /// Draws the outputs that changed and can take a frame.
     fn draw(&mut self, now: Duration) -> Result<(), DrawError> {
         let State {
+            event_loop,
             screens,
             backend,
             windows,
@@ -743,17 +770,24 @@ impl State {
         } = self;
         let hosts = Hosts { windows, layers };
         for screen in screens {
-            if screen.is_due() && backend.is_ready() {
-                let (id, scale) = (screen.id, screen.scale());
-                let (above, below) = layers::around(windows, id);
-                let targets = screen.coming_targets();
-                popups.aim(hosts, id, scale, targets);
-                layers.aim(above, id, scale, targets);
-                windows.aim(id, scale, targets);
-                layers.aim(below, id, scale, targets);
-                let elements = elements(backend.renderer(), screen, hosts, popups, cursor);
-                let surfaces = surfaces(screen, hosts, popups, cursor);
-                screen.draw(backend, &elements, surfaces, now)?;
+            if !screen.is_due(now) {
+                continue;
+            }
+            if !backend.is_ready() {
+                screen.hold();
+                continue;
+            }
+            let (id, scale) = (screen.id, screen.scale());
+            let (above, below) = layers::around(windows, id);
+            let targets = screen.coming_targets();
+            popups.aim(hosts, id, scale, targets);
+            layers.aim(above, id, scale, targets);
+            windows.aim(id, scale, targets);
+            layers.aim(below, id, scale, targets);
+            let elements = elements(backend.renderer(), screen, hosts, popups, cursor, now);
+            let surfaces = surfaces(screen, hosts, popups, cursor);
+            if let Some(finished) = screen.draw(backend, &elements, surfaces, now)? {
+                measure(event_loop, finished, id, now);
             }
         }
         Ok(())
@@ -942,6 +976,9 @@ impl DmabufHandler for State {
         {
             notifier.failed();
             return;
+        }
+        if let Backend::Displays(displays) = &self.backend {
+            displays.adopt(&buffer);
         }
         if notifier.successful::<Self>().is_err() {
             debug!("a client left before its buffer was imported");

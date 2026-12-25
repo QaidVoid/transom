@@ -1,6 +1,6 @@
 //! What shows the picture.
 
-use std::time::Duration;
+use std::{os::fd::OwnedFd, time::Duration};
 
 use smithay::{
     backend::renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
@@ -27,11 +27,36 @@ pub(crate) enum Backend {
     Displays(Box<Displays>),
 }
 
+/// How a frame has to be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// The display may put the pictures of clients together itself, as far as
+    /// it can. Only what changed is drawn.
+    Any,
+    /// The renderer puts everything together and draws what changed.
+    Drawn,
+    /// The renderer draws everything again.
+    Complete,
+}
+
+/// How long it takes to draw a frame.
+#[derive(Debug)]
+pub(crate) enum Work {
+    /// Nobody knows, or nothing was drawn.
+    Unknown,
+    /// It is finished after this time.
+    Took(Duration),
+    /// It is finished when this can be read.
+    Until(OwnedFd),
+}
+
 /// A frame that a display accepted.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) struct Accepted {
-    /// The number of pixels that were drawn.
+    /// The number of pixels that were drawn. There are none when the display
+    /// took all pictures from clients or kept those it had.
     pub(crate) pixels: u64,
+    pub(crate) work: Work,
     /// When the frame appears. Without it, the display says so later.
     pub(crate) until: Option<Duration>,
 }
@@ -63,39 +88,39 @@ impl Backend {
         }
     }
 
-    /// Draws what changed and hands it to the display. The elements go from
-    /// the topmost one to the lowest. Everything is drawn when `is_complete`.
+    /// Makes a frame and hands it to the display. The elements go from the
+    /// topmost one to the lowest. Returns nothing when the display shows that
+    /// frame already.
     pub(crate) fn present(
         &mut self,
         output: &Output,
         damage: &mut OutputDamageTracker,
         elements: &[Element<'_>],
-        is_complete: bool,
+        way: Way,
         (now, schedule): (Duration, &Schedule),
-    ) -> Result<Accepted, DrawError> {
+    ) -> Result<Option<Accepted>, DrawError> {
         match self {
             Self::Headless(memory) => {
-                let (pixels, late) = memory.present(output, damage, elements, is_complete)?;
-                let mut until = schedule.next_refresh(now);
-                for _ in 0..late {
+                let frame = memory.present(output, damage, elements, way)?;
+                let mut until = schedule.next_refresh(now + frame.work);
+                for _ in 0..frame.late {
                     until = schedule.next_refresh(until);
                 }
-                Ok(Accepted {
-                    pixels,
+                Ok(Some(Accepted {
+                    pixels: frame.pixels,
+                    work: match frame.pixels {
+                        0 => Work::Unknown,
+                        _ => Work::Took(frame.work),
+                    },
                     until: Some(until),
-                })
+                }))
             }
-            Self::Nested(nested) => Ok(Accepted {
-                pixels: nested.present(output, damage, elements, is_complete)?,
+            Self::Nested(nested) => Ok(Some(Accepted {
+                pixels: nested.present(output, damage, elements, way == Way::Complete)?,
+                work: Work::Unknown,
                 until: None,
-            }),
-            Self::Displays(displays) => {
-                let pixels = displays.present(output, elements, is_complete)?;
-                Ok(Accepted {
-                    pixels: pixels.unwrap_or(0),
-                    until: pixels.is_none().then(|| schedule.next_refresh(now)),
-                })
-            }
+            })),
+            Self::Displays(displays) => displays.present(output, elements, way, now),
         }
     }
 
