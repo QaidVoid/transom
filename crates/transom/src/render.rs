@@ -10,7 +10,7 @@ use smithay::{
             Bind, ExportMem, Offscreen,
             damage::{self, OutputDamageTracker},
             element::{
-                RenderElement, UnderlyingStorage,
+                Element as _, Kind, RenderElement, RenderElementStates, UnderlyingStorage,
                 memory::MemoryRenderBufferRenderElement,
                 solid::SolidColorRenderElement,
                 surface::{KindEvaluation, render_elements_from_surface_tree},
@@ -105,6 +105,25 @@ pub(crate) fn reading(
     let mut elements = elements.iter();
     let reads = elements.any(|element| shared_buffer(renderer, element).is_some());
     reads.then(|| frame.export()).flatten()
+}
+
+/// The topmost element that fills an output, apart from the cursor, and whether
+/// something lies above it.
+pub(crate) fn filler<'a, 'b>(
+    elements: &'a [Element<'b>],
+    states: &RenderElementStates,
+    output: &Output,
+) -> Option<(&'a Element<'b>, bool)> {
+    let (size, scale) = extent(output);
+    let area = Rectangle::from_size(size);
+    let is_visible = |element: &&Element<'_>| {
+        let state = states.element_render_state(element.id().clone());
+        element.kind() != Kind::Cursor && state.is_some_and(|state| state.visible_area > 0)
+    };
+    let mut visible = elements.iter().filter(is_visible).enumerate();
+    let (above, element) =
+        visible.find(|(_, element)| element.geometry(scale.into()).contains_rect(area))?;
+    Some((element, above > 0))
 }
 
 /// The size of an output in physical pixels, as a person sees it, and its scale.

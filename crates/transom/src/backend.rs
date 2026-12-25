@@ -6,6 +6,7 @@ use smithay::{
     backend::renderer::{damage::OutputDamageTracker, element::Id, gles::GlesRenderer},
     output::Output,
     utils::Transform,
+    wayland::dmabuf::DmabufFeedback,
 };
 
 use crate::{
@@ -69,6 +70,16 @@ pub(crate) struct Accepted {
 }
 
 impl Backend {
+    /// What a client that fills an output should know about memory. There is
+    /// nothing when the output reads none itself.
+    pub(crate) fn offer(&self, output: &Output) -> Option<&DmabufFeedback> {
+        match self {
+            Self::Headless(memory) => memory.offer(output),
+            Self::Nested(_) => None,
+            Self::Displays(displays) => displays.offer(output),
+        }
+    }
+
     pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
             Self::Headless(memory) => &mut memory.renderer,

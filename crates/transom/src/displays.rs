@@ -5,7 +5,7 @@ use std::{io, time::Duration};
 use smithay::{
     backend::{
         allocator::{
-            Fourcc,
+            Buffer as _, Format, Fourcc,
             dmabuf::Dmabuf,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
@@ -17,7 +17,7 @@ use smithay::{
         },
         renderer::{
             element::{
-                Element as _, Id, Kind, RenderElementPresentationState, RenderElementStates,
+                Element as _, Id, RenderElementPresentationState, RenderElementStates,
                 RenderingReason,
             },
             gles::GlesRenderer,
@@ -30,7 +30,8 @@ use smithay::{
     },
     output::Output,
     reexports::{drm::control::crtc, rustix::fs::OFlags},
-    utils::{DeviceFd, Physical, Rectangle},
+    utils::DeviceFd,
+    wayland::dmabuf::{DmabufFeedback, get_dmabuf},
 };
 use tracing::{debug, warn};
 
@@ -39,6 +40,7 @@ use crate::{
     gl::{self, CreateError},
     gpus::Gpu,
     monitors::{Head, Lit},
+    offers,
     probe::{self, Connected, Route},
     render::{self, DrawError, Element},
     session::now,
@@ -92,6 +94,8 @@ struct Screen {
     /// What was drawn last.
     drawn: Option<CommitCounter>,
     planes: Planes,
+    /// What a client that fills it should know about memory.
+    offer: Option<DmabufFeedback>,
 }
 
 /// Where a monitor takes its picture from.
@@ -104,8 +108,8 @@ struct Planes {
     /// The number of other pictures of clients that lie above or below.
     overlays: usize,
     /// Why the picture of a client that fills the monitor is not shown
-    /// directly.
-    obstacle: Option<Obstacle>,
+    /// directly, and what its memory is like if it comes from a GPU.
+    obstacle: Option<(Obstacle, Option<Format>)>,
 }
 
 /// What keeps a monitor from showing the picture of a client.
@@ -241,6 +245,7 @@ impl Displays {
         let Some(route) = self.route(lit) else {
             return false;
         };
+        let card = self.id();
         let pictures = self.contents(pictures);
         let display = self.manager.lock().initialize_output(
             route.crtc,
@@ -253,7 +258,13 @@ impl Displays {
         );
         match display {
             Ok(display) => {
+                let readable = display.with_compositor(|display| {
+                    let plane = display.surface().plane_info();
+                    plane.formats.clone()
+                });
+                let offer = offers::direct(&self.renderer, card, readable);
                 self.shown.push(Screen {
+                    offer,
                     output: output.clone(),
                     display,
                     drawn: None,
@@ -338,6 +349,15 @@ impl Displays {
         &mut self.renderer
     }
 
+    /// What a client that fills an output should know about memory.
+    pub(crate) fn offer(&self, output: &Output) -> Option<&DmabufFeedback> {
+        let mut shown = self.shown.iter();
+        shown
+            .find(|screen| screen.output == *output)?
+            .offer
+            .as_ref()
+    }
+
     /// Whether the monitors belong to this session at present.
     pub(crate) fn is_ready(&self) -> bool {
         self.manager.device().is_active()
@@ -402,7 +422,7 @@ impl Displays {
             is_direct: matches!(frame.primary_element, PrimaryPlaneElement::Element(_)),
             has_cursor: frame.cursor_element.is_some(),
             overlays: frame.overlay_elements.len(),
-            obstacle: obstacle(elements, &frame.states, output),
+            obstacle: obstacle(&mut self.renderer, elements, &frame.states, output),
         };
         if *planes != present {
             debug!(output = output.name(), planes = ?present, "the picture is made of other parts");
@@ -464,36 +484,25 @@ fn direct(elements: &[Element<'_>], states: &RenderElementStates) -> Vec<Id> {
     direct.map(|element| element.id().clone()).collect()
 }
 
-/// Why the picture of a client that fills an output is not shown directly.
-/// Returns nothing when it is, or when there is none.
+/// Why the picture of a client that fills an output is not shown directly, and
+/// what its memory is like. Returns nothing when it is, or when there is none.
 fn obstacle(
+    renderer: &mut GlesRenderer,
     elements: &[Element<'_>],
     states: &RenderElementStates,
     output: &Output,
-) -> Option<Obstacle> {
-    let (size, scale) = render::extent(output);
-    let area = Rectangle::<_, Physical>::from_size(size);
-    let mut is_below = false;
-    for element in elements {
-        let state = states.element_render_state(element.id().clone());
-        let Some(state) = state.filter(|state| state.visible_area > 0) else {
-            continue;
-        };
-        if element.kind() == Kind::Cursor {
-            continue;
-        }
-        if !element.geometry(scale.into()).contains_rect(area) {
-            is_below = true;
-            continue;
-        }
-        return match state.presentation_state {
-            RenderElementPresentationState::Rendering { .. } if is_below => Some(Obstacle::Others),
-            RenderElementPresentationState::Rendering { reason } => Some(match reason {
-                Some(RenderingReason::ScanoutFailed) => Obstacle::Driver,
-                _ => Obstacle::Memory,
-            }),
-            _ => None,
-        };
-    }
-    None
+) -> Option<(Obstacle, Option<Format>)> {
+    let (element, is_below) = render::filler(elements, states, output)?;
+    let state = states.element_render_state(element.id().clone())?;
+    let RenderElementPresentationState::Rendering { reason } = state.presentation_state else {
+        return None;
+    };
+    let obstacle = match reason {
+        _ if is_below => Obstacle::Others,
+        Some(RenderingReason::ScanoutFailed) => Obstacle::Driver,
+        _ => Obstacle::Memory,
+    };
+    let buffer = render::shared_buffer(renderer, element);
+    let format = buffer.and_then(|buffer| Some(get_dmabuf(&buffer).ok()?.format()));
+    Some((obstacle, format))
 }

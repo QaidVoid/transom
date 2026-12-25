@@ -3,9 +3,7 @@
 
 use std::{
     collections::BTreeMap,
-    fmt,
-    fs::File,
-    io,
+    fmt, io,
     os::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
@@ -18,15 +16,9 @@ use calloop::{Interest, LoopHandle, Mode as Trigger, PostAction, generic::Generi
 use rustix::process::Pid;
 use smithay::{
     backend::{
-        allocator::dmabuf::Dmabuf,
-        drm::{DrmDeviceFd, DrmError},
-        egl::EGLDevice,
-        renderer::{
-            ImportDma,
-            gles::{Capability, GlesRenderer},
-            sync::Fence,
-            utils::on_commit_buffer_handler,
-        },
+        allocator::{Buffer as _, dmabuf::Dmabuf},
+        drm::DrmError,
+        renderer::{ImportDma, gles::GlesRenderer, sync::Fence, utils::on_commit_buffer_handler},
     },
     input::{SeatState, keyboard::Keycode},
     output::Output,
@@ -44,7 +36,7 @@ use smithay::{
             },
         },
     },
-    utils::{DeviceFd, Logical, Monotonic, Physical, Point, Serial, Size, Time},
+    utils::{Logical, Monotonic, Physical, Point, Serial, Size, Time},
     wayland::{
         Dispatch2, GlobalDispatch2,
         buffer::BufferHandler,
@@ -56,12 +48,9 @@ use smithay::{
         },
         cursor_shape::CursorShapeManagerState,
         dmabuf::{
-            DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
-            get_dmabuf,
+            DmabufFeedback, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
         },
-        drm_syncobj::{
-            DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
-        },
+        drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         fifo::FifoManagerState,
         fractional_scale::FractionalScaleManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
@@ -107,6 +96,7 @@ use crate::{
     limits::{MAX_SANDBOXES, MAX_WAITING, Meter, OWN_ERROR},
     lines::Lines,
     monitors::{Head, Monitors, Names},
+    offers,
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
     presses::{Attention, Presses},
@@ -185,12 +175,14 @@ impl Compositor {
         FifoManagerState::unmanaged::<State>(&handle);
         CommitTimingManagerState::unmanaged::<State>(&handle);
         OutputManagerState::new_with_xdg_output::<State>(&handle);
+        let offer = offers::usual(backend.renderer());
         let state = State {
             compositor: CompositorState::new_v6::<State>(&handle),
             shell: XdgShellState::new_with_capabilities::<State>(&handle, CAPABILITIES),
             shm: ShmState::new::<State>(&handle, Vec::new()),
-            dmabuf: offer_dmabuf(backend.renderer(), &handle),
-            explicit_sync: offer_explicit_sync(backend.renderer(), &handle),
+            dmabuf: offers::dmabuf(backend.renderer(), offer.as_ref(), &handle),
+            explicit_sync: offers::explicit_sync(backend.renderer(), &handle),
+            offer,
             waits: Waits::default(),
             overlooked: Overlooked::default(),
             freed: Vec::new(),
@@ -720,6 +712,8 @@ pub(crate) struct State {
     shell: XdgShellState,
     shm: ShmState,
     dmabuf: DmabufState,
+    /// What clients learn about the memory they may share.
+    offer: Option<DmabufFeedback>,
     /// Is there when the GPU supports it.
     explicit_sync: Option<DrmSyncobjState>,
     waits: Waits,
@@ -759,55 +753,6 @@ pub(crate) struct State {
     pub(crate) terminal: Option<i32>,
 }
 
-/// Lets clients share GPU buffers, when a GPU does the drawing and can read
-/// any.
-///
-/// A renderer on the processor accepts ordinary memory too. A client could
-/// shrink that afterwards, and reading it would then end the compositor.
-fn offer_dmabuf(renderer: &GlesRenderer, handle: &DisplayHandle) -> DmabufState {
-    let mut state = DmabufState::new();
-    let formats = renderer.dmabuf_formats();
-    let (Some(device), Some(_)) = (gpu(renderer), formats.iter().next()) else {
-        return state;
-    };
-    let node = device.try_get_render_node().ok().flatten();
-    let feedback = node.and_then(|node| {
-        DmabufFeedbackBuilder::new(node.dev_id(), formats.iter().copied())
-            .build()
-            .ok()
-    });
-    match feedback {
-        Some(feedback) => {
-            state.create_global_with_default_feedback::<State>(handle, &feedback);
-        }
-        None => {
-            state.create_global::<State>(handle, formats);
-        }
-    }
-    state
-}
-
-/// The GPU of a renderer, unless that draws on the processor.
-fn gpu(renderer: &GlesRenderer) -> Option<EGLDevice> {
-    let device = EGLDevice::device_for_display(renderer.egl_context().display()).ok()?;
-    (!device.is_software()).then_some(device)
-}
-
-/// Lets clients say themselves when a buffer is finished, and learn when it is
-/// free again. This needs a GPU that tells when it has finished a frame.
-fn offer_explicit_sync(renderer: &GlesRenderer, handle: &DisplayHandle) -> Option<DrmSyncobjState> {
-    if !renderer.capabilities().contains(&Capability::ExportFence) {
-        return None;
-    }
-    let node = gpu(renderer)?.try_get_render_node().ok()??;
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .open(node.dev_path()?);
-    let device = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file.ok()?)));
-    supports_syncobj_eventfd(&device).then(|| DrmSyncobjState::new::<State>(handle, device))
-}
-
 /// When content of a surface can be taken in that must not be seen before `time`
 /// on any output.
 fn opening(screens: &[Screen], surface: &WlSurface, time: Duration) -> Duration {
@@ -829,8 +774,13 @@ impl State {
         let id = self.windows.tell(input).new_output?;
         let global = output.create_global::<Self>(&self.display);
         let transform = self.backend.transform();
-        self.screens
-            .push(Screen::new(id, output, global, transform));
+        self.screens.push(Screen::new(
+            id,
+            output,
+            global,
+            transform,
+            self.offer.clone(),
+        ));
         Some(id)
     }
 
@@ -841,6 +791,7 @@ impl State {
         };
         let mut screen = self.screens.remove(index);
         screen.let_go(now, &mut self.freed);
+        screen.fill(None, None);
         if let Backend::Headless(memory) = &mut self.backend {
             memory.remove(&screen.output);
         }
@@ -1203,6 +1154,7 @@ impl DmabufHandler for State {
             .import_dmabuf(&buffer, None)
             .is_err()
         {
+            debug!(format = ?buffer.format(), "the memory of a client cannot be read");
             notifier.failed();
             return;
         }

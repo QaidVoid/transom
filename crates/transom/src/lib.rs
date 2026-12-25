@@ -28,6 +28,7 @@ mod memory;
 mod modes;
 mod monitors;
 mod nested;
+mod offers;
 mod outputs;
 mod pace;
 mod pointer;

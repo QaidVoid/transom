@@ -6,7 +6,10 @@ use std::{
     net::Shutdown,
     os::{
         fd::{AsFd, OwnedFd},
-        unix::net::{UnixListener, UnixStream},
+        unix::{
+            fs::FileExt,
+            net::{UnixListener, UnixStream},
+        },
     },
     time::Duration,
 };
@@ -50,6 +53,7 @@ use wayland_protocols::{
         },
         linux_dmabuf::zv1::client::{
             zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
+            zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
             zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
         linux_drm_syncobj::v1::client::{
@@ -171,6 +175,24 @@ pub enum Sighting {
     Seen(Duration),
     /// Nobody ever saw it.
     Unseen,
+}
+
+/// Kinds of memory that a window can use.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemoryOffer {
+    /// Whether the display may read them itself.
+    pub is_direct: bool,
+    /// The number of each format and that of the layout in memory.
+    pub formats: Vec<(u32, u64)>,
+}
+
+/// What a client learned so far about the memory for a window.
+#[derive(Debug, Default)]
+struct MemoryState {
+    table: Vec<(u32, u64)>,
+    next: MemoryOffer,
+    coming: Vec<MemoryOffer>,
+    offers: Vec<MemoryOffer>,
 }
 
 /// Identifies a GPU buffer that a [`Client`] wants to share.
@@ -305,6 +327,7 @@ impl Client {
             direct_sightings: 0,
             turns: None,
             timer: None,
+            memory: MemoryState::default(),
             picture: Pixels::new(0, 0),
             child: None,
         });
@@ -832,6 +855,23 @@ impl Client {
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.commit();
+    }
+
+    /// Asks which kinds of memory a window should use. From then on,
+    /// [`memory_offers`](Self::memory_offers) says it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer GPU buffers.
+    pub fn ask_for_memory(&mut self, window: Window) {
+        let dmabuf = bound(&self.state.globals.dmabuf);
+        let surface = &self.state.windows[window.0].surface;
+        dmabuf.get_surface_feedback(surface, &self.queue.handle(), window);
+    }
+
+    /// The kinds of memory that a window should use, from the best to the worst.
+    pub fn memory_offers(&self, window: Window) -> &[MemoryOffer] {
+        &self.state.windows[window.0].memory.offers
     }
 
     /// Whether the compositor lets clients say when their buffers are finished.
@@ -1472,6 +1512,7 @@ struct WindowState {
     direct_sightings: usize,
     turns: Option<WpFifoV1>,
     timer: Option<WpCommitTimerV1>,
+    memory: MemoryState,
     picture: Pixels,
     child: Option<(WlSurface, WlSubsurface)>,
 }
@@ -1614,7 +1655,7 @@ impl Dispatch<WlRegistry, ()> for State {
             let version = version.min(state.shell_version);
             globals.layers = Some(registry.bind(name, version, handle, ()));
         } else if interface == ZwpLinuxDmabufV1::interface().name {
-            globals.dmabuf = Some(registry.bind(name, 3, handle, ()));
+            globals.dmabuf = Some(registry.bind(name, 4, handle, ()));
         } else if interface == WpLinuxDrmSyncobjManagerV1::interface().name {
             globals.explicit_sync = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpFifoManagerV1::interface().name {
@@ -1888,6 +1929,51 @@ impl Dispatch<WpPresentationFeedback, (Window, usize)> for State {
         let answer = &mut state.windows[window.0].sightings[*picture];
         assert_eq!(*answer, None, "a picture gets one answer");
         *answer = Some(sighting);
+    }
+}
+
+impl Dispatch<ZwpLinuxDmabufFeedbackV1, Window> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufFeedbackV1,
+        event: zwp_linux_dmabuf_feedback_v1::Event,
+        window: &Window,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let memory = &mut state.windows[window.0].memory;
+        match event {
+            zwp_linux_dmabuf_feedback_v1::Event::FormatTable { fd, size } => {
+                let mut table = vec![0; size as usize];
+                let file = File::from(fd);
+                file.read_exact_at(&mut table, 0)
+                    .expect("the table can be read");
+                let (entries, _) = table.as_chunks::<16>();
+                let entries = entries.iter().map(|entry| {
+                    let entry = u128::from_ne_bytes(*entry);
+                    (entry as u32, (entry >> 64) as u64)
+                });
+                memory.table = entries.collect();
+            }
+            zwp_linux_dmabuf_feedback_v1::Event::TrancheFlags { flags } => {
+                let direct = zwp_linux_dmabuf_feedback_v1::TrancheFlags::Scanout;
+                memory.next.is_direct =
+                    matches!(flags, WEnum::Value(flags) if flags.contains(direct));
+            }
+            zwp_linux_dmabuf_feedback_v1::Event::TrancheFormats { indices } => {
+                let (indices, _) = indices.as_chunks();
+                let indices = indices.iter().map(|index| u16::from_ne_bytes(*index));
+                let formats = indices.map(|index| memory.table[usize::from(index)]);
+                memory.next.formats.extend(formats);
+            }
+            zwp_linux_dmabuf_feedback_v1::Event::TrancheDone => {
+                memory.coming.push(std::mem::take(&mut memory.next));
+            }
+            zwp_linux_dmabuf_feedback_v1::Event::Done => {
+                memory.offers = std::mem::take(&mut memory.coming);
+            }
+            _ => {}
+        }
     }
 }
 

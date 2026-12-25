@@ -5,9 +5,9 @@ use std::{collections::VecDeque, os::fd::OwnedFd, time::Duration};
 
 use smithay::{
     backend::{
-        allocator::Fourcc,
+        allocator::{Fourcc, Modifier},
         renderer::{
-            Bind, Color32F, Frame, ImportMemWl, Offscreen, Renderer,
+            Bind, Color32F, Frame, ImportDma, ImportMemWl, Offscreen, Renderer,
             damage::OutputDamageTracker,
             element::{Element as _, Id, Kind, RenderElement, UnderlyingStorage},
             gles::{GlesRenderer, GlesTexture},
@@ -16,11 +16,13 @@ use smithay::{
     },
     output::Output,
     utils::{Physical, Rectangle, Transform},
+    wayland::dmabuf::DmabufFeedback,
 };
 
 use crate::{
     backend::Way,
     monitors::{Head, Lit},
+    offers,
     render::{self, DrawError, Element, Picture},
 };
 
@@ -59,6 +61,9 @@ struct Display {
     delay: u32,
     work: Duration,
     takes_pictures: bool,
+    /// What a client that fills it should know about memory. The display reads
+    /// what is linear.
+    offer: Option<DmabufFeedback>,
     objections: u32,
     /// How many pixels its mode shows in a second, in thousandths.
     rate: i64,
@@ -212,9 +217,21 @@ impl Memory {
     /// Lets a display show the picture of a client that fills it, except in the
     /// next frames, where a test says that it cannot.
     pub(crate) fn take_pictures(&mut self, output: &Output, objections: u32) {
-        let display = self.display(output).1;
+        let (renderer, display) = self.display(output);
         display.takes_pictures = true;
         display.objections = objections;
+        display.offer = offers::node(renderer).and_then(|node| {
+            let formats = renderer.dmabuf_formats().into_iter();
+            let linear = formats.filter(|format| format.modifier == Modifier::Linear);
+            offers::direct(renderer, node.dev_id(), linear)
+        });
+    }
+
+    /// What a client that fills an output should know about memory.
+    pub(crate) fn offer(&self, output: &Output) -> Option<&DmabufFeedback> {
+        let mut displays = self.displays.iter();
+        let (_, display) = displays.find(|(other, _)| other == output)?;
+        display.offer.as_ref()
     }
 
     fn display(&mut self, output: &Output) -> (&mut GlesRenderer, &mut Display) {

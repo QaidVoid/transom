@@ -7,14 +7,19 @@ use smithay::{
         SwapBuffersError,
         renderer::{
             damage::OutputDamageTracker,
-            element::{Id, RenderElementStates},
+            element::{Element as _, Id, RenderElementStates},
             utils::Buffer,
         },
     },
     output::Output,
-    reexports::wayland_server::{Client, backend::GlobalId, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::{
+        Client, Resource, Weak, backend::GlobalId, protocol::wl_surface::WlSurface,
+    },
     utils::{Logical, Rectangle, Transform},
-    wayland::compositor::{SurfaceData, TraversalAction, with_surface_tree_downward},
+    wayland::{
+        compositor::{SurfaceData, TraversalAction, with_surface_tree_downward},
+        dmabuf::DmabufFeedback,
+    },
 };
 use tracing::{debug, warn};
 use transom_core::OutputId;
@@ -22,6 +27,7 @@ use transom_core::OutputId;
 use crate::{
     backend::{Accepted, Backend, Way, Work},
     feedback::{Sight, Submitted},
+    offers,
     progress::{PATIENCE, Signs},
     render::{self, DrawError, Element},
     schedule::{End, Schedule},
@@ -95,6 +101,11 @@ pub(crate) struct Screen {
     /// The same for the frame that comes next.
     coming: Targets,
     is_coming: bool,
+    /// What clients usually learn about the memory they may share.
+    offer: Option<DmabufFeedback>,
+    /// The surface that fills the output. Its client learns which memory the
+    /// display can read.
+    filler: Option<Weak<WlSurface>>,
 }
 
 impl Screen {
@@ -103,6 +114,7 @@ impl Screen {
         output: Output,
         global: GlobalId,
         transform: Transform,
+        offer: Option<DmabufFeedback>,
     ) -> Self {
         let (size, scale) = render::extent(&output);
         Self {
@@ -126,6 +138,8 @@ impl Screen {
             targets: Targets::default(),
             coming: Targets::default(),
             is_coming: false,
+            offer,
+            filler: None,
         }
     }
 
@@ -227,8 +241,11 @@ impl Screen {
             .damage_output(1, elements)
             .expect("the size of the output is known");
         let is_changed = changes.is_some();
+        let filler = render::filler(elements, &seen, &self.output);
+        let filler = filler.map(|(element, _)| element.id().clone());
         self.seen = Some(seen);
-        self.collect(surfaces, now);
+        let filler = self.collect(surfaces, filler.as_ref(), now);
+        self.fill(filler.as_ref(), backend.offer(&self.output));
         if !is_changed && !self.is_retry {
             self.counts.skipped += 1;
             self.schedule.rest(now);
@@ -318,8 +335,30 @@ impl Screen {
         Some(finished)
     }
 
-    /// Takes what the visible surfaces want to know about this frame.
-    fn collect<'a>(&mut self, surfaces: impl Iterator<Item = &'a WlSurface>, now: Duration) {
+    /// Notes which surface fills the output now. `direct` is what its client
+    /// should know about the memory that the display can read.
+    pub(crate) fn fill(&mut self, surface: Option<&WlSurface>, direct: Option<&DmabufFeedback>) {
+        let known = self.filler.as_ref().and_then(|known| known.upgrade().ok());
+        if known.as_ref() != surface {
+            if let Some((known, offer)) = known.zip(self.offer.as_ref()) {
+                offers::tell(&known, offer);
+            }
+            self.filler = surface.map(Resource::downgrade);
+        }
+        if let Some((surface, direct)) = surface.zip(direct) {
+            offers::tell(surface, direct);
+        }
+    }
+
+    /// Takes what the visible surfaces want to know about this frame. Returns the
+    /// one that belongs to the element `filler`.
+    fn collect<'a>(
+        &mut self,
+        surfaces: impl Iterator<Item = &'a WlSurface>,
+        filler: Option<&Id>,
+        now: Duration,
+    ) -> Option<WlSurface> {
+        let mut found = None;
         let Self {
             seen,
             signs,
@@ -330,11 +369,15 @@ impl Screen {
             if is_visible(seen.as_ref(), surface) {
                 signs.take(surface, states);
                 feedback.extend(Submitted::take(surface, states));
+                if filler.is_some_and(|filler| *filler == Id::from_wayland_resource(surface)) {
+                    found = Some(surface.clone());
+                }
             }
         });
         if !self.signs.is_empty() {
             self.signs_until.get_or_insert(now + PATIENCE);
         }
+        found
     }
 
     /// Notes that the display showed the frame which was on the way.

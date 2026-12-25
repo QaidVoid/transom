@@ -21,8 +21,9 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 use transom_config::Config;
+use transom_core::LayoutKind;
 use transom_core::Settings;
-use transom_test::{Device, GpuMemory, Harness, VirtualOutput};
+use transom_test::{Device, GpuMemory, Harness, MemoryOffer, VirtualOutput};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
     position: (0, 0),
@@ -145,4 +146,63 @@ fn a_gpu_buffer_shows_what_the_gpu_drew_and_a_wrong_one_is_refused() {
             node.display()
         );
     }
+}
+
+/// Whether an offer has a kind of memory that every GPU can write to, so that
+/// programs on another one than ours can be shown.
+fn has_common_memory(offer: &MemoryOffer) -> bool {
+    let linear = u64::from(Modifier::Linear);
+    let wanted = [Fourcc::Xrgb8888, Fourcc::Argb8888].map(|format| (format as u32, linear));
+    wanted.iter().all(|kind| offer.formats.contains(kind))
+}
+
+#[test]
+fn a_window_that_fills_a_display_learns_which_memory_that_reads() {
+    let gpus = Device::gpus().unwrap_or_default().into_iter();
+    let mut usable = gpus.filter(|(_, device)| transom::gl::renderer(device).is_ok());
+    let Some((_, device)) = usable.next() else {
+        eprintln!("NOT CHECKED: this machine has no GPU that Mesa can use");
+        return;
+    };
+    let mut harness = Harness::on_device(OUTPUT, &device);
+    harness.take_pictures(harness.first_output(), 0);
+    harness.configure(&Config {
+        settings: Settings {
+            layout: LayoutKind::Tile,
+            ..Settings::default()
+        },
+        border: 0,
+        ..Config::default()
+    });
+    let client = harness.connect();
+    let window = harness[client].open_window();
+    harness[client].ask_for_memory(window);
+    harness.settle();
+    let usual = harness[client].memory_offers(window).to_vec();
+    assert!(usual.iter().all(|offer| !offer.is_direct));
+    assert!(usual.iter().any(has_common_memory), "{usual:?}");
+
+    harness[client].acknowledge(window);
+    harness[client].draw(window, 64, 48, [255, 0, 0]);
+    harness.show();
+    let offers = harness[client].memory_offers(window);
+    let linear = u64::from(Modifier::Linear);
+    assert!(offers[0].is_direct && !offers[0].formats.is_empty());
+    assert!(
+        offers[0]
+            .formats
+            .iter()
+            .all(|(_, layout)| *layout == linear)
+    );
+    assert_eq!(offers[1..], usual);
+
+    let other = harness[client].open_window();
+    harness.settle();
+    harness[client].acknowledge(other);
+    harness[client].draw(other, 32, 48, [0, 255, 0]);
+    harness.settle();
+    harness[client].acknowledge(window);
+    harness[client].draw(window, 32, 48, [255, 0, 0]);
+    harness.show();
+    assert_eq!(harness[client].memory_offers(window), usual);
 }
