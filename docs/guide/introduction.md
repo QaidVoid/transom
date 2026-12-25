@@ -1,22 +1,36 @@
-# Introduction
+# What Transom is
 
-Your desktop as stained glass: Transom is a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session.
+Transom is a Wayland compositor and window manager. It draws the screen, passes input to your apps and decides where their windows go.
 
-The compositor draws the screen, passes input to your apps and decides where their windows go.
-
-::: warning Not ready to use
-Transom is in early development. It can run in a window of another session or on your monitors, where it arranges windows, follows window rules and runs what your keys are bound to. Running it on monitors is new. These pages describe only what works today, and they grow with the project.
+::: warning A preview
+There is no release yet. Transom runs on real monitors and has what a working day needs, but few people have used it so far. Keep the desktop that you have beside it.
 :::
+
+## What is different
+
+**A layout for each workspace.** Scroll through columns on one workspace, tile the next one and let everything float on the third. [Layouts](/windows/layouts) shows what there is.
+
+**A configuration that is checked first.** The file is written in [Stav](https://github.com/laft-linux/stav), a small typed language. A mistake shows a message with its line, and your session stays as it was. [The configuration file](/configuration/) explains how it works.
+
+**Windows that stay where you need them.** Floating windows [snap to edges](/windows/floating) and remember their places. You can [pin](/windows/workspaces#pinned-windows) one to every workspace, or keep one [a key away](/windows/scratchpads).
+
+**A say in what programs see.** You decide which programs may record the screen or type for you, and [hide a window](/session/capture#hide-a-window) from recordings.
+
+**No work when nothing changes.** Only the changed parts of the screen are drawn again, and an idle desktop draws nothing.
+
+## What works today
+
+| | |
+| --- | --- |
+| Layouts | Scroller, tile, monocle and floating. More are planned. |
+| Monitors | Several at different scales, unplugged and plugged in at any time, and virtual ones |
+| Input | Keyboards, mice, touchpads and input methods. Pens and touchscreens do nothing yet. |
+| Panels | Bars, launchers, wallpapers, notifications and lock screens that use the usual Wayland protocols |
+| Capture | Screenshots and recordings of monitors and single windows. Sharing the screen in a browser does not work yet. |
+| X11 apps | Through [xwayland-satellite](/session/x11) |
+
+Transom brings no bar, launcher or notifications of its own. You choose them, as in the [first session](/guide/first-session#add-a-bar-and-a-launcher).
 
 ## The name
 
 A transom is the crossbar that divides a window from the smaller window above it. The logo shows one, with a set of tiled panes below.
-
-## What it is being built to do
-
-- **Offer every common way of arranging windows.** Each workspace picks its own layout: scrolling, tiling, manual splits, grids, tabs or stacking.
-- **Be configured in a typed language.** The configuration is written in [Stav](https://github.com/laft-linux/stav), which checks the whole file before any of it applies. Hooks and custom layouts are functions in the same file.
-- **Keep failures small.** The desktop shell is a separate, optional program. A crash there does not close any app.
-- **Do no work when nothing changes.** Only the changed parts of the screen are drawn again.
-
-X11 apps will run through Xwayland. Transom itself is a Wayland compositor only.

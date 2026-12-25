@@ -776,6 +776,7 @@ type Action =
   | take_from_scratchpad
   ## Shows the window on more than its own workspace.
   | pin(to: PinTo)
+  ## Shows the window only on its own workspace again.
   | unpin
   ## Pins the window, or unpins it when it is pinned there already.
   | toggle_pin(to: PinTo = output)
@@ -787,7 +788,9 @@ type Action =
   | take_next_in
   ## Moves the last window of the group into a new one after it.
   | put_last_out
+  ## Changes how wide the window is, or its group.
   | width(change: Resize)
+  ## Changes how high the window is.
   | height(change: Resize)
   ## Goes to the next width of `preset_widths`.
   | cycle_width(way: Way = forward)
@@ -809,6 +812,7 @@ type Action =
   | center
   ## Moves the view so that all groups in view are in the center.
   | center_visible
+  ## Lets the window float above the others, or puts it back among them.
   | float(switch: Switch = toggle)
   ## Gives a floating window a place, and a size if there is one.
   | place(x: Anchor, y: Anchor, size: Option<FloatSize> = none)
@@ -829,8 +833,11 @@ type Action =
   | raise
   ## Puts the window below the other floating ones.
   | lower
+  ## Gives the window all the space that panels leave free.
   | maximize(switch: Switch = toggle)
+  ## Lets the window cover the whole output.
   | fullscreen(switch: Switch = toggle)
+  ## Hides the window until something shows it again, such as a taskbar.
   | minimize(switch: Switch = toggle)
   ## Runs a program with its arguments.
   | spawn(command: List<Str> where nonEmpty)

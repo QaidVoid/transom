@@ -60,7 +60,7 @@ const layouts: { name: string; wedge: string; panes: Pane[] }[] = [
     ],
   },
   {
-    name: 'Stacking',
+    name: 'Floating',
     wedge: 'M300 150 559.8 75A300 150 0 0 1 600 150z',
     panes: [
       { x: 3, y: 5, w: 46, h: 54 },
@@ -132,10 +132,18 @@ onBeforeUnmount(stop)
         {{ entry.name }}
       </button>
     </div>
+    <figcaption>Dwindle and Grid are planned.</figcaption>
   </figure>
 </template>
 
 <style scoped>
+figcaption {
+  margin-top: 12px;
+  text-align: center;
+  font-size: 0.9rem;
+  color: var(--vp-c-text-2);
+}
+
 .demo {
   position: relative;
   margin: 0;

@@ -7,7 +7,7 @@ type Shape = { x: number; y: number; w: number; h: number; tone: string }
 const ideas: { title: string; text: string; drawing: Shape[] }[] = [
   {
     title: 'Pick a layout for each workspace',
-    text: 'Scroll through your terminals, tile your editor and let everything else float. When none of the layouts fit, write your own in the configuration file.',
+    text: 'Scroll through your terminals, tile your editor and let everything else float. More layouts are on their way.',
     drawing: [
       { x: 0, y: 0, w: 34, h: 72, tone: 'cobalt' },
       { x: 38, y: 0, w: 34, h: 34, tone: 'lamp' },
@@ -67,13 +67,16 @@ const ideas: { title: string; text: string; drawing: Shape[] }[] = [
         <p class="lead">
           Your desktop as stained glass: Transom is a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session.
         </p>
-        <p class="status">It is in early development, so there is nothing to install yet.</p>
-        <VPButton text="Read the introduction" href="/guide/introduction" />
+        <p class="status">It is a preview without a release, and you build it from its source.</p>
+        <div class="ways">
+          <VPButton text="Install" href="/guide/install" />
+          <VPButton theme="alt" text="What Transom is" href="/guide/introduction" />
+        </div>
       </div>
       <LayoutDemo />
     </section>
     <section class="ideas" aria-labelledby="ideas">
-      <h2 id="ideas">What it is being built to do</h2>
+      <h2 id="ideas">What is different</h2>
       <dl>
         <div v-for="idea in ideas" :key="idea.title">
           <dt>
@@ -131,6 +134,12 @@ h1 {
 .status {
   margin: 14px 0 28px;
   color: var(--vp-c-text-2);
+}
+
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .ideas {

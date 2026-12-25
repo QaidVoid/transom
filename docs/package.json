@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vitepress dev",
-    "build": "vitepress build",
+    "dev": "bun reference.ts && vitepress dev",
+    "build": "bun reference.ts && vitepress build",
     "preview": "vitepress preview"
   },
   "devDependencies": {

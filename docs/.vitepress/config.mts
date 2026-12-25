@@ -24,17 +24,71 @@ export default defineConfig({
 
   themeConfig: {
     logo: '/favicon.svg',
-    nav: [{ text: 'Guide', link: '/guide/introduction', activeMatch: '/guide/' }],
+    nav: [
+      { text: 'Guide', link: '/guide/introduction', activeMatch: '^/(guide|configuration|windows|devices|session)/' },
+      { text: 'Reference', link: '/reference/settings', activeMatch: '^/reference/' },
+      { text: 'Contributing', link: '/contributing/', activeMatch: '^/contributing/' },
+    ],
     sidebar: [
       {
-        text: 'Guide',
+        text: 'Getting started',
         items: [
-          { text: 'Introduction', link: '/guide/introduction' },
-          { text: 'Building from source', link: '/guide/building' },
-          { text: 'Asking from other programs', link: '/guide/programs' },
+          { text: 'What Transom is', link: '/guide/introduction' },
+          { text: 'Install', link: '/guide/install' },
+          { text: 'Your first session', link: '/guide/first-session' },
+          { text: 'When something goes wrong', link: '/guide/troubleshooting' },
         ],
       },
+      {
+        text: 'Configuration',
+        items: [
+          { text: 'The configuration file', link: '/configuration/' },
+          { text: 'Keys and buttons', link: '/configuration/binds' },
+          { text: 'Rules', link: '/configuration/rules' },
+          { text: 'Programs and protocols', link: '/configuration/programs' },
+        ],
+      },
+      {
+        text: 'Windows',
+        items: [
+          { text: 'Layouts', link: '/windows/layouts' },
+          { text: 'Floating windows', link: '/windows/floating' },
+          { text: 'Workspaces', link: '/windows/workspaces' },
+          { text: 'Scratchpads', link: '/windows/scratchpads' },
+          { text: 'Focus and attention', link: '/windows/focus' },
+        ],
+      },
+      {
+        text: 'Monitors and input',
+        items: [
+          { text: 'Monitors', link: '/devices/monitors' },
+          { text: 'Virtual outputs', link: '/devices/virtual-outputs' },
+          { text: 'Keyboard and mouse', link: '/devices/input' },
+          { text: 'Input methods', link: '/devices/input-methods' },
+        ],
+      },
+      {
+        text: 'The session',
+        items: [
+          { text: 'Locking and idling', link: '/session/locking' },
+          { text: 'Screenshots and recordings', link: '/session/capture' },
+          { text: 'Copy, paste and drag', link: '/session/clipboard' },
+          { text: 'X11 apps', link: '/session/x11' },
+        ],
+      },
+      {
+        text: 'Reference',
+        items: [
+          { text: 'Settings', link: '/reference/settings' },
+          { text: 'Actions', link: '/reference/actions' },
+          { text: 'Command line', link: '/reference/command-line' },
+          { text: 'Messages', link: '/reference/messages' },
+        ],
+      },
+      { text: 'Contributing', items: [{ text: 'Working on Transom', link: '/contributing/' }] },
     ],
+    outline: [2, 3],
+    socialLinks: [{ icon: 'github', link: 'https://github.com/QaidVoid/transom' }],
     search: { provider: 'local' },
     footer: { message: 'Licensed under MIT or Apache-2.0, at your option.' },
   },

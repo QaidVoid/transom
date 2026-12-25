@@ -1,7 +1,10 @@
 /target
 /docs/node_modules
+/docs/reference/actions.md
+/docs/reference/settings.md
 /docs/.vitepress/cache
 /docs/.vitepress/dist
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/target
+/conformance/target
