@@ -24,7 +24,7 @@ use crate::{
     keys::Modifiers,
     notices::Notices,
     outputs::{Gpu, OutputSettings},
-    rules,
+    privacy, rules,
     written::Written,
 };
 
@@ -50,6 +50,7 @@ pub(crate) struct Source {
     detailed_binds: BTreeMap<String, SourceBind>,
     modes: BTreeMap<String, SourceMode>,
     rules: Vec<rules::Source>,
+    panel_rules: Vec<privacy::Source>,
     programs: BTreeMap<String, Program>,
     startup: Vec<String>,
     locker: Option<String>,
@@ -118,6 +119,7 @@ impl Source {
         let source = self;
         let mut errors = Vec::new();
         let rules = rules::read(source.rules, evaluated, &mut errors);
+        let panel_rules = privacy::read(source.panel_rules, evaluated, &mut errors);
         let layouts = source.keyboard.layouts.clone();
         let keyboard = keyboard::read(source.keyboard, evaluated, &mut errors);
         let mut reader = binds::Reader {
@@ -172,6 +174,7 @@ impl Source {
             notices: source.notices,
             binds,
             rules,
+            panel_rules,
             programs: source.programs,
             startup: source.startup,
             locker: source.locker,

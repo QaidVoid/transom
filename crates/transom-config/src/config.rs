@@ -14,6 +14,7 @@ use crate::{
     keyboard::Keyboard,
     notices::Notices,
     outputs::{Gpu, OutputSettings},
+    privacy::PanelRules,
     rules::Rules,
     written::Written,
 };
@@ -45,6 +46,8 @@ pub struct Config {
     pub binds: Binds,
     /// What happens to some windows without being asked for.
     pub rules: Rules,
+    /// What happens to some panels.
+    pub panel_rules: PanelRules,
     /// The programs that can be started, by name.
     pub programs: BTreeMap<String, Program>,
     /// The names of the programs that start with the session, in their order.

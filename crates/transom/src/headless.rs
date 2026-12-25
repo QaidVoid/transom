@@ -31,6 +31,7 @@ pub use crate::{
     pointer::{Scroll, ScrollAxis, ScrollSource},
     render::{DrawError, Picture},
     screen::Counts,
+    viewer::Viewer,
 };
 
 /// The properties of a virtual output.
@@ -446,8 +447,8 @@ impl Headless {
         }
     }
 
-    /// Draws the state of an output at the time `now` from nothing. Returns nothing when
-    /// the output is gone.
+    /// Draws from nothing what an output shows to a viewer at the time `now`.
+    /// Returns nothing when the output is gone.
     ///
     /// # Errors
     ///
@@ -455,8 +456,9 @@ impl Headless {
     pub fn full_redraw(
         &mut self,
         output: OutputId,
+        viewer: Viewer,
         now: Duration,
     ) -> Result<Option<Picture>, Error> {
-        Ok(self.compositor.picture(output, now).transpose()?)
+        Ok(self.compositor.picture(output, viewer, now).transpose()?)
     }
 }

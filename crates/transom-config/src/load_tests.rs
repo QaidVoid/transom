@@ -300,6 +300,7 @@ fn every_setting_reaches_the_model() {
             chord_timeout: Duration::from_millis(500),
         },
         rules: Config::default().rules,
+        panel_rules: Config::default().panel_rules,
         programs: BTreeMap::from([
             (
                 "bar".into(),

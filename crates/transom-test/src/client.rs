@@ -1029,6 +1029,20 @@ impl Client {
     ///
     /// Panics when the compositor does not offer panels.
     pub fn open_panel(&mut self, output: Option<usize>, wish: PanelWish) -> Panel {
+        self.open_named_panel(output, wish, "test")
+    }
+
+    /// Opens a panel like [`open_panel`](Self::open_panel), with this name.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the compositor does not offer panels.
+    pub fn open_named_panel(
+        &mut self,
+        output: Option<usize>,
+        wish: PanelWish,
+        name: &str,
+    ) -> Panel {
         let handle = self.queue.handle();
         let panel = Panel(self.state.panels.len());
         let globals = &self.state.globals;
@@ -1037,7 +1051,7 @@ impl Client {
             &surface,
             output.map(|output| &self.state.outputs.list[output]),
             wish.layer,
-            "test".to_owned(),
+            name.to_owned(),
             &handle,
             panel,
         );

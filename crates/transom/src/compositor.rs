@@ -87,7 +87,7 @@ use crate::{
     carry::Carried,
     clipboard::{self, Clipboard},
     colors::Colors,
-    cursor::{Cursor, Defaults},
+    cursor::{Cursor, Defaults, Visible},
     devices::Devices,
     drag,
     feedback::{self, Sight},
@@ -115,6 +115,7 @@ use crate::{
     taskbars::Taskbars,
     trust::{self, Pass, Source, Trust},
     ui::Ui,
+    viewer::Viewer,
     virtual_input::{self, Doer, VirtualKeyboards},
     waits::{Counted, MAX_COMMITS, Waits},
     windows::Windows,
@@ -346,6 +347,9 @@ impl Compositor {
             old.settings == new.settings && old.border == new.border && old.rules == new.rules
         }) {
             self.state.windows.configure(config);
+        }
+        if is_new(|old, new| old.panel_rules == new.panel_rules) {
+            self.state.layers.configure(&config.panel_rules);
         }
         if is_new(|old, new| old.keyboard == new.keyboard && old.binds == new.binds) {
             self.state.configure_keyboard(config, now);
@@ -771,10 +775,12 @@ impl Compositor {
         Some((&mut self.state.backend, &screen.output))
     }
 
-    /// Draws an output from nothing. Returns nothing when the output is gone.
+    /// Draws what an output shows to a viewer, from nothing. Returns nothing when
+    /// the output is gone.
     pub(crate) fn picture(
         &mut self,
         id: OutputId,
+        viewer: Viewer,
         now: Duration,
     ) -> Option<Result<Picture, DrawError>> {
         let State {
@@ -786,41 +792,73 @@ impl Compositor {
             cursor,
             ui,
             lock,
+            pointer,
             ..
         } = &mut self.state;
         let screen = screens.iter().find(|screen| screen.id == id)?;
         ui.render(id);
         let hosts = Hosts { windows, layers };
-        let own = (cursor, &*ui, &*lock);
-        let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
+        let visible = visible(viewer, hosts, popups, cursor, pointer);
+        let own = ((cursor, visible), &*ui, &*lock);
+        let elements = elements(
+            backend.renderer(),
+            screen,
+            hosts,
+            popups,
+            own,
+            (viewer, now),
+        );
         let picture = render::picture(backend.renderer(), &screen.output, &elements);
         Some(picture)
     }
 }
 
-/// Everything that an output shows, from the topmost element to the lowest.
+/// What a viewer may see of the cursor. Its shape tells what is below it.
+fn visible(
+    viewer: Viewer,
+    hosts: Hosts<'_>,
+    popups: &Popups,
+    cursor: &Cursor,
+    pointer: &Pointer,
+) -> Visible {
+    let is_open = |host: &WlSurface| hosts.are_open(host, viewer);
+    let below = pointer
+        .target
+        .as_ref()
+        .map(|(surface, _)| popups.owner_of(surface));
+    let origin = cursor.origin();
+    Visible {
+        has_shape: below.is_none_or(|host| is_open(&host)),
+        has_icon: viewer == Viewer::Display
+            || origin.is_none_or(|origin| origin.is_some_and(is_open)),
+    }
+}
+
+/// Everything that an output shows to a viewer, from the topmost element to the
+/// lowest.
 fn elements<'a>(
     renderer: &mut GlesRenderer,
     screen: &Screen,
     hosts: Hosts<'a>,
     popups: &Popups,
-    (cursor, ui, lock): (&mut Cursor, &'a Ui, &Lock),
-    now: Duration,
+    ((cursor, visible), ui, lock): ((&mut Cursor, Visible), &'a Ui, &Lock),
+    (viewer, now): (Viewer, Duration),
 ) -> Vec<Element<'a>> {
     let Hosts { windows, layers } = hosts;
     let (id, scale) = (screen.id, screen.scale());
-    let (above, below) = layers::around(windows, id);
+    let (above, below) = layers::around(windows, id, viewer);
+    let place = (id, scale);
     let mut elements = Vec::new();
-    cursor.elements(renderer, screen.bounds(), scale, &mut elements);
+    cursor.elements(renderer, screen.bounds(), scale, visible, &mut elements);
     if !lock.is_open() {
         lock.elements(renderer, screen, &mut elements);
         return elements;
     }
     ui.elements(renderer, id, scale, &mut elements);
-    popups.elements(renderer, hosts, id, scale, &mut elements);
-    layers.elements(renderer, above, id, scale, &mut elements);
-    windows.elements(renderer, id, scale, now, &mut elements);
-    layers.elements(renderer, below, id, scale, &mut elements);
+    popups.elements(renderer, hosts, place, viewer, &mut elements);
+    layers.elements(renderer, above, place, viewer, &mut elements);
+    windows.elements(renderer, id, scale, (viewer, now), &mut elements);
+    layers.elements(renderer, below, place, viewer, &mut elements);
     elements
 }
 
@@ -1017,8 +1055,15 @@ impl State {
         } = self;
         let hosts = Hosts { windows, layers };
         let pictures = screens.iter().map(|screen| {
-            let own = (&mut *cursor, &*ui, &*lock);
-            let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
+            let own = ((&mut *cursor, Visible::ALL), &*ui, &*lock);
+            let elements = elements(
+                backend.renderer(),
+                screen,
+                hosts,
+                popups,
+                own,
+                (Viewer::Display, now),
+            );
             (screen.output.clone(), elements)
         });
         let pictures = pictures.collect();
@@ -1091,7 +1136,7 @@ impl State {
             if screen.takes_colors() {
                 colors.apply(backend, &screen.output, id);
             }
-            let (above, below) = layers::around(windows, id);
+            let (above, below) = layers::around(windows, id, Viewer::Display);
             let targets = screen.coming_targets();
             if lock.is_open() {
                 popups.aim(hosts, id, scale, targets);
@@ -1102,8 +1147,15 @@ impl State {
             } else {
                 lock.aim(id, targets);
             }
-            let own = (&mut *cursor, &*ui, &*lock);
-            let elements = elements(backend.renderer(), screen, hosts, popups, own, now);
+            let own = ((&mut *cursor, Visible::ALL), &*ui, &*lock);
+            let elements = elements(
+                backend.renderer(),
+                screen,
+                hosts,
+                popups,
+                own,
+                (Viewer::Display, now),
+            );
             let surfaces = surfaces(screen, hosts, popups, cursor, lock);
             if let Some(finished) =
                 screen.draw(backend, &elements, surfaces, !lock.is_open(), now)?

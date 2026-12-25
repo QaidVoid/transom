@@ -2,7 +2,11 @@
 //! window.
 
 use smithay::{
-    backend::renderer::{element::Kind, gles::GlesRenderer, utils::with_renderer_surface_state},
+    backend::renderer::{
+        element::{Id, Kind, solid::SolidColorRenderElement},
+        gles::GlesRenderer,
+        utils::{CommitCounter, with_renderer_surface_state},
+    },
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     utils::{Logical, Physical, Point, Rectangle, Size},
@@ -14,12 +18,15 @@ use smithay::{
         xdg::PopupSurface,
     },
 };
+use transom_config::{PanelRules, Privacy};
 use transom_core::{Input, OutputId, Rect};
 
 use crate::{
     compositor::State,
     render::{self, Element},
+    scene,
     targets::{Owner, Targets},
+    viewer::{BOX, Look, Viewer},
     windows::Windows,
 };
 
@@ -34,6 +41,8 @@ pub(crate) struct Layers {
     /// Whether a panel changed in a way that moves it or something else.
     is_stale: bool,
     focus: Option<Focus>,
+    /// Missing until a configuration is loaded.
+    rules: Option<PanelRules>,
 }
 
 /// A surface that belongs to an output.
@@ -48,6 +57,9 @@ struct Panel {
     place: Point<i32, Logical>,
     /// What its program calls it.
     name: String,
+    privacy: Privacy,
+    /// Names the plain area that hides it from some viewers.
+    cover: Id,
 }
 
 /// The panel to which the user gave the keyboard.
@@ -239,7 +251,21 @@ impl Layers {
             list: Vec::new(),
             is_stale: false,
             focus: None,
+            rules: None,
         }
+    }
+
+    /// Uses other rules.
+    pub(crate) fn configure(&mut self, rules: &PanelRules) {
+        for panel in &mut self.list {
+            panel.privacy = rules.privacy(&panel.name);
+        }
+        self.rules = Some(rules.clone());
+    }
+
+    /// Who can see a panel.
+    pub(crate) fn privacy(&self, surface: &WlSurface) -> Option<Privacy> {
+        self.find(surface).map(|panel| panel.privacy)
     }
 
     fn find(&self, surface: &WlSurface) -> Option<&Panel> {
@@ -365,11 +391,26 @@ impl Layers {
         &self,
         renderer: &mut GlesRenderer,
         layers: &[Layer],
-        output: OutputId,
-        scale: f64,
+        (output, scale): (OutputId, f64),
+        viewer: Viewer,
         elements: &mut Vec<Element<'_>>,
     ) {
-        for (surface, at) in self.pictures(layers, output, scale) {
+        for (panel, at) in self.pictures(layers, output, scale) {
+            match viewer.look(panel.privacy) {
+                Look::Open => {}
+                Look::Missing => continue,
+                Look::Boxed => {
+                    let size = panel.wish.picture.unwrap_or_default();
+                    let size = scene::pixel(size.to_point(), scale).to_size();
+                    let (id, area) = (panel.cover.clone(), Rectangle::new(at, size));
+                    let commit = CommitCounter::default();
+                    let kind = Kind::Unspecified;
+                    let cover = SolidColorRenderElement::new(id, area, commit, BOX, kind);
+                    elements.push(cover.into());
+                    continue;
+                }
+            }
+            let surface = panel.surface.wl_surface();
             let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
             elements.extend(parts.into_iter().map(Element::from));
         }
@@ -384,7 +425,8 @@ impl Layers {
         scale: f64,
         targets: &mut Targets,
     ) {
-        for (surface, at) in self.pictures(layers, output, scale) {
+        for (panel, at) in self.pictures(layers, output, scale) {
+            let surface = panel.surface.wl_surface();
             targets.add_surface(&Owner::Panel(surface.clone()), surface, at, None);
         }
     }
@@ -396,7 +438,7 @@ impl Layers {
         layers: &[Layer],
         output: OutputId,
         scale: f64,
-    ) -> impl Iterator<Item = (&WlSurface, Point<i32, Physical>)> {
+    ) -> impl Iterator<Item = (&Panel, Point<i32, Physical>)> {
         layers.iter().flat_map(move |layer| {
             let list = self.list.iter().rev();
             let list = list.filter(move |panel| {
@@ -405,16 +447,20 @@ impl Layers {
             });
             list.map(move |panel| {
                 let at = panel.place.to_f64().to_physical(scale).to_i32_round();
-                (panel.surface.wl_surface(), at)
+                (panel, at)
             })
         })
     }
 }
 
-/// The layers above and below the windows of an output. While one of them is
-/// fullscreen, only the topmost layer can be seen.
-pub(crate) fn around(windows: &Windows, output: OutputId) -> (&'static [Layer], &'static [Layer]) {
-    if windows.covers(output) {
+/// The layers above and below the windows of an output. While a viewer sees that
+/// one of them is fullscreen, only the topmost layer is there.
+pub(crate) fn around(
+    windows: &Windows,
+    output: OutputId,
+    viewer: Viewer,
+) -> (&'static [Layer], &'static [Layer]) {
+    if windows.covers_for(viewer, output) {
         (&[Layer::Overlay], &[])
     } else {
         LAYERS.split_at(2)
@@ -481,7 +527,13 @@ impl WlrLayerShellHandler for State {
                 is_open: false,
                 wish: Wish::new(layer),
                 place: Point::default(),
+                privacy: self
+                    .layers
+                    .rules
+                    .as_ref()
+                    .map_or(Privacy::STRICTEST, |rules| rules.privacy(&name)),
                 name,
+                cover: Id::new(),
             }),
             None => surface.send_close(),
         }

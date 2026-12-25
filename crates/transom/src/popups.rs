@@ -13,14 +13,16 @@ use smithay::{
     wayland::shell::xdg::{PopupSurface, PositionerState},
 };
 use tracing::debug;
+use transom_config::Privacy;
 use transom_core::OutputId;
 
 use crate::{
-    compositor::State,
+    compositor::{State, root},
     layers::Layers,
     render::{self, Element},
     suggestions::Suggestions,
     targets::{self, Owner, Targets},
+    viewer::{Look, Viewer},
     windows::{self, Windows},
 };
 
@@ -54,6 +56,15 @@ impl Hosts<'_> {
         self.windows.is_on(host, output) || self.layers.is_on(host, output)
     }
 
+    /// Whether a viewer sees a window or panel as it is, and with it everything
+    /// that belongs to it.
+    pub(crate) fn are_open(&self, host: &WlSurface, viewer: Viewer) -> bool {
+        let window = || Some(self.windows.privacy(self.windows.id_of(host)?));
+        let privacy = || window().or_else(|| self.layers.privacy(host));
+        viewer == Viewer::Display
+            || viewer.look(privacy().unwrap_or(Privacy::STRICTEST)) == Look::Open
+    }
+
     fn owner(&self, host: &WlSurface) -> Option<Owner> {
         let panel = || {
             self.layers
@@ -85,6 +96,13 @@ impl Popups {
     pub(crate) fn host_of(&self, surface: &WlSurface) -> Option<&WlSurface> {
         let host = self.find(surface).map(|popup| &popup.host);
         host.or_else(|| self.suggestions.host_of(surface))
+    }
+
+    /// The window or panel that any surface belongs to in the end. A surface that
+    /// belongs to neither is returned as it is.
+    pub(crate) fn owner_of(&self, surface: &WlSurface) -> WlSurface {
+        let root = root(surface);
+        self.host_of(&root).cloned().unwrap_or(root)
     }
 
     /// The surfaces of all popups with what they belong to.
@@ -151,12 +169,15 @@ impl Popups {
         &self,
         renderer: &mut GlesRenderer,
         hosts: Hosts<'_>,
-        output: OutputId,
-        scale: f64,
+        (output, scale): (OutputId, f64),
+        viewer: Viewer,
         elements: &mut Vec<Element<'_>>,
     ) {
         let above = self.places_above(hosts, output, scale);
-        let others = self.list.iter().rev().filter_map(|popup| {
+        let above = above.filter(|(_, host, _)| hosts.are_open(host, viewer));
+        let others = self.list.iter().rev();
+        let others = others.filter(|popup| hosts.are_open(&popup.host, viewer));
+        let others = others.filter_map(|popup| {
             let at = self.place(popup, hosts, output, scale)?;
             Some((popup.surface.wl_surface(), at))
         });

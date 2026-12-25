@@ -48,7 +48,7 @@ pub use sleeper::{Inhibitor, Notice};
 pub use taskbar::{ListedWindow, ListedWorkspace, NamedWindow, WorkspaceGroup};
 pub use transom::gl::Device;
 pub use transom::headless::{
-    Counts, Fate, Picture, Scroll, ScrollAxis, ScrollSource, VirtualMonitor, VirtualOutput,
+    Counts, Fate, Picture, Scroll, ScrollAxis, ScrollSource, Viewer, VirtualMonitor, VirtualOutput,
 };
 pub use transom::trust::Source;
 pub use transom_core::OutputId;

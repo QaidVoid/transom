@@ -7,7 +7,7 @@ use std::{
 
 use transom::{
     gl::Device,
-    headless::{Counts, Fate, Headless, Picture, Scroll, VirtualMonitor, VirtualOutput},
+    headless::{Counts, Fate, Headless, Picture, Scroll, Viewer, VirtualMonitor, VirtualOutput},
     trust::Source,
 };
 use transom_config::{Config, Invalid, Start};
@@ -521,8 +521,17 @@ impl Harness {
     ///
     /// Panics when the output is gone or cannot be drawn.
     pub fn full_redraw(&mut self, output: OutputId) -> Picture {
+        self.redraw_for(output, Viewer::Display)
+    }
+
+    /// What a viewer sees of an output at present, drawn from nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`full_redraw`](Self::full_redraw).
+    pub fn redraw_for(&mut self, output: OutputId, viewer: Viewer) -> Picture {
         self.compositor
-            .full_redraw(output, self.now)
+            .full_redraw(output, viewer, self.now)
             .expect("the output can be drawn")
             .expect("the output exists")
     }

@@ -8,6 +8,7 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Rectangle, Size},
 };
+use transom_config::Privacy;
 use transom_core::{OutputId, Placement, WindowId};
 
 use crate::{render::Element, surface::SurfacePicture};
@@ -142,6 +143,8 @@ pub(crate) struct Ghost {
     pub(crate) surface: WlSurface,
     pub(crate) space: Space,
     pub(crate) picture: Vec<SurfacePicture>,
+    /// Who could see it when it was made.
+    pub(crate) privacy: Privacy,
 }
 
 /// The line around a window, and what fills it where the window is missing.

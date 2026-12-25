@@ -33,7 +33,8 @@ use smithay::{
 };
 use tracing::{debug, info};
 use transom_config::{
-    Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation,
+    Decorations, FocusRequests, HideFrom, Identity, Live, Matching, Opening, Privacy, Rules,
+    Situation,
 };
 use transom_core::{
     Action, Anchor, Change, Changes, Definition, FloatCommand, Input, Landing, Limits, NewWindow,
@@ -50,6 +51,7 @@ use crate::{
     scene::{self, Frame, Ghost, Scene, Shown, Space, View},
     targets::{Owner, Targets},
     transaction::Transactions,
+    viewer::{BOX, Look, Viewer},
 };
 
 /// The largest width and height that a client is believed to have.
@@ -121,6 +123,8 @@ struct Window {
     id: Option<WindowId>,
     created: Duration,
     matching: Matching,
+    /// Who can see it because of a parent that it does not have any more.
+    inherited: Option<Privacy>,
     opening: Opening,
     /// Whether the rules for opening are over, because the user did something
     /// with the window or one of them came late already.
@@ -226,6 +230,9 @@ impl Windows {
             window.opening = self.rules.opening(&matching);
             window.matching = matching;
         }
+        for ghost in &mut self.ghosts {
+            ghost.privacy = Privacy::STRICTEST;
+        }
         self.tell(Input::Configured(config.settings.clone()));
         self.is_stale = true;
     }
@@ -287,6 +294,7 @@ impl Windows {
             id: None,
             created: self.now,
             matching: Matching::default(),
+            inherited: None,
             opening: Opening::default(),
             is_settled: false,
             request: Request::default(),
@@ -372,6 +380,71 @@ impl Windows {
     /// Whether a fullscreen window covers an output.
     pub(crate) fn covers(&self, output: OutputId) -> bool {
         self.scene.is_covered(output)
+    }
+
+    /// Whether a viewer sees a fullscreen window that covers an output.
+    pub(crate) fn covers_for(&self, viewer: Viewer, output: OutputId) -> bool {
+        let area = self.model.output(output).map(|output| output.area);
+        let mut shown = self.scene.on(output).iter();
+        self.covers(output)
+            && !shown.any(|shown| {
+                let is_all = Some(shown.placement.rect) == area;
+                is_all && self.look(shown.placement.window, viewer) == Look::Missing
+            })
+    }
+
+    /// Who can see a window. A dialog is as private as the window that it belongs
+    /// to, unless a rule says something else about it. When a window is gone,
+    /// nobody knows any more, so it is private.
+    pub(crate) fn privacy(&self, id: WindowId) -> Privacy {
+        let (mut hide_from, mut hide_as) = (None, None);
+        let mut next = Some(id);
+        while let Some(id) = next {
+            let mut windows = self.list.iter();
+            let window = windows.find(|window| window.id == Some(id));
+            let Some((window, known)) = window.zip(self.model.window(id)) else {
+                return Privacy::STRICTEST;
+            };
+            let live = self.live(&self.model, window, id);
+            let inherited = window.inherited;
+            hide_from = hide_from.or(live.hide_from);
+            hide_from = hide_from.or(inherited.map(|privacy| privacy.hide_from));
+            hide_as = hide_as.or(live.hide_as);
+            hide_as = hide_as.or(inherited.map(|privacy| privacy.hide_as));
+            next = known.parent;
+        }
+        Privacy {
+            hide_from: hide_from.unwrap_or_default(),
+            hide_as: hide_as.unwrap_or_default(),
+        }
+    }
+
+    /// Lets some windows stay as private as a parent that they are about to lose.
+    /// They still show the same.
+    fn bequeath(
+        &mut self,
+        parent: WindowId,
+        is_child: impl Fn(WindowId, &transom_core::Window) -> bool,
+    ) {
+        let privacy = self.privacy(parent);
+        if privacy.hide_from == HideFrom::Nobody {
+            return;
+        }
+        for window in &mut self.list {
+            let known = window.id.and_then(|id| Some((id, self.model.window(id)?)));
+            if known.is_some_and(|(id, known)| is_child(id, known)) {
+                window.inherited = Some(privacy);
+            }
+        }
+    }
+
+    /// How a window looks, or the kept picture of one that is gone.
+    fn look(&self, id: WindowId, viewer: Viewer) -> Look {
+        if viewer == Viewer::Display {
+            return Look::Open;
+        }
+        let ghost = self.ghosts.iter().find(|ghost| ghost.window == id);
+        viewer.look(ghost.map_or_else(|| self.privacy(id), |ghost| ghost.privacy))
     }
 
     /// The open window that other programs know by this number.
@@ -587,11 +660,14 @@ impl Windows {
         window.is_led = false;
         window.is_settled = false;
         window.created = self.now;
-        if let Some(id) = window.id.take() {
+        if let Some(id) = window.id {
+            self.bequeath(id, |_, child| child.parent == Some(id));
+            self.list[index].id = None;
             self.transactions.forget(id);
             self.is_stale = true;
             self.tell(Input::WindowClosed(id));
         }
+        self.list[index].inherited = None;
     }
 
     /// Tells the model how large a window is and which sizes it accepts.
@@ -959,6 +1035,7 @@ impl Windows {
                 output: output_id,
                 surface: surface.clone(),
                 space,
+                privacy: self.privacy(id),
                 picture: render::surface(renderer, surface, at, scale, Kind::Unspecified),
             });
         }
@@ -1151,7 +1228,7 @@ impl Windows {
         renderer: &mut GlesRenderer,
         id: OutputId,
         scale: f64,
-        now: Duration,
+        (viewer, now): (Viewer, Duration),
         elements: &mut Vec<Element<'a>>,
     ) {
         let Some(output) = self.model.output(id) else {
@@ -1168,8 +1245,15 @@ impl Windows {
         let on = id;
         for shown in self.scene.on(id).iter().rev() {
             let id = shown.placement.window;
+            let look = self.look(id, viewer);
+            if look == Look::Missing {
+                continue;
+            }
             if let Some(ghost) = self.ghosts.iter().find(|ghost| ghost.window == id) {
-                if ghost.output == on {
+                if ghost.output == on && look == Look::Boxed {
+                    elements.push(shown.frame.fill(ghost.space, BOX));
+                    shown.frame.draw(ghost.space, elements);
+                } else if ghost.output == on {
                     elements.extend(ghost.picture.iter().map(Element::from));
                     shown.frame.draw(ghost.space, elements);
                 }
@@ -1180,6 +1264,11 @@ impl Windows {
                 continue;
             };
             let (space, at) = self.space(window, shown, output, scale);
+            if look == Look::Boxed {
+                elements.push(shown.frame.fill(space, BOX));
+                shown.frame.draw(space, elements);
+                continue;
+            }
             let surface = window.toplevel.wl_surface();
             let picture = render::surface(renderer, surface, at, scale, pace::kind_at(now));
             let is_cut = window.is_late || shown.is_led;
@@ -1238,6 +1327,10 @@ impl Windows {
         let parent = toplevel.parent();
         let parent = parent.and_then(|parent| self.list[self.position(&parent)?].id);
         if let Some(window) = self.list[index].id {
+            let former = self.model.window(window).and_then(|known| known.parent);
+            if let Some(former) = former.filter(|former| Some(*former) != parent) {
+                self.bequeath(former, |child, _| child == window);
+            }
             let input = Input::WindowOwned {
                 window,
                 parent,

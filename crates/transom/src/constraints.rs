@@ -20,10 +20,7 @@ use smithay::{
     },
 };
 
-use crate::{
-    compositor::{State, root},
-    keyboard::input_time,
-};
+use crate::{compositor::State, keyboard::input_time};
 
 /// How often the distance to the edge of a region is halved. That is far less
 /// than a pixel at the end, also for the largest movements.
@@ -215,10 +212,7 @@ impl State {
     /// Whether the keyboard is with a surface, or with something that belongs to
     /// the same window or panel.
     fn has_keyboard(&self, surface: &WlSurface) -> bool {
-        let host = |surface: &WlSurface| {
-            let root = root(surface);
-            self.popups.host_of(&root).cloned().unwrap_or(root)
-        };
+        let host = |surface: &WlSurface| self.popups.owner_of(surface);
         let holder = self.keyboard.handle.current_focus();
         holder.is_some_and(|holder| host(&holder) == host(surface))
     }

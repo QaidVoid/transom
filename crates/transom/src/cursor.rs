@@ -80,6 +80,32 @@ impl Defaults {
 
 /// The cursor and what it shows.
 #[derive(Debug)]
+struct Icon {
+    surface: WlSurface,
+    /// Where it begins, seen from the pointer.
+    start: Point<i32, Logical>,
+    /// The window or panel that it was dragged out of.
+    origin: Option<WlSurface>,
+}
+
+/// What a viewer may see of the cursor.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Visible {
+    /// Whether it has the shape that a client gave it. Otherwise it is the
+    /// usual arrow.
+    pub(crate) has_shape: bool,
+    /// Whether what it carries is there.
+    pub(crate) has_icon: bool,
+}
+
+impl Visible {
+    pub(crate) const ALL: Self = Self {
+        has_shape: true,
+        has_icon: true,
+    };
+}
+
+#[derive(Debug)]
 pub(crate) struct Cursor {
     defaults: Defaults,
     settings: transom_config::Cursor,
@@ -89,7 +115,7 @@ pub(crate) struct Cursor {
     loaded: HashMap<(CursorIcon, u64), Loaded>,
     image: CursorImageStatus,
     /// What the pointer carries, and where that begins relative to it.
-    carried: Option<(WlSurface, Point<i32, Logical>)>,
+    carried: Option<Icon>,
     /// Where the pointer is among the outputs. Nobody knows that before it is
     /// used for the first time.
     location: Option<Point<f64, Logical>>,
@@ -212,19 +238,30 @@ impl Cursor {
         self.image = image;
     }
 
-    /// Shows a surface next to the pointer, or none any more.
-    pub(crate) fn carry(&mut self, surface: Option<WlSurface>) {
-        self.carried = surface.map(|surface| {
-            let start = moved(&surface).unwrap_or_default();
-            (surface, start)
+    /// Shows a surface next to the pointer, or none any more. `origin` is the
+    /// window or panel that it was dragged out of, if anybody knows that.
+    pub(crate) fn carry(&mut self, surface: Option<WlSurface>, origin: Option<WlSurface>) {
+        self.carried = surface.map(|surface| Icon {
+            start: moved(&surface).unwrap_or_default(),
+            surface,
+            origin,
         });
+    }
+
+    /// The window or panel that something was dragged out of. The outer value is
+    /// missing when nothing is carried.
+    pub(crate) fn origin(&self) -> Option<Option<&WlSurface>> {
+        self.carried.as_ref().map(|icon| icon.origin.as_ref())
     }
 
     /// Follows a commit of a surface that is used as the cursor or next to it.
     /// When it moves its content, the place of the pointer in it moves the
     /// other way.
     pub(crate) fn committed(&mut self, surface: &WlSurface) {
-        let carried = self.carried.as_mut().filter(|(icon, _)| icon == surface);
+        let carried = self
+            .carried
+            .as_mut()
+            .filter(|icon| icon.surface == *surface);
         let is_hotspot = with_states(surface, |states| {
             states.data_map.get::<CursorImageSurfaceData>().is_some()
         });
@@ -234,7 +271,7 @@ impl Cursor {
         let Some(delta) = moved(surface) else {
             return;
         };
-        if let Some((_, start)) = carried {
+        if let Some(Icon { start, .. }) = carried {
             *start = Point::from((
                 start.x.saturating_add(delta.x),
                 start.y.saturating_add(delta.y),
@@ -254,7 +291,7 @@ impl Cursor {
             CursorImageStatus::Surface(surface) => Some(surface),
             _ => None,
         };
-        let carried = self.carried.as_ref().map(|(surface, _)| surface);
+        let carried = self.carried.as_ref().map(|icon| &icon.surface);
         let surfaces = image.into_iter().chain(carried);
         surfaces.filter(|surface| surface.is_alive())
     }
@@ -266,6 +303,7 @@ impl Cursor {
         renderer: &mut GlesRenderer,
         area: Rectangle<f64, Logical>,
         scale: f64,
+        visible: Visible,
         elements: &mut Vec<Element<'_>>,
     ) {
         let is_near = |location: &Point<_, _>| self.touches(area, *location);
@@ -274,10 +312,10 @@ impl Cursor {
         };
         let point = location - area.loc;
         if !self.is_hidden {
-            self.draw_image(renderer, point, scale, elements);
+            self.draw_image(renderer, point, scale, visible.has_shape, elements);
         }
-        let carried = self.carried.as_ref();
-        if let Some((surface, start)) = carried.filter(|(surface, _)| surface.is_alive()) {
+        let carried = self.carried.as_ref().filter(|_| visible.has_icon);
+        if let Some(Icon { surface, start, .. }) = carried.filter(|it| it.surface.is_alive()) {
             let at = (point + start.to_f64()).to_physical(scale).to_i32_round();
             let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
             let point = point.to_physical(scale).to_i32_round();
@@ -291,9 +329,11 @@ impl Cursor {
         renderer: &mut GlesRenderer,
         point: Point<f64, Logical>,
         scale: f64,
+        has_shape: bool,
         elements: &mut Vec<Element<'_>>,
     ) {
         let icon = match &self.image {
+            _ if !has_shape => CursorIcon::Default,
             CursorImageStatus::Hidden => return,
             CursorImageStatus::Surface(surface) if surface.is_alive() => {
                 let start = point - hotspot(surface).to_f64();

@@ -2,14 +2,17 @@
 
 use std::time::Duration;
 
-use regex::{RegexSet, RegexSetBuilder};
+use regex::{RegexSet, RegexSetBuilder, SetMatches};
 use serde::Deserialize;
 use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan, Span};
 use transom_core::{Anchor, Length, OutputIdentity, PinTo, WorkspaceRef};
 
 use transom_ipc as ipc;
 
-use crate::action::InModel;
+use crate::{
+    action::InModel,
+    privacy::{HideAs, HideFrom},
+};
 
 /// How much memory the compiled patterns for one kind of text may take, in
 /// bytes. Hundreds of ordinary ones need a few percent of it.
@@ -45,7 +48,13 @@ struct Fit {
 
 /// Regular expressions that are all tried in one pass over a text.
 #[derive(Debug, Clone)]
-struct Patterns(RegexSet);
+pub(crate) struct Patterns(RegexSet);
+
+impl Patterns {
+    pub(crate) fn matches(&self, text: &str) -> SetMatches {
+        self.0.matches(text)
+    }
+}
 
 impl PartialEq for Patterns {
     fn eq(&self, other: &Self) -> bool {
@@ -128,6 +137,10 @@ pub struct Live {
     pub keep_clipboard: Option<bool>,
     /// Who draws its edges.
     pub decorations: Option<Decorations>,
+    /// Who cannot see it.
+    pub hide_from: Option<HideFrom>,
+    /// What these see instead.
+    pub hide_as: Option<HideAs>,
 }
 
 impl Live {
@@ -154,6 +167,12 @@ impl Live {
                 self.decorations.map(word),
                 next.decorations.map(word),
             ),
+            (
+                "hide_from",
+                self.hide_from.map(word),
+                next.hide_from.map(word),
+            ),
+            ("hide_as", self.hide_as.map(word), next.hide_as.map(word)),
         ];
         let different = fields
             .into_iter()
@@ -197,9 +216,9 @@ impl Rules {
     /// Finds the rules that are about a window. This tries every pattern, so
     /// keep the result.
     pub fn matching(&self, window: &Identity<'_>) -> Matching {
-        let app_ids = self.app_ids.0.matches(window.app_id);
-        let titles = self.titles.0.matches(window.title);
-        let tags = self.tags.0.matches(window.tag);
+        let app_ids = self.app_ids.matches(window.app_id);
+        let titles = self.titles.matches(window.title);
+        let tags = self.tags.matches(window.tag);
         let fits = |fit: &Fit| {
             fit.app_id.is_none_or(|index| app_ids.matched(index))
                 && fit.title.is_none_or(|index| titles.matched(index))
@@ -259,11 +278,15 @@ impl Rules {
                     has_tiled_edges,
                     keep_clipboard,
                     decorations,
+                    hide_from,
+                    hide_as,
                 } = &rule.live;
                 replace(&mut live.focus_requests, focus_requests);
                 replace(&mut live.has_tiled_edges, has_tiled_edges);
                 replace(&mut live.keep_clipboard, keep_clipboard);
                 replace(&mut live.decorations, decorations);
+                replace(&mut live.hide_from, hide_from);
+                replace(&mut live.hide_as, hide_as);
             }
         }
         live
@@ -274,7 +297,7 @@ impl Rules {
     }
 }
 
-fn replace<T: Clone>(old: &mut Option<T>, new: &Option<T>) {
+pub(crate) fn replace<T: Clone>(old: &mut Option<T>, new: &Option<T>) {
     if new.is_some() {
         old.clone_from(new);
     }
@@ -361,19 +384,23 @@ impl SourceState {
 
 /// Patterns of one kind of text, each with its place in the files.
 #[derive(Default)]
-struct Collected {
+pub(crate) struct Collected {
     patterns: Vec<String>,
     paths: Vec<[String; 5]>,
 }
 
 impl Collected {
-    fn add(&mut self, pattern: Option<String>, path: [&str; 5]) -> Option<usize> {
+    pub(crate) fn add(&mut self, pattern: Option<String>, path: [&str; 5]) -> Option<usize> {
         self.patterns.push(pattern?);
         self.paths.push(path.map(str::to_owned));
         Some(self.patterns.len() - 1)
     }
 
-    fn compile(self, evaluated: &Evaluated, errors: &mut Vec<FileDiagnostic>) -> Patterns {
+    pub(crate) fn compile(
+        self,
+        evaluated: &Evaluated,
+        errors: &mut Vec<FileDiagnostic>,
+    ) -> Patterns {
         let whole = |pattern: &String| format!(r"\A(?:{pattern})\z");
         let build = |patterns: &[String]| {
             RegexSetBuilder::new(patterns.iter().map(whole))

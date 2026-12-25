@@ -306,7 +306,7 @@ impl State {
         };
         let is_cancelled = carried.end == Some(End::Cancelled);
         self.change_cursor();
-        self.cursor.carry(None);
+        self.cursor.carry(None, None);
         self.cursor.set_image(CursorImageStatus::default_named());
         self.change_cursor();
         if is_cancelled {
@@ -377,6 +377,8 @@ impl WaylandDndGrabHandler for State {
             button,
             location,
         };
+        let origin = self.pointer.target.as_ref();
+        let origin = origin.map(|(surface, _)| self.popups.owner_of(surface));
         let grab = DnDGrab::new_pointer(&self.display, start, source, seat);
         self.carried = Some(Carried {
             owner,
@@ -390,7 +392,7 @@ impl WaylandDndGrabHandler for State {
         handle.set_grab(self, grab, serial, Focus::Clear);
         handle.frame(self);
         self.pointer.let_go();
-        self.cursor.carry(icon);
+        self.cursor.carry(icon, origin);
         let image = CursorImageStatus::Named(CursorIcon::Grabbing);
         self.cursor.set_image(image);
         self.change_cursor();

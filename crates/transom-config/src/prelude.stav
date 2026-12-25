@@ -49,6 +49,8 @@ struct Config {
   ## What happens to some windows without being asked for. When several rules
   ## say something about the same thing, the last one counts.
   rules:                 List<WindowRule> = []
+  ## The same for panels, notifications, launchers and wallpapers.
+  panel_rules:           List<PanelRule> = []
   ## Programs that Transom starts, by a name of your choice.
   programs:              Map<Str, Program> = {} block program
   ## The names of the programs that start with the session, in this order.
@@ -226,6 +228,47 @@ struct Living {
   ## Who draws the edges of the window. Without a choice, that is Transom. Some
   ## programs always draw their own title bar.
   decorations:    Option<Decorations>
+  ## Who cannot see the window. Its popups and what is dragged out of it are
+  ## hidden too, and its dialogs when no rule says something else about them.
+  hide_from:      Option<HideFrom>
+  ## What these see instead. Without a choice, that is a box.
+  hide_as:        Option<HideAs>
+}
+
+## With `streams`, programs that record the session or take pictures of it do
+## not see something. With `captures`, it is also missing in the pictures that
+## Transom takes for you. This cannot stop a program that may read the screen
+## from the kernel.
+type HideFrom = nobody | streams | captures
+
+## With `box` there is a plain area of the same size, and with `nothing`
+## whatever lies below.
+type HideAs = box | nothing
+
+## What happens to some panels. Everything outside of windows counts as a panel.
+struct PanelRule {
+  ## The panels that it is about. One of these has to fit. Without any, it is
+  ## about every panel.
+  panels: List<PanelMatch> = []
+  ## Panels that it is not about, although they fit.
+  except: List<PanelMatch> = []
+  ## What holds as long as the panel is there.
+  live:   PanelLiving = {}
+}
+
+## A description of panels.
+struct PanelMatch {
+  ## The name that `transom msg panels` shows. This is a regular expression for
+  ## the whole name.
+  name: Option<Str>
+}
+
+## What can change while a panel is there.
+struct PanelLiving {
+  ## Who cannot see the panel. Its popups are hidden too.
+  hide_from: Option<HideFrom>
+  ## What these see instead. Without a choice, that is a box.
+  hide_as:   Option<HideAs>
 }
 
 ## With `server` there is only the line that Transom draws around windows. With
