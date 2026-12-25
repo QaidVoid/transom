@@ -30,6 +30,7 @@ use crate::{
     offers,
     progress::{PATIENCE, Signs},
     render::{self, DrawError, Element},
+    scene::Pictures,
     schedule::{End, Schedule},
     targets::Targets,
 };
@@ -78,6 +79,8 @@ pub(crate) struct Screen {
     pub(crate) counts: Counts,
     /// How often it was looked at what there is to see.
     turn: u64,
+    /// The turn whose picture is visible.
+    visible_turn: u64,
     schedule: Schedule,
     changes: OutputDamageTracker,
     drawing: OutputDamageTracker,
@@ -136,6 +139,7 @@ impl Screen {
             global,
             counts: Counts::default(),
             turn: 0,
+            visible_turn: 0,
             seen: None,
             is_retry: false,
             careful_until: Duration::ZERO,
@@ -185,6 +189,15 @@ impl Screen {
     /// same, nothing visible has changed.
     pub(crate) fn turn(&self) -> u64 {
         self.turn
+    }
+
+    /// Which of its pictures was drawn last and which is visible, unless the
+    /// monitor sleeps.
+    pub(crate) fn pictures(&self) -> Option<Pictures> {
+        (!self.is_dark).then_some(Pictures {
+            drawn: self.turn,
+            visible: self.visible_turn,
+        })
     }
 
     /// What the pointer can hit in the frame that is visible.
@@ -496,6 +509,7 @@ impl Screen {
             End::Rested { .. } if self.is_retry => return,
             End::Rested { .. } => {}
         }
+        self.visible_turn = self.turn;
         if std::mem::take(&mut self.is_coming) {
             std::mem::swap(&mut self.targets, &mut self.coming);
         }

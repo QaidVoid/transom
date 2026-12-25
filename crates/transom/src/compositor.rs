@@ -688,9 +688,17 @@ impl Compositor {
             let is_stale = self.state.windows.is_stale();
             is_changed |= is_finished | self.state.windows.refresh();
             if !is_finished && !is_stale {
-                return is_changed;
+                break;
             }
         }
+        let State {
+            windows, screens, ..
+        } = &mut self.state;
+        let pictures = |id| {
+            let mut screens = screens.iter();
+            screens.find(|screen| screen.id == id)?.pictures()
+        };
+        is_changed | windows.admit(pictures, now)
     }
 
     /// Applies the commits of these clients that nothing holds back any more.

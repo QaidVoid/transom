@@ -48,7 +48,7 @@ use crate::{
     compositor::{State, attention},
     pace,
     render::{self, Element},
-    scene::{self, Frame, Ghost, Scene, Shown, Space, View},
+    scene::{self, Frame, Ghost, Pictures, Scene, Shown, Space, View},
     targets::{Owner, Targets},
     transaction::Transactions,
     viewer::{BOX, Look, Viewer},
@@ -56,6 +56,10 @@ use crate::{
 
 /// The largest width and height that a client is believed to have.
 const LARGEST: i32 = u16::MAX as i32;
+
+/// How long a window waits at most until the output that it leaves shows a
+/// picture without it.
+const PARTING: Duration = Duration::from_millis(150);
 
 /// The color of the line around the focused window.
 const FOCUSED: [f32; 4] = [0.37, 0.64, 0.98, 1.0];
@@ -349,14 +353,14 @@ impl Windows {
     }
 
     fn belongs_to(&self, window: &Window, output: OutputId) -> bool {
-        let mut shown = self.scene.on(output).iter();
+        let mut shown = self.scene.on(output);
         shown.any(|it| Some(it.placement.window) == window.id) || self.home(window) == Some(output)
     }
 
     /// Whether an output shows a window.
     pub(crate) fn is_shown(&self, surface: &WlSurface, output: OutputId) -> bool {
         let id = self.id_of(surface);
-        let mut shown = self.scene.on(output).iter();
+        let mut shown = self.scene.on(output);
         id.is_some() && shown.any(|it| Some(it.placement.window) == id)
     }
 
@@ -396,7 +400,7 @@ impl Windows {
     /// Whether a viewer sees a fullscreen window that covers an output.
     pub(crate) fn covers_for(&self, viewer: Viewer, output: OutputId) -> bool {
         let area = self.model.output(output).map(|output| output.area);
-        let mut shown = self.scene.on(output).iter();
+        let mut shown = self.scene.on(output);
         self.covers(output)
             && !shown.any(|shown| {
                 let is_all = Some(shown.placement.rect) == area;
@@ -1023,9 +1027,19 @@ impl Windows {
     }
 
     fn show(&mut self, scene: Scene) {
-        self.scene = scene;
+        self.scene.replace(scene, self.now + PARTING);
         let shown: Vec<_> = self.scene.windows().collect();
         self.ghosts.retain(|ghost| shown.contains(&ghost.window));
+    }
+
+    /// Lets windows be seen that waited until another output let them go.
+    /// Returns whether there are any.
+    pub(crate) fn admit(
+        &mut self,
+        pictures: impl Fn(OutputId) -> Option<Pictures>,
+        now: Duration,
+    ) -> bool {
+        self.scene.admit(pictures, now)
     }
 
     /// Whether [`refresh`](Self::refresh) has something to do.
@@ -1035,7 +1049,7 @@ impl Windows {
 
     /// Whether everything that changed is visible.
     pub(crate) fn is_settled(&self) -> bool {
-        self.transactions.is_empty()
+        self.transactions.is_empty() && self.scene.deadline().is_none()
     }
 
     /// The clients of all windows.
@@ -1195,6 +1209,7 @@ impl Windows {
                 .model
                 .window(placement.window)
                 .is_some_and(|window| window.is_floating),
+            arrival: None,
         })
     }
 
@@ -1269,7 +1284,7 @@ impl Windows {
             return;
         };
         let on = id;
-        for shown in self.scene.on(id).iter().rev() {
+        for shown in self.scene.on(id).rev() {
             let id = shown.placement.window;
             if let Some(ghost) = self.ghosts.iter().find(|ghost| ghost.window == id) {
                 if ghost.output == on {
@@ -1315,7 +1330,7 @@ impl Windows {
             elements.push(self.landing_frame.fill(space, LANDING));
         }
         let on = id;
-        for shown in self.scene.on(id).iter().rev() {
+        for shown in self.scene.on(id).rev() {
             let id = shown.placement.window;
             let look = self.look(id, viewer);
             if look == Look::Missing {
@@ -1554,7 +1569,10 @@ impl Windows {
     pub(crate) fn deadline(&self) -> Option<Duration> {
         let waiting = self.questions.iter().filter(|question| !question.is_late);
         let questions = waiting.map(|question| question.until);
-        questions.chain(self.transactions.deadline()).min()
+        questions
+            .chain(self.transactions.deadline())
+            .chain(self.scene.deadline())
+            .min()
     }
 
     /// The time of the last call of [`elapse`](Self::elapse).

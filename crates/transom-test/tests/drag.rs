@@ -203,7 +203,10 @@ fn a_dragged_window_is_seen_on_both_outputs_and_dropped_below_the_pointer() {
 
     harness.point(240.0, 80.0);
     harness.release_button(LEFT);
-    harness.show();
+    for _ in 0..40 {
+        harness.advance(millis(1));
+        assert_eq!(seen(&mut harness, second, 15, 65), RED);
+    }
     let pointer = harness[client].pointer();
     assert_eq!(pointer, Some((Place::Main(window), (30.0, 20.0))));
     assert_eq!(seen(&mut harness, first, 185, 65), BLACK);

@@ -1,5 +1,7 @@
 //! What the outputs show, from the windows that are there.
 
+use std::time::Duration;
+
 use smithay::{
     backend::renderer::{
         element::{Id, Kind, solid::SolidColorRenderElement},
@@ -41,12 +43,123 @@ pub(crate) struct Shown {
     pub(crate) is_led: bool,
     /// Whether its edges have nothing to do with those of other windows.
     pub(crate) is_floating: bool,
+    /// What it waits for before it can be seen.
+    pub(crate) arrival: Option<Arrival>,
+}
+
+/// A window that comes from another output. Outputs refresh at different
+/// moments, so it can be seen only when the other one shows a picture without
+/// it. Otherwise it would be on both for a moment.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Arrival {
+    pub(crate) from: OutputId,
+    /// The number of the last picture of that output that can have it.
+    last: Option<u64>,
+    /// When it is seen in any case.
+    pub(crate) until: Duration,
+}
+
+/// The pictures of an output, by their numbers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pictures {
+    /// The one that was drawn last.
+    pub(crate) drawn: u64,
+    /// The one that is visible.
+    pub(crate) visible: u64,
+}
+
+impl Arrival {
+    /// Whether the window can be seen. `pictures` are those of the other
+    /// output, if that shows any.
+    fn is_over(&mut self, pictures: Option<Pictures>, now: Duration) -> bool {
+        pictures.is_none_or(|pictures| {
+            let last = *self.last.get_or_insert(pictures.drawn);
+            pictures.visible > last || self.until <= now
+        })
+    }
 }
 
 impl Scene {
-    /// The windows of an output, from the lowest to the highest.
-    pub(crate) fn on(&self, output: OutputId) -> &[Shown] {
-        self.view(output).map_or(&[], |view| &view.shown)
+    /// The windows of an output that can be seen, from the lowest to the
+    /// highest.
+    pub(crate) fn on(&self, output: OutputId) -> impl DoubleEndedIterator<Item = &Shown> {
+        let shown = self.view(output).into_iter().flat_map(|view| &view.shown);
+        shown.filter(|shown| shown.arrival.is_none())
+    }
+
+    /// Replaces what is shown until now. A window that comes from another output
+    /// waits for that one, until `until` at most.
+    pub(crate) fn replace(&mut self, mut next: Self, until: Duration) {
+        let views = next.outputs.iter();
+        let shown = views.flat_map(|view| view.shown.iter().map(|shown| (view.output, shown)));
+        let arrivals: Vec<_> = shown
+            .map(|(output, shown)| self.arrival(shown.placement.window, output, until))
+            .map(|arrival| arrival.filter(|(window, it)| !next.has(it.from, *window)))
+            .collect();
+        let shown = next.outputs.iter_mut().flat_map(|view| &mut view.shown);
+        for (shown, arrival) in shown.zip(arrivals) {
+            shown.arrival = arrival.map(|(_, arrival)| arrival);
+        }
+        *self = next;
+    }
+
+    /// What a window waits for when it is on this output from now on.
+    fn arrival(
+        &self,
+        window: WindowId,
+        to: OutputId,
+        until: Duration,
+    ) -> Option<(WindowId, Arrival)> {
+        let known = self.outputs.iter().filter_map(|view| {
+            let mut shown = view.shown.iter();
+            let shown = shown.find(|shown| shown.placement.window == window)?;
+            Some((view.output, shown.arrival))
+        });
+        let known: Vec<_> = known.collect();
+        if known
+            .iter()
+            .any(|(on, arrival)| *on == to && arrival.is_none())
+        {
+            return None;
+        }
+        let (from, arrival) = known.first()?;
+        let arrival = arrival.unwrap_or(Arrival {
+            from: *from,
+            last: None,
+            until,
+        });
+        Some((window, arrival))
+    }
+
+    fn has(&self, output: OutputId, window: WindowId) -> bool {
+        let shown = self.view(output).into_iter().flat_map(|view| &view.shown);
+        shown
+            .map(|shown| shown.placement.window)
+            .any(|other| other == window)
+    }
+
+    /// Lets windows be seen that waited for another output. Returns whether
+    /// there are any.
+    pub(crate) fn admit(
+        &mut self,
+        pictures: impl Fn(OutputId) -> Option<Pictures>,
+        now: Duration,
+    ) -> bool {
+        let mut is_changed = false;
+        for shown in self.outputs.iter_mut().flat_map(|view| &mut view.shown) {
+            let is_over = |arrival: &mut Arrival| arrival.is_over(pictures(arrival.from), now);
+            if shown.arrival.as_mut().is_some_and(is_over) {
+                shown.arrival = None;
+                is_changed = true;
+            }
+        }
+        is_changed
+    }
+
+    /// When the first window is seen in any case that waits for an output.
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        let shown = self.outputs.iter().flat_map(|view| &view.shown);
+        shown.filter_map(|shown| Some(shown.arrival?.until)).min()
     }
 
     /// Whether a fullscreen window covers an output.
