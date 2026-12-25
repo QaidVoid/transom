@@ -88,6 +88,7 @@ impl State {
         raw: Point<f64, Logical>,
         now: Duration,
     ) {
+        self.idle.note(now);
         let handle = self.pointer.handle.clone();
         let target = self.pointer.target.clone();
         if distance != Point::default() || raw != Point::default() {

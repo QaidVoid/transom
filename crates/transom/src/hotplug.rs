@@ -93,11 +93,13 @@ impl State {
         self.backend.darken();
     }
 
-    /// Lets the monitors show something again. Returns whether they slept.
-    pub(crate) fn wake_monitors(&mut self) -> bool {
+    /// Lets the monitors show something again, because the user did something.
+    /// Returns whether they slept.
+    pub(crate) fn wake_monitors(&mut self, now: Duration) -> bool {
         if !std::mem::take(&mut self.monitors.is_dark) {
             return false;
         }
+        self.idle.note(now);
         info!("the monitors wake");
         self.screens.iter_mut().for_each(Screen::start_over);
         true

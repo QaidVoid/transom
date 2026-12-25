@@ -359,6 +359,7 @@ impl State {
         if code.raw() < XKB_OFFSET {
             return;
         }
+        self.idle.note(now);
         self.focus_keyboard();
         self.repeat_binds(now);
         let is_nested = self.is_nested();
@@ -371,7 +372,7 @@ impl State {
         let mut is_cancelled = false;
         let is_for_view = is_pressed && self.ui.takes_all();
         let mut event = None;
-        let is_waking = is_pressed && self.wake_monitors();
+        let is_waking = is_pressed && self.wake_monitors(now);
         let answer = handle.input_intercept(
             KeyboardSource::MAIN,
             self,

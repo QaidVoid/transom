@@ -91,6 +91,7 @@ use crate::{
     feedback::{self, Sight},
     foreign::{self, Exports},
     hotplug::plain_names,
+    idle::Idle,
     input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
@@ -231,6 +232,7 @@ impl Compositor {
             devices: Devices::default(),
             taskbars: Taskbars::new(&handle),
             lock: Lock::new(&handle),
+            idle: Idle::new(&handle),
             has_news: true,
             is_over: false,
         };
@@ -399,7 +401,7 @@ impl Compositor {
 
     /// Moves the pointer to a place among the outputs, in logical pixels.
     pub(crate) fn move_pointer(&mut self, location: Point<f64, Logical>, now: Duration) {
-        if !self.state.wake_monitors() {
+        if !self.state.wake_monitors(now) {
             self.state.move_pointer(location, now);
         }
     }
@@ -412,7 +414,7 @@ impl Compositor {
         raw: Point<f64, Logical>,
         now: Duration,
     ) {
-        if !self.state.wake_monitors() {
+        if !self.state.wake_monitors(now) {
             self.state.push_pointer(distance, raw, now);
         }
     }
@@ -448,14 +450,14 @@ impl Compositor {
 
     /// Handles a button that goes down or up. `code` is that of the kernel.
     pub(crate) fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {
-        if !(is_pressed && self.state.wake_monitors()) {
+        if !(is_pressed && self.state.wake_monitors(now)) {
             self.state.button(code, is_pressed, &Doer::User, now);
         }
     }
 
     /// Handles a wheel or fingers on a touchpad.
     pub(crate) fn scroll(&mut self, scroll: Scroll, now: Duration) {
-        if !self.state.wake_monitors() {
+        if !self.state.wake_monitors(now) {
             self.state.scroll(scroll, &Doer::User, now);
         }
     }
@@ -594,6 +596,7 @@ impl Compositor {
         self.state.tell_cursor();
         self.state.draw(now)?;
         self.state.confirm_lock();
+        self.state.follow_idle(now);
         self.state.overlooked.check(now);
         self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
@@ -676,6 +679,7 @@ impl Compositor {
             .chain(self.state.openings())
             .chain(self.state.ui.deadline())
             .chain(self.state.lock.deadline())
+            .chain(self.state.idle.deadline())
             .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
     }
@@ -924,6 +928,7 @@ pub(crate) struct State {
     pub(crate) devices: Devices,
     pub(crate) taskbars: Taskbars,
     pub(crate) lock: Lock,
+    pub(crate) idle: Idle,
     /// Whether other programs may learn something new, apart from windows.
     pub(crate) has_news: bool,
     /// Whether the user wants to end the session.

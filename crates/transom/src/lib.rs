@@ -20,6 +20,7 @@ pub mod gl;
 pub mod gpus;
 pub mod headless;
 mod hotplug;
+mod idle;
 mod input;
 mod input_method;
 mod keyboard;

@@ -58,6 +58,7 @@ fn access(interface: &str) -> Option<Access> {
         | "xdg_toplevel_tag_manager_v1"
         | "xdg_wm_base"
         | "xdg_wm_dialog_v1"
+        | "zwp_idle_inhibit_manager_v1"
         | "zwp_keyboard_shortcuts_inhibit_manager_v1"
         | "zwp_linux_dmabuf_v1"
         | "zwp_pointer_constraints_v1"
@@ -74,9 +75,10 @@ fn access(interface: &str) -> Option<Access> {
 
 /// The beginnings of the names of privileged interfaces. The objects that a
 /// client creates through one of them have the same beginning.
-const PRIVILEGED: [(&str, Protocol); 12] = [
+const PRIVILEGED: [(&str, Protocol); 13] = [
     ("ext_data_control_", Protocol::DataControl),
     ("ext_foreign_toplevel_", Protocol::ForeignWindows),
+    ("ext_idle_", Protocol::IdleNotify),
     ("ext_session_lock_", Protocol::SessionLock),
     ("ext_workspace_", Protocol::ForeignWindows),
     ("wp_security_context_", Protocol::SecurityContext),

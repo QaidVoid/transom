@@ -435,6 +435,11 @@ impl Screen {
         self.signs.give(now, freed);
     }
 
+    /// Whether something of a surface can be seen here in the latest picture.
+    pub(crate) fn shows(&self, surface: &WlSurface) -> bool {
+        is_visible(self.seen.as_ref(), surface)
+    }
+
     /// When content of a surface can be taken in that must not be seen before
     /// `time`. Returns nothing when the surface cannot be seen here.
     pub(crate) fn opening(&self, surface: &WlSurface, time: Duration) -> Option<Duration> {

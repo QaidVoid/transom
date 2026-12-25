@@ -444,6 +444,7 @@ type Protocol =
   | data_control
   | layer_shell
   | session_lock
+  | idle_notify
   | foreign_windows
   | gamma
   | output_management

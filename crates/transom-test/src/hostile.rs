@@ -36,6 +36,7 @@ use wayland_protocols::{
     ext::{
         data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1,
         foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
+        idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1,
         session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1,
         workspace::v1::client::ext_workspace_manager_v1::ExtWorkspaceManagerV1,
     },
@@ -45,6 +46,7 @@ use wayland_protocols::{
         cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
         fifo::v1::client::wp_fifo_manager_v1::WpFifoManagerV1,
         fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
         keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
         linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         linux_drm_syncobj::v1::client::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
@@ -98,7 +100,7 @@ const SHARED: u32 = 1 << 18;
 const REMEMBERED: usize = 16;
 
 /// Everything that the compositor offers.
-fn known() -> [&'static Interface; 45] {
+fn known() -> [&'static Interface; 47] {
     [
         WlCompositor::interface(),
         WlDataDeviceManager::interface(),
@@ -108,6 +110,7 @@ fn known() -> [&'static Interface; 45] {
         WlSubcompositor::interface(),
         ExtDataControlManagerV1::interface(),
         ExtForeignToplevelListV1::interface(),
+        ExtIdleNotifierV1::interface(),
         ExtSessionLockManagerV1::interface(),
         ExtWorkspaceManagerV1::interface(),
         WpAlphaModifierV1::interface(),
@@ -130,6 +133,7 @@ fn known() -> [&'static Interface; 45] {
         ZwlrForeignToplevelManagerV1::interface(),
         ZwlrLayerShellV1::interface(),
         ZwlrVirtualPointerManagerV1::interface(),
+        ZwpIdleInhibitManagerV1::interface(),
         ZwpInputMethodManagerV2::interface(),
         ZwpKeyboardShortcutsInhibitManagerV1::interface(),
         ZwpLinuxDmabufV1::interface(),

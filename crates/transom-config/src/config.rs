@@ -102,6 +102,8 @@ pub enum Protocol {
     LayerShell,
     /// Locking the session.
     SessionLock,
+    /// Learning when the user has done nothing for a while.
+    IdleNotify,
     /// Listing and controlling the windows of other programs.
     ForeignWindows,
     /// Changing the colors of an output.

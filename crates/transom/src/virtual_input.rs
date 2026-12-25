@@ -180,6 +180,7 @@ impl State {
         time: u32,
     ) {
         let now = self.windows.now();
+        self.idle.note(now);
         self.focus_keyboard();
         self.repeat_binds(now);
         let code = key.checked_add(XKB_OFFSET);

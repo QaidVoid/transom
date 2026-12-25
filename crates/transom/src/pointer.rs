@@ -374,6 +374,7 @@ impl State {
 
     /// Handles a button that goes down or up. `code` is that of the kernel.
     pub(crate) fn button(&mut self, code: u32, is_pressed: bool, doer: &Doer, now: Duration) {
+        self.idle.note(now);
         let mut down = self.pointer.down.iter();
         if down.any(|(it, by)| *it == code && by != doer) {
             return;
@@ -508,6 +509,7 @@ impl State {
 
     /// Handles a wheel or fingers on a touchpad.
     pub(crate) fn scroll(&mut self, scroll: Scroll, doer: &Doer, now: Duration) {
+        self.idle.note(now);
         if *doer == Doer::User {
             self.hear_user();
         }

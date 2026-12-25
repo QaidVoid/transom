@@ -19,6 +19,7 @@ mod locker;
 mod outputs;
 mod pointer;
 mod relations;
+mod sleeper;
 mod taskbar;
 mod virtual_input;
 
@@ -37,6 +38,7 @@ pub use keyboard::{KeyEvent, KeyModifiers};
 pub use locker::{Cover, LockAnswer};
 pub use pointer::{Place, PointerEvent};
 pub use relations::ForeignParent;
+pub use sleeper::{Inhibitor, Notice};
 pub use taskbar::{ListedWindow, ListedWorkspace, NamedWindow, WorkspaceGroup};
 pub use transom::gl::Device;
 pub use transom::headless::{
