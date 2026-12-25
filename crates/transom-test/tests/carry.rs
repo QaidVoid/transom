@@ -3,7 +3,7 @@
 use std::{fs, path::Path, time::Duration};
 
 use arbtest::arbitrary::{Result, Unstructured};
-use transom_core::{Action, Direction, OutputRef, Step, WorkspaceRef};
+use transom_core::{Action, Direction, OutputRef, Step, Switch, WorkspaceRef};
 use transom_test::{
     Anchor, CarryEvent, ClientId, ConstraintAdjustment, Copied, Gravity, Harness, Place,
     PointerEvent, Position, VirtualOutput, Window, Written,
@@ -339,6 +339,41 @@ fn cancel_after_moving(name: &str, text: &str) {
         assert!(harness[red.0].is_replaced(carried));
         assert_eq!(row(&mut harness), [RED, BLUE]);
         assert!(has_focus(&harness, red));
+    }
+}
+
+#[test]
+fn a_cancelled_drag_brings_a_scratch_workspace_back() {
+    let (mut harness, _) = three("back-scratch", "scratch_workspace music {}");
+    let second = harness.add_output(VirtualOutput {
+        position: (200, 0),
+        ..OUTPUT
+    });
+    harness.act(Action::ShowScratchWorkspace {
+        name: "music".into(),
+        switch: Switch::On,
+    });
+    let white = open(&mut harness, WHITE);
+    let before = row(&mut harness);
+    let blue = |harness: &mut Harness| {
+        let on_second = WorkspaceRef::On(OutputRef::Id(second));
+        harness.act(Action::ShowWorkspace(on_second));
+        (open(harness, BLUE), 250.0)
+    };
+    for is_same_output in [true, false] {
+        let (from, x) = match is_same_output {
+            true => (white, 50.0),
+            false => blue(&mut harness),
+        };
+        carry(&mut harness, from, (x, 60.0));
+        harness.point(50.0, 119.0);
+        harness.advance(millis(300));
+        assert_eq!(row(&mut harness), [BLACK, BLACK]);
+        harness.tap(&[ESCAPE]);
+        harness.release_button(LEFT);
+        harness.show();
+        assert_eq!(row(&mut harness), before);
+        assert!(has_focus(&harness, from));
     }
 }
 

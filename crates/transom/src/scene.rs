@@ -29,6 +29,8 @@ pub(crate) struct View {
     pub(crate) shown: Vec<Shown>,
     /// Whether one of them is fullscreen.
     pub(crate) is_covered: bool,
+    /// Whether a scratch workspace covers what is not above.
+    pub(crate) is_dimmed: bool,
 }
 
 /// A window that can be seen.
@@ -43,6 +45,8 @@ pub(crate) struct Shown {
     pub(crate) is_led: bool,
     /// Whether its edges have nothing to do with those of other windows.
     pub(crate) is_floating: bool,
+    /// Whether it lies above what a scratch workspace covers.
+    pub(crate) is_above: bool,
     /// What it waits for before it can be seen.
     pub(crate) arrival: Option<Arrival>,
 }
@@ -167,6 +171,11 @@ impl Scene {
         self.view(output).is_some_and(|view| view.is_covered)
     }
 
+    /// Whether a scratch workspace covers what an output shows.
+    pub(crate) fn is_dimmed(&self, output: OutputId) -> bool {
+        self.view(output).is_some_and(|view| view.is_dimmed)
+    }
+
     fn view(&self, output: OutputId) -> Option<&View> {
         self.outputs.iter().find(|view| view.output == output)
     }
@@ -182,7 +191,10 @@ impl Scene {
             let is_other = |other: &Shown| other.placement.window != window.placement.window;
             view.shown.retain(is_other);
             if is_on(view.output) {
-                view.shown.push(window.clone());
+                view.shown.push(Shown {
+                    is_above: true,
+                    ..window.clone()
+                });
             }
         }
     }

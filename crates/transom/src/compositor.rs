@@ -79,7 +79,9 @@ use smithay::{
 };
 use tracing::{debug, info, warn};
 use transom_config::{Config, Invalid, OutputSettings, Start};
-use transom_core::{Action, DragKind, Input, NewOutput, Origin, OutputId, WindowState};
+use transom_core::{
+    Action, DragKind, Input, NewOutput, Origin, OutputId, WindowState, WorkspaceId,
+};
 
 use crate::{
     arrangements::Arrangements,
@@ -121,7 +123,7 @@ use crate::{
     viewer::Viewer,
     virtual_input::{self, Doer, VirtualKeyboards},
     waits::{Counted, MAX_COMMITS, Waits},
-    windows::Windows,
+    windows::{FirstUse, Windows},
 };
 
 /// How long an output is still known to clients that did not notice that it is
@@ -326,6 +328,13 @@ impl Compositor {
         self.connect_for(stream, source, None)
     }
 
+    /// The workspace with a name, if there is one.
+    pub(crate) fn workspace_named(&self, name: &str) -> Option<WorkspaceId> {
+        let mut workspaces = self.state.windows.model.workspaces();
+        let found = workspaces.find(|(_, workspace)| workspace.name.as_deref() == Some(name));
+        found.map(|(id, _)| id)
+    }
+
     /// Adds a client like [`connect`](Self::connect), whose program was started for
     /// something.
     pub(crate) fn connect_for(
@@ -519,15 +528,18 @@ impl Compositor {
         std::mem::take(&mut self.state.starts)
     }
 
-    /// Starts the programs of the fixed workspaces that are shown for the first
-    /// time.
+    /// Starts the programs of the workspaces that are shown for the first time.
     fn begin_workspaces(&mut self) {
         let Some(config) = &self.config else {
             return;
         };
-        for number in self.state.windows.first_uses() {
-            let names = config.workspace_startup.get(&number).into_iter().flatten();
-            let purpose = Some(Purpose::Workspace(number));
+        for (id, workspace) in self.state.windows.first_uses() {
+            let names = match workspace {
+                FirstUse::Fixed(number) => config.workspace_startup.get(&number),
+                FirstUse::Scratch(name) => config.scratch_workspace_startup.get(&name),
+            };
+            let names = names.into_iter().flatten();
+            let purpose = Some(Purpose::Workspace(id));
             let starts = names.map(|name| (Start::Program(name.clone()), purpose));
             self.state.starts.extend(starts);
         }

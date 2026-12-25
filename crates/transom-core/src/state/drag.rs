@@ -1,6 +1,6 @@
 //! Moving and resizing a window by hand.
 
-use super::{Output, State};
+use super::State;
 use crate::{
     builtin::{BuiltIn, LayoutKind},
     floating::{FloatCommand, Grip, Spot, dragged, within_reach},
@@ -238,7 +238,7 @@ impl State {
     fn shown_at(&self, at: Point) -> Option<(OutputId, WorkspaceId)> {
         let mut outputs = self.outputs();
         let (id, output) = outputs.find(|(_, output)| output.area.contains(at))?;
-        Some((id, output.shown()?))
+        Some((id, output.front()?))
     }
 
     /// The rectangle that keeps the pointer on the same point of a window. When
@@ -286,7 +286,7 @@ impl State {
         let (Some(output), Some(placement), true) = (output, placement, is_free) else {
             return Err(Refusal::NotDraggable);
         };
-        if self.outputs[&output].shown() != Some(home) {
+        if !self.outputs[&output].has_in_view(home) {
             return Err(Refusal::NotDraggable);
         }
 
@@ -507,12 +507,12 @@ impl State {
         let goes_on = self.windows.get(&drag.window).is_some_and(|window| {
             let workspace = self.workspaces.get(&window.at);
             let output = workspace.and_then(|workspace| self.output(workspace.output?));
-            let shown = output.and_then(Output::shown);
             let is_same = match &drag.tiles {
                 None => window.is_floating,
                 Some(tiles) => !window.is_floating && tiles.workspace == window.at,
             };
-            let can_resize = is_same && !window.is_maximized && shown == Some(window.at);
+            let is_shown = output.is_some_and(|output| output.has_in_view(window.at));
+            let can_resize = is_same && !window.is_maximized && is_shown;
             let is_there = self.is_present(drag.window) && !window.is_fullscreen;
             is_there && (drag.grips.is_none() || can_resize)
         });

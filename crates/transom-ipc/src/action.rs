@@ -17,6 +17,14 @@ pub enum Action {
         /// The workspace.
         workspace: WorkspaceRef,
     },
+    /// Shows or hides a scratch workspace.
+    ScratchWorkspace {
+        /// The name of the workspace.
+        name: String,
+        /// Whether it is shown.
+        #[serde(default)]
+        switch: Switch,
+    },
     /// Moves the window to another workspace.
     SendToWorkspace {
         /// The target.

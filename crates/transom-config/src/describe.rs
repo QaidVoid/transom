@@ -85,6 +85,7 @@ impl Command {
             | Self::LeaveMode => Topic::Session,
             Self::Model(action) => match action {
                 Action::ShowWorkspace(_)
+                | Action::ShowScratchWorkspace { .. }
                 | Action::SendToWorkspace { .. }
                 | Action::ReorderWorkspace { .. }
                 | Action::SendWorkspaceToOutput { .. }
@@ -161,6 +162,11 @@ impl fmt::Display for Command {
 fn action_text(action: &Action, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match action {
         Action::ShowWorkspace(workspace) => write!(f, "Show {}", Workspace(workspace)),
+        Action::ShowScratchWorkspace { name, switch } => match switch {
+            Switch::On => write!(f, "Show the scratch workspace {name}"),
+            Switch::Off => write!(f, "Hide the scratch workspace {name}"),
+            Switch::Toggle => write!(f, "Show or hide the scratch workspace {name}"),
+        },
         Action::SendToWorkspace {
             whole_group,
             workspace,

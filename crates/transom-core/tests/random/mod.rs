@@ -84,9 +84,10 @@ impl Desk {
         let known: BTreeSet<_> = self.state.windows().map(|(id, _)| id).collect();
         assert_eq!(known, self.windows, "{input:?}");
         let shown: Vec<_> = self.state.outputs().collect();
-        let shown = shown.iter().map(|(_, output)| {
+        let shown = shown.iter().flat_map(|(_, output)| {
             let id = output.shown().expect("an output shows a workspace");
-            (id, output.area, output.usable, self.plan(id))
+            let ids = [Some(id), output.above()].into_iter().flatten();
+            ids.map(|id| (id, output.area, output.usable, self.plan(id)))
         });
         let shown: Vec<_> = shown.collect();
 
@@ -268,7 +269,8 @@ const NUDGE: i32 = 7;
 impl Desk {
     /// Carries out one pair of actions on a copy, and compares where every
     /// window is. The active output has to be the chosen one, because an
-    /// action chooses it and pinned windows follow.
+    /// action chooses it and pinned windows follow. A scratchpad that hides
+    /// without the focus does not come back.
     fn undo(&mut self, bytes: Bytes) -> Result<()> {
         let Some(id) = self.state.focused_window() else {
             return Ok(());
@@ -276,7 +278,12 @@ impl Desk {
         let mut pairs = self.pairs(id);
         pairs.retain(|pair| pair.is_possible);
         let is_chosen = self.state.chosen_output() == self.state.active_output();
-        if pairs.is_empty() || !is_chosen {
+        let hides = |(_, window): (WindowId, &Window)| {
+            let name = window.scratchpad.as_ref();
+            let settings = name.and_then(|name| self.settings.scratchpads.get(name));
+            settings.is_some_and(|settings| settings.hides_without_focus)
+        };
+        if pairs.is_empty() || !is_chosen || self.state.windows().any(hides) {
             return Ok(());
         }
         let pair = bytes.choose_iter(pairs)?;
@@ -314,7 +321,8 @@ impl Desk {
                 return false;
             };
             let others = self.state.outputs().filter(|(id, _)| Some(*id) != active);
-            let shown = others.filter_map(|(_, output)| output.shown());
+            let shown = others.flat_map(|(_, output)| [output.shown(), output.above()]);
+            let shown = shown.flatten();
             let is_candidate =
                 |id: &WorkspaceId| listed.contains(id) || window.scratchpad.is_some();
             shown.filter(is_candidate).count() > 1
@@ -326,8 +334,11 @@ impl Desk {
     /// is left out, because it moves with the focus and does not go back.
     fn geometry(&self, state: &State) -> BTreeMap<WindowId, Rect> {
         let mut places = BTreeMap::new();
-        for (_, output) in state.outputs() {
-            let id = output.shown().expect("an output shows a workspace");
+        let shown = state.outputs().flat_map(|(_, output)| {
+            let ids = [output.shown(), output.above()].into_iter().flatten();
+            ids.map(move |id| (id, output))
+        });
+        for (id, output) in shown {
             let plan = plan(state, id);
             let is_strip = |placement: &Placement| {
                 let id = placement.window;
@@ -429,6 +440,20 @@ impl Desk {
         let other = others.find(|other| Some(*other) != layout);
         let hosted = state.workspace(current).and_then(|other| other.output);
         let hosted = hosted.and_then(|output| state.output(output));
+        let hosted = hosted.filter(|output| output.above().is_none());
+        let is_uncovered = state.outputs().all(|(_, output)| output.above().is_none());
+        let mut own = state.workspaces().filter(|(_, workspace)| {
+            let active = state.active_output();
+            workspace.is_scratch && active.is_some() && workspace.output == active
+        });
+        let scratch = own
+            .next()
+            .and_then(|(_, workspace)| workspace.name.as_ref());
+        let scratch = scratch.filter(|_| is_uncovered && !self.has_free_pins());
+        let above = |switch| Action::ShowScratchWorkspace {
+            name: scratch.cloned().unwrap_or_default(),
+            switch,
+        };
         let elsewhere = hosted.and_then(|output| {
             let mut others = output.workspaces().iter();
             others.find(|other| **other != current).copied()
@@ -470,7 +495,7 @@ impl Desk {
             twice(
                 "float",
                 float(FloatCommand::Set(Switch::Toggle)),
-                is_placed && is_plain,
+                is_placed && is_plain && (is_uncovered || window.pin.is_none()),
             ),
             twice(
                 "full width",
@@ -546,6 +571,13 @@ impl Desk {
                 first: Action::ShowWorkspace(WorkspaceRef::Id(elsewhere.unwrap_or(current))),
                 second: vec![Action::ShowWorkspace(WorkspaceRef::Id(current)), focus()],
                 is_possible: elsewhere.is_some() && is_plain && is_near && !self.has_free_pins(),
+                had_effect: always,
+            },
+            Pair {
+                name: "scratch workspace",
+                first: above(Switch::On),
+                second: vec![above(Switch::Off), focus()],
+                is_possible: scratch.is_some() && is_plain && is_near,
                 had_effect: always,
             },
         ]
@@ -646,6 +678,15 @@ fn name(bytes: Bytes) -> Result<String> {
     Ok((*bytes.choose(&["a", "b", "c"])?).into())
 }
 
+fn scratch_workspaces(bytes: Bytes) -> Result<BTreeMap<String, Option<LayoutKind>>> {
+    let mut workspaces = BTreeMap::new();
+    for _ in 0..bytes.int_in_range(0..=2)? {
+        let layout = maybe(bytes, |bytes| bytes.choose(&LayoutKind::ALL).copied())?;
+        workspaces.insert(name(bytes)?, layout);
+    }
+    Ok(workspaces)
+}
+
 fn scratchpads(bytes: Bytes) -> Result<BTreeMap<String, ScratchpadSettings>> {
     let mut scratchpads = BTreeMap::new();
     for _ in 0..bytes.int_in_range(0..=3)? {
@@ -739,6 +780,7 @@ fn settings(bytes: Bytes) -> Result<Settings> {
             drag_out: bytes.ratio(1, 4)?,
             pins_over_fullscreen: bytes.ratio(2, 3)?,
         },
+        scratch_workspaces: scratch_workspaces(bytes)?,
         scratchpads: scratchpads(bytes)?,
     })
 }
@@ -985,7 +1027,7 @@ impl Desk {
         let mut outputs = self.state.outputs();
         let below = outputs.find(|(_, output)| output.area.contains(at));
         let home = self.window(window).at;
-        if below.is_none_or(|(_, output)| output.shown() == Some(home)) {
+        if below.is_none_or(|(_, output)| output.front() == Some(home)) {
             assert_same(&back, &still);
             *self.undone.entry("drag").or_default() += 1;
         }
@@ -1008,7 +1050,7 @@ impl Desk {
         let mut outputs = after.outputs();
         let output = outputs.find(|(_, output)| output.area.contains(goal));
         if let (Some(hand), Some((_, output))) = (there.in_hand(), output) {
-            assert_eq!(output.shown(), Some(taken.at), "it is somewhere else");
+            assert_eq!(output.front(), Some(taken.at), "it is somewhere else");
             let dropped = place(&after).map(Rect::size) == Some(hand.rect.size());
             let lands = there.landing().is_some();
             if dropped && !lands && is_within(hand.rect, output.usable) {
@@ -1040,8 +1082,12 @@ impl Desk {
 
     fn action(&self, bytes: Bytes, window: Option<WindowId>) -> Result<Action> {
         let workspace = self.workspace_reference(bytes)?;
-        Ok(match bytes.int_in_range(0..=32)? {
+        Ok(match bytes.int_in_range(0..=35)? {
             0..=3 => Action::ShowWorkspace(workspace),
+            33..=35 => Action::ShowScratchWorkspace {
+                name: name(bytes)?,
+                switch: switch(bytes)?,
+            },
             4 | 5 => Action::SendToWorkspace {
                 window,
                 whole_group: bytes.arbitrary()?,

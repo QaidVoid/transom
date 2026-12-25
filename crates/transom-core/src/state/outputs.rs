@@ -27,7 +27,7 @@ impl State {
         let id = self.ids.output();
         let identity = new.identity.clone();
         let is_visible = !new.is_virtual;
-        let current = self.current_workspace();
+        let current = self.strip(self.active).shown();
         let output = Output {
             identity: new.identity,
             other_names: new.other_names,
@@ -56,12 +56,12 @@ impl State {
         }
 
         let before = self.absent.remove(&identity).unwrap_or_default().strip;
-        let brings_current = is_visible && self.workspaces[&current].output == Some(id);
+        let current = current.filter(|current| self.workspaces[current].output == Some(id));
         let strip = self.strip_mut(Some(id));
         strip.sort_like(&before.order);
         strip.recent = before.recent;
         strip.recent.retain(|shown| strip.order.contains(shown));
-        if brings_current {
+        if let Some(current) = current.filter(|_| is_visible) {
             strip.show(current);
             if self.chosen == self.active {
                 self.chosen = Some(id);
@@ -115,6 +115,11 @@ impl State {
         } = output.clone();
         for workspace in &strip.order {
             self.host(*workspace, self.shelter(*workspace, id), changes);
+        }
+        for workspace in self.workspaces.values_mut() {
+            if workspace.is_scratch {
+                workspace.output = workspace.output.filter(|output| *output != id);
+            }
         }
         self.outputs.remove(&id);
         let absent = Absent {

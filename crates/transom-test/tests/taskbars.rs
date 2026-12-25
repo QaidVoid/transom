@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use arbtest::arbitrary::{Result, Unstructured};
 use transom_config::Config;
-use transom_core::{Action, OutputRef, WindowState, WorkspaceRef};
+use transom_core::{Action, OutputRef, Switch, WindowState, WorkspaceRef};
 use transom_test::{ClientId, Harness, ListedWindow, VirtualMonitor, VirtualOutput, Window, any};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
@@ -184,6 +184,27 @@ fn a_switcher_hears_only_about_changes_of_workspaces() {
     harness[client].set_title(window, "new");
     harness.settle();
     assert_eq!(harness[bar].workspace_updates(), updates);
+}
+
+#[test]
+fn a_switcher_does_not_list_scratch_workspaces() {
+    let mut harness = Harness::new(OUTPUT);
+    let mut config = Config::default();
+    let scratch = &mut config.settings.scratch_workspaces;
+    scratch.insert("music".into(), None);
+    harness.configure(&config);
+    let bar = taskbar(&mut harness);
+    harness.act(Action::ShowScratchWorkspace {
+        name: "music".into(),
+        switch: Switch::On,
+    });
+    harness.settle();
+    let late = taskbar(&mut harness);
+    for bar in [bar, late] {
+        let workspaces = harness[bar].listed_workspaces().iter();
+        let workspaces = workspaces.map(|it| (it.name.as_str(), it.is_active));
+        assert_eq!(workspaces.collect::<Vec<_>>(), [("1", true)]);
+    }
 }
 
 #[test]

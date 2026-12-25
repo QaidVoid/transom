@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use super::{Pin, State};
 use crate::{
-    id::{WindowId, WorkspaceId},
+    id::{OutputId, WindowId, WorkspaceId},
     input::{Changes, PinTo, Refusal},
     layout::Layout,
     permission::Allowed,
@@ -147,7 +147,9 @@ impl State {
     /// The workspace that shows a window. Without a pin, this is the one where
     /// its scratchpad was opened, or else its home. With one, it is the
     /// present one while somebody holds the window, the one on the chosen
-    /// output, the present one, or the first.
+    /// output, the present one, or the first. Where a scratch workspace covers
+    /// another one, a tile stays below, so that nothing moves there, and any other
+    /// window is above.
     pub(super) fn presenter(&self, id: WindowId) -> WorkspaceId {
         let window = &self.windows[&id];
         let base = self.scratchpad_at(id).unwrap_or(window.home);
@@ -155,24 +157,38 @@ impl State {
             return base;
         };
         let output = self.workspaces[&base].output;
-        let shown = self
-            .outputs()
-            .filter_map(|(id, other)| Some((id, other.shown()?)));
-        let shown: Vec<_> = shown
-            .filter(|(id, workspace)| match pin {
-                Pin::Output => Some(*id) == output,
-                Pin::Everywhere => true,
-                Pin::Workspaces(listed) => listed.contains(workspace) || *workspace == base,
-            })
-            .collect();
-        let present = shown.iter().find(|(_, workspace)| *workspace == window.at);
+        let can_be_at = |(id, workspace): &(OutputId, WorkspaceId)| match pin {
+            Pin::Output => Some(*id) == output,
+            Pin::Everywhere => true,
+            Pin::Workspaces(listed) => listed.contains(workspace) || *workspace == base,
+        };
+        let shown = self.outputs().filter_map(|(output, other)| {
+            let (above, shown) = (other.above(), other.shown());
+            let floats = shown.is_some_and(|shown| self.floats_on(id, shown));
+            let order = match floats || above == Some(base) {
+                true => [above, shown],
+                false => [shown, above],
+            };
+            let mut order = order
+                .into_iter()
+                .flatten()
+                .map(|workspace| (output, workspace));
+            order.find(can_be_at)
+        });
+        let shown: Vec<_> = shown.collect();
+        let is_present = |id: &OutputId| self.outputs[id].has_in_view(window.at);
+        let present = shown.iter().find(|(id, _)| is_present(id));
         let chosen = shown.iter().find(|(id, _)| Some(*id) == self.chosen);
         let is_held = self
             .drag
             .as_ref()
             .is_some_and(|drag| self.root(drag.window) == id);
-        let held = present.filter(|_| is_held);
-        let presenter = held.or(chosen).or(present).or(shown.first());
+        if let Some((id, _)) = present.filter(|_| is_held)
+            && can_be_at(&(*id, window.at))
+        {
+            return window.at;
+        }
+        let presenter = chosen.or(present).or(shown.first());
         presenter.map_or(base, |(_, workspace)| *workspace)
     }
 

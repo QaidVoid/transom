@@ -555,3 +555,36 @@ fn no_order_of_panels_and_windows_leaves_something_behind() {
     let config = config("random");
     arbtest::arbtest(|input| disorder(input, &config)).budget_ms(3_000);
 }
+
+#[test]
+fn a_scratch_workspace_darkens_the_wallpaper_and_leaves_the_panels_as_they_are() {
+    let mut config = config("scratch");
+    let scratch = &mut config.settings.scratch_workspaces;
+    scratch.insert("music".into(), None);
+    let mut harness = Harness::new(OUTPUT);
+    harness.configure(&config);
+    let toggle = |harness: &mut Harness| {
+        harness.act(Action::ShowScratchWorkspace {
+            name: "music".into(),
+            switch: Switch::Toggle,
+        });
+        harness.show();
+    };
+    open_panel(&mut harness, WALLPAPER, [200, 100, 0]);
+    open_panel(&mut harness, BAR, GREEN);
+    toggle(&mut harness);
+    let seen = [(50, 5), (50, 40)].map(|(x, y)| color(&mut harness, x, y));
+    assert_eq!(seen, [GREEN, [100, 50, 0]]);
+
+    toggle(&mut harness);
+    let window = open_window(&mut harness, WHITE);
+    harness.act(Action::SetState {
+        window: None,
+        state: WindowState::Fullscreen,
+        switch: Switch::On,
+    });
+    harness.settle();
+    fill(&mut harness, window, [0, 0, 200]);
+    toggle(&mut harness);
+    assert_eq!(color(&mut harness, 50, 5), [0, 0, 100]);
+}

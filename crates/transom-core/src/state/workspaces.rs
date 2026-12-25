@@ -25,7 +25,7 @@ impl State {
         settings: Settings,
         changes: &mut Changes,
     ) -> Result<(), Refusal> {
-        check(&settings.fixed)?;
+        check(&settings)?;
         if settings == self.settings {
             return Ok(());
         }
@@ -38,6 +38,7 @@ impl State {
         if old.fixed != self.settings.fixed {
             self.configure_fixed(changes);
         }
+        self.configure_scratch_workspaces(changes);
         for workspace in self.workspaces.values_mut() {
             let earlier = workspace.earlier.iter_mut();
             for layout in earlier.chain([&mut workspace.layout]) {
@@ -51,7 +52,9 @@ impl State {
             .map(|(id, workspace)| {
                 let mut fixed = self.settings.fixed.iter();
                 let fixed = fixed.find(|fixed| workspace.fixed && fixed.number == workspace.number);
-                let layout = fixed.and_then(|fixed| fixed.layout);
+                let name = workspace.name.as_ref().filter(|_| workspace.is_scratch);
+                let scratch = name.and_then(|name| self.settings.scratch_workspaces.get(name));
+                let layout = fixed.map_or(scratch.copied().flatten(), |fixed| fixed.layout);
                 (*id, layout.unwrap_or(self.settings.layout))
             })
             .collect();
@@ -141,7 +144,12 @@ impl State {
         self.touch(id, changes);
     }
 
+    /// Shows a workspace and makes its output the active one. Nothing covers it
+    /// then.
     pub(super) fn show(&mut self, id: WorkspaceId, changes: &mut Changes) {
+        if self.workspaces[&id].is_scratch {
+            return self.show_above(id, changes);
+        }
         if self.workspaces[&id].output.is_none() && self.active.is_some() {
             self.host(id, self.active, changes);
         }
@@ -149,6 +157,9 @@ impl State {
         if self.strip_mut(host).show(id) {
             changes.workspaces = true;
             changes.arrange.extend(host);
+        }
+        if let Some(host) = host {
+            self.uncover(host, changes);
         }
         self.active = host;
     }
@@ -199,12 +210,13 @@ impl State {
         let strip = self.strip(self.active);
         let current = self.current_workspace();
         let position = strip
-            .position(current)
+            .shown()
+            .and_then(|shown| strip.position(shown))
             .expect("the active output lists the workspace it shows");
         let found = match reference {
-            WorkspaceRef::On(output) => self.outputs[&self.find_output(output)?].shown(),
+            WorkspaceRef::On(output) => self.outputs[&self.find_output(output)?].front(),
             WorkspaceRef::Current => Some(current),
-            WorkspaceRef::Next => strip.order.get(position + 1).copied().or(Some(current)),
+            WorkspaceRef::Next => strip.order.get(position + 1).copied().or(strip.shown()),
             WorkspaceRef::Previous => Some(strip.order[position.saturating_sub(1)]),
             WorkspaceRef::Last => strip.previous(),
             WorkspaceRef::Id(id) => self.workspaces.contains_key(id).then_some(*id),
@@ -250,14 +262,20 @@ impl State {
 
     /// Creates a dynamic workspace in front of those with a higher number.
     pub(super) fn create(&mut self, number: u32, host: Option<OutputId>) -> WorkspaceId {
-        let id = self.ids.workspace();
-        let preferred = host.map(|host| self.outputs[&host].identity.clone());
+        let id = self.new_workspace(number, host);
         let order = &self.strip(host).order;
         let place = order
             .iter()
             .position(|other| self.workspaces[other].number > number)
             .unwrap_or(order.len());
         self.strip_mut(host).order.insert(place, id);
+        id
+    }
+
+    /// Creates a workspace that no output lists yet.
+    pub(super) fn new_workspace(&mut self, number: u32, host: Option<OutputId>) -> WorkspaceId {
+        let id = self.ids.workspace();
+        let preferred = host.map(|host| self.outputs[&host].identity.clone());
         self.workspaces.insert(
             id,
             Workspace {
@@ -265,6 +283,7 @@ impl State {
                 name: None,
                 fixed: false,
                 kept: false,
+                is_scratch: false,
                 output: host,
                 preferred,
                 windows: Vec::new(),
@@ -340,6 +359,7 @@ impl State {
             }
         }
         self.number_unused(changes);
+        self.settle_scratch_workspaces();
         self.forget_outputs();
     }
 
@@ -473,10 +493,10 @@ impl State {
     }
 }
 
-fn check(fixed: &[FixedWorkspace]) -> Result<(), Refusal> {
+fn check(settings: &Settings) -> Result<(), Refusal> {
     let mut numbers = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    for workspace in fixed {
+    let mut names: BTreeSet<_> = settings.scratch_workspaces.keys().collect();
+    for workspace in &settings.fixed {
         if !(1..=MAX_WORKSPACE_NUMBER).contains(&workspace.number) {
             return Err(Refusal::InvalidNumber(workspace.number));
         }

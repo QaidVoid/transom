@@ -2,6 +2,9 @@
 struct Config {
   ## The workspaces that always exist, by their name.
   workspaces:            Map<Str, FixedWorkspace> = {} block workspace
+  ## Workspaces that cover another one while you need them, by their name. The
+  ## action `scratch_workspace` shows and hides them.
+  scratch_workspaces:    Map<Str, ScratchWorkspace> = {} block scratch_workspace
   ## Whether further workspaces come and go as they are used.
   dynamic_workspaces:    Bool = true
   ## Whether you go back to the workspace before by showing the current one
@@ -77,12 +80,18 @@ struct Config {
   check len(toSet(map(values(self.workspaces), fn(w: FixedWorkspace) = w.number))) == len(
     self.workspaces,
   ) : "two workspaces have the same number"
+  check len(toSet(keys(self.workspaces) ++ keys(self.scratch_workspaces))) == len(
+    self.workspaces,
+  ) + len(self.scratch_workspaces) : "a workspace and a scratch workspace have the same name"
   check len(toSet(self.startup ++ keys(self.programs))) == len(
     self.programs,
   ) : "`startup` names a program that is not in `programs`"
   check len(toSet(flatten(map(values(self.workspaces), fn(w: FixedWorkspace) = w.startup)) ++ keys(self.programs))) == len(
     self.programs,
   ) : "`startup` of a workspace names a program that is not in `programs`"
+  check len(toSet(flatten(map(values(self.scratch_workspaces), fn(w: ScratchWorkspace) = w.startup)) ++ keys(self.programs))) == len(
+    self.programs,
+  ) : "`startup` of a scratch workspace names a program that is not in `programs`"
   check len(toSet(map(filter(values(self.scratchpads), fn(s: Scratchpad) = s.program != none), fn(s: Scratchpad) = s.program ?? "") ++ keys(self.programs))) == len(
     self.programs,
   ) : "`program` of a scratchpad names one that is not in `programs`"
@@ -103,6 +112,17 @@ struct FixedWorkspace {
   layout: Option<LayoutName>
   ## The names of the programs that start when it is shown for the first time.
   ## Their windows open here, also when you went somewhere else meanwhile.
+  startup: List<Str> = []
+}
+
+## A workspace that covers the one below, which stays as it is and looks darker.
+## It opens on the output in use, and hides when you go to another workspace or
+## click on a window below.
+struct ScratchWorkspace {
+  ## Its layout, if it is not the usual one.
+  layout:  Option<LayoutName>
+  ## The names of the programs that start when it is shown for the first time.
+  ## Their windows open here, also when you hid it meanwhile.
   startup: List<Str> = []
 }
 
@@ -716,6 +736,8 @@ type OutputChange =
 type Action =
   ## Shows a workspace on its output.
   | show_workspace(workspace: Workspace)
+  ## Shows or hides a scratch workspace, by its name in `scratch_workspaces`.
+  | scratch_workspace(name: Str, switch: Switch = toggle)
   ## Sends the window to a workspace, alone or with its whole group.
   | send_to_workspace(workspace: Workspace, whole_group: Bool = false, follow: Bool = true)
   ## Moves a workspace by one step in the order of its output.

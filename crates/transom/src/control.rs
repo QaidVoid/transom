@@ -155,6 +155,7 @@ impl Compositor {
                 is_shown,
                 is_focused: is_shown && id == current,
                 is_kept: workspace.fixed || workspace.kept,
+                is_scratch: workspace.is_scratch,
                 window: model
                     .selected_window(id)
                     .map(transom_core::WindowId::number),
@@ -170,6 +171,12 @@ impl Compositor {
         }
         for (place, id) in model.waiting_workspaces().iter().enumerate() {
             workspaces.extend(describe(*id, place, None, false));
+        }
+        for (id, workspace) in model.workspaces().filter(|(_, it)| it.is_scratch) {
+            let output = workspace.output;
+            let above = output.and_then(|output| model.output(output)?.above());
+            let connector = output.and_then(|output| self.connector(output));
+            workspaces.extend(describe(id, 0, connector.as_ref(), above == Some(id)));
         }
         workspaces.sort_unstable_by_key(|workspace| workspace.id);
         workspaces

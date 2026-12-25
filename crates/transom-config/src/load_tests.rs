@@ -78,6 +78,8 @@ fn every_setting_reaches_the_model() {
         r#"
         workspace web { number = 2, output = "DP-1", layout = tile, startup = ["bar"] }
         workspace code { number = 1 }
+        scratch_workspace music { layout = monocle, startup = ["sound"] }
+        scratch_workspace mail {}
         dynamic_workspaces = false
         show_again_goes_back = true
         focus_follows_pointer = true
@@ -203,6 +205,10 @@ fn every_setting_reaches_the_model() {
                 drag_out: true,
                 pins_over_fullscreen: false,
             },
+            scratch_workspaces: BTreeMap::from([
+                ("music".into(), Some(LayoutKind::Monocle)),
+                ("mail".into(), None),
+            ]),
             scratchpads: BTreeMap::from([
                 (
                     "sound".into(),
@@ -348,6 +354,11 @@ fn every_setting_reaches_the_model() {
         ]),
         startup: vec!["sound".into(), "bar".into()],
         workspace_startup: [(1, Vec::new()), (2, vec!["bar".into()])].into(),
+        scratch_workspace_startup: [
+            ("mail".into(), Vec::new()),
+            ("music".into(), vec!["sound".into()]),
+        ]
+        .into(),
         scratchpad_programs: [("sound".into(), "sound".into())].into(),
         locker: Some("bar".into()),
         env: BTreeMap::from([("EDITOR".into(), "vi".into())]),
@@ -452,6 +463,13 @@ fn actions() -> Vec<(&'static str, Action)> {
         (
             "show_workspace(on(toward(up)))",
             show(WorkspaceRef::On(OutputRef::Toward(Up))),
+        ),
+        (
+            "scratch_workspace(\"music\")",
+            Action::ShowScratchWorkspace {
+                name: "music".into(),
+                switch: Switch::Toggle,
+            },
         ),
         (
             "send_to_workspace(number(2))",
@@ -747,8 +765,9 @@ fn every_action_can_be_bound() {
         ),
     ];
     let table: Vec<_> = model.chain(others).collect();
-    let mut text =
-        String::from("program bar { command = [\"bar\"] }\nmode resize { timeout_ms = 1000 }\n");
+    let mut text = String::from(
+        "program bar { command = [\"bar\"] }\nmode resize { timeout_ms = 1000 }\nscratch_workspace music {}\n",
+    );
     for (index, (action, _)) in table.iter().enumerate() {
         writeln!(text, "binds.\"button:{}\" = {action}", index + 300)
             .expect("a string takes any text");
@@ -887,12 +906,14 @@ fn a_value_out_of_range_is_refused() {
 }
 
 #[test]
-fn two_workspaces_cannot_have_the_same_number() {
+fn two_workspaces_cannot_have_the_same_number_or_name() {
     let text = error("workspace a { number = 1 }\nworkspace b { number = 1 }");
     assert!(
         text.contains("two workspaces have the same number"),
         "{text}"
     );
+    let text = error("workspace a { number = 1 }\nscratch_workspace a {}");
+    assert!(text.contains("have the same name"), "{text}");
 }
 
 #[test]
@@ -909,6 +930,7 @@ fn a_program_that_starts_by_itself_has_to_exist() {
         "startup = [\"bar\"]",
         "locker = \"bar\"",
         "workspace a { number = 1, startup = [\"bar\"] }",
+        "scratch_workspace a { startup = [\"bar\"] }",
     ] {
         let text = error(setting);
         assert!(text.contains("a program that is not in"), "{text}");
@@ -1090,6 +1112,9 @@ fn a_bind_cannot_name_what_does_not_exist() {
     assert!(text.contains("there is no program named `bar`"), "{text}");
     let text = error("binds.\"a\" = enter_mode(\"resize\")");
     assert!(text.contains("there is no mode named `resize`"), "{text}");
+    let text = error("binds.\"a\" = scratch_workspace(\"music\")");
+    let missing = "there is no scratch workspace named `music`";
+    assert!(text.contains(missing), "{text}");
 }
 
 #[test]

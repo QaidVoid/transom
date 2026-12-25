@@ -157,7 +157,8 @@ impl State {
     }
 
     /// Follows the pointer. A click picks the output, and a pointer that only
-    /// passes never moves the view below it.
+    /// passes never moves the view below it. A click on a window that a scratch
+    /// workspace covers hides that workspace.
     pub(super) fn point_at(
         &mut self,
         output: OutputId,
@@ -165,11 +166,8 @@ impl State {
         is_pressed: bool,
         changes: &mut Changes,
     ) -> Result<(), Refusal> {
-        let shown = self
-            .outputs
-            .get(&output)
-            .ok_or(Refusal::NoSuchOutput)?
-            .shown();
+        let shown = self.outputs.get(&output).ok_or(Refusal::NoSuchOutput)?;
+        let (shown, above) = (shown.shown(), shown.above());
         if !is_pressed && !self.settings.focus_follows_pointer {
             return Ok(());
         }
@@ -177,12 +175,18 @@ impl State {
         if is_pressed {
             self.chosen = Some(output);
         }
+        let at = window.and_then(|window| Some(self.windows.get(&window)?.at));
+        let picks_covered = is_pressed && above.is_some() && at == shown;
+        let front = above.filter(|_| !picks_covered).or(shown);
         let is_here = |id: &WindowId| {
             self.windows.get(id).is_some_and(|window| {
-                Some(window.at) == shown && window.accepts_focus && self.is_present(*id)
+                Some(window.at) == front && window.accepts_focus && self.is_present(*id)
             })
         };
         let window = window.filter(is_here);
+        if picks_covered && window.is_some() {
+            self.uncover(output, changes);
+        }
         let is_raised = is_pressed && self.settings.floating.raise != Raise::Never;
         if let Some(window) = window.filter(|_| is_raised) {
             self.float(window, FloatCommand::Raise, changes);

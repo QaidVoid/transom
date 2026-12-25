@@ -49,8 +49,9 @@ enum Owner {
 /// What the user saw when it began.
 #[derive(Debug)]
 struct Before {
-    /// The outputs with the numbers of their workspaces.
-    shown: Vec<(OutputId, u32)>,
+    /// The outputs with the numbers of their workspaces, and the scratch
+    /// workspaces that cover these.
+    shown: Vec<(OutputId, u32, Option<WorkspaceId>)>,
     active: Option<OutputId>,
     focused: Option<WindowId>,
 }
@@ -155,7 +156,7 @@ impl State {
         let model = &self.windows.model;
         let shown = model.outputs().filter_map(|(id, output)| {
             let workspace = model.workspace(output.shown()?)?;
-            Some((id, workspace.number))
+            Some((id, workspace.number, output.above()))
         });
         Before {
             shown: shown.collect(),
@@ -198,7 +199,7 @@ impl State {
             return;
         };
         let shown = self.windows.model.outputs();
-        let shown = shown.filter_map(|(_, output)| output.shown());
+        let shown = shown.flat_map(|(_, output)| output.in_view());
         let new: Vec<_> = shown.filter(|id| !carried.held.contains(id)).collect();
         carried.held.extend(&new);
         for id in new {
@@ -328,13 +329,19 @@ impl State {
 
     /// Shows the same workspaces as before, and gives the focus back.
     fn go_back(&mut self, before: &Before) {
-        for (output, number) in &before.shown {
+        for (output, number, above) in &before.shown {
             let model = &self.windows.model;
-            let shown = model.output(*output).and_then(|output| output.shown());
-            let shown = shown.and_then(|id| model.workspace(id));
-            if shown.is_some_and(|shown| shown.number != *number) {
+            let Some(now) = model.output(*output) else {
+                continue;
+            };
+            let shown = now.shown().and_then(|id| model.workspace(id));
+            let is_other = shown.is_some_and(|shown| shown.number != *number);
+            if is_other || now.above() != *above {
                 self.show_workspace(WorkspaceRef::On(OutputRef::Id(*output)));
                 self.show_workspace(WorkspaceRef::Number(*number));
+                if let Some(above) = above {
+                    self.show_workspace(WorkspaceRef::Id(*above));
+                }
             }
         }
         if let Some(active) = before.active

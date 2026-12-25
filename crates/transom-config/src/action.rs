@@ -65,6 +65,10 @@ impl From<ipc::Action> for Command {
             ipc::Action::DragToMove => return Self::Drag(DragKind::Move),
             ipc::Action::DragToResize => return Self::Drag(DragKind::Resize(None)),
             ipc::Action::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.in_model()),
+            ipc::Action::ScratchWorkspace { name, switch } => Action::ShowScratchWorkspace {
+                name,
+                switch: switch.in_model(),
+            },
             ipc::Action::SendToWorkspace {
                 workspace,
                 whole_group,

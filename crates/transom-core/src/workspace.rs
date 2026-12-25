@@ -12,7 +12,7 @@ pub const MAX_WORKSPACE_NUMBER: u32 = 9999;
 /// A set of windows that is shown together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
-    /// Its number, which no other workspace has.
+    /// Its number, which no other workspace has, or 0 for a scratch workspace.
     pub number: u32,
     /// Its name, which no other workspace has.
     pub name: Option<String>,
@@ -20,7 +20,10 @@ pub struct Workspace {
     pub fixed: bool,
     /// Whether the user keeps it although the settings do not name it.
     pub kept: bool,
-    /// The output it is on, or none while it waits for one.
+    /// Whether it is a scratch workspace, which only ever covers another one.
+    pub is_scratch: bool,
+    /// The output it is on, or none while it waits for one. For a scratch
+    /// workspace, this is the one that it covered last.
     pub output: Option<OutputId>,
     /// The output it belongs to and returns to.
     pub preferred: Option<OutputIdentity>,
@@ -56,6 +59,8 @@ pub(crate) struct Strip {
     pub(crate) order: Vec<WorkspaceId>,
     /// The ones that were shown, the present one last.
     pub(crate) recent: Vec<WorkspaceId>,
+    /// The scratch workspace that covers the present one.
+    pub(crate) above: Option<WorkspaceId>,
 }
 
 impl Strip {
@@ -65,6 +70,11 @@ impl Strip {
 
     pub(crate) fn shown(&self) -> Option<WorkspaceId> {
         self.recent.last().copied()
+    }
+
+    /// The one that the user deals with.
+    pub(crate) fn front(&self) -> Option<WorkspaceId> {
+        self.above.or(self.shown())
     }
 
     /// The one that was shown before the present one.

@@ -17,6 +17,7 @@ use smithay::{
     },
     utils::Serial,
 };
+use transom_core::WorkspaceId;
 
 use crate::compositor::attention;
 
@@ -55,8 +56,8 @@ pub(crate) struct Presses {
 /// What a program was started for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
-    /// For the workspace with this number.
-    Workspace(u32),
+    /// For a workspace.
+    Workspace(WorkspaceId),
     /// For a scratchpad, by the number of the start.
     Scratchpad(u64),
 }
@@ -87,13 +88,13 @@ impl Attention {
         self.typed.load(Ordering::Relaxed) > other.used.load(Ordering::Relaxed)
     }
 
-    /// The number of the workspace that this client was started for, as long as
-    /// the user did not deal with it.
-    pub(crate) fn workspace(&self) -> Option<u32> {
+    /// The workspace that this client was started for, as long as the user did
+    /// not deal with it.
+    pub(crate) fn workspace(&self) -> Option<WorkspaceId> {
         let used = self.used.load(Ordering::Relaxed);
         let beginning = self.beginning.get();
         match beginning.filter(|it| it.moment == used)?.purpose? {
-            Purpose::Workspace(number) => Some(number),
+            Purpose::Workspace(id) => Some(id),
             Purpose::Scratchpad(_) => None,
         }
     }

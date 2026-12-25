@@ -1,6 +1,10 @@
 //! What the keys do, and the checks of it that need more than a schema.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use serde::Deserialize;
 use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan};
@@ -207,6 +211,13 @@ impl From<ipc::Action> for SourceBind {
     }
 }
 
+/// The names that binds may use.
+pub(crate) struct Known<'a> {
+    pub programs: BTreeSet<&'a String>,
+    pub scratch_workspaces: BTreeSet<&'a String>,
+    pub layouts: &'a [String],
+}
+
 /// Reads the binds and collects their mistakes, each at its place in the
 /// files.
 pub(crate) struct Reader<'a> {
@@ -217,23 +228,25 @@ pub(crate) struct Reader<'a> {
 
 impl Reader<'_> {
     /// Reads all binds. They are only usable when there is no error.
-    pub(crate) fn read<T>(
-        &mut self,
-        source: Source,
-        programs: &BTreeMap<String, T>,
-        layouts: &[String],
-    ) -> Binds {
+    pub(crate) fn read(&mut self, source: Source, known: &Known<'_>) -> Binds {
         let modes: Vec<_> = source.modes.keys().cloned().collect();
         let mut check = |reader: &mut Self, path: &[&str], commands: &[Command]| {
             for command in commands {
                 let missing = match command {
-                    Command::Start(Start::Program(name)) if !programs.contains_key(name) => {
+                    Command::Start(Start::Program(name)) if !known.programs.contains(name) => {
                         format!("there is no program named `{name}`")
+                    }
+                    Command::Model(Action::ShowScratchWorkspace { name, .. })
+                        if !known.scratch_workspaces.contains(name) =>
+                    {
+                        format!("there is no scratch workspace named `{name}`")
                     }
                     Command::EnterMode(name) if !modes.contains(name) => {
                         format!("there is no mode named `{name}`")
                     }
-                    Command::UseLayout(LayoutChoice::Named(name)) if !layouts.contains(name) => {
+                    Command::UseLayout(LayoutChoice::Named(name))
+                        if !known.layouts.contains(name) =>
+                    {
                         format!("`{name}` is not in `keyboard.layouts`")
                     }
                     _ => continue,

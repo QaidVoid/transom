@@ -84,7 +84,8 @@ pub struct Area {
 pub struct Workspace {
     /// What tells it apart for the whole session.
     pub id: u64,
-    /// Its number in actions and in the order. It can change.
+    /// Its number in actions and in the order. It can change. A scratch
+    /// workspace has none, which is 0 here.
     pub number: u32,
     /// Its name, if it has one.
     pub name: Option<String>,
@@ -94,12 +95,15 @@ pub struct Workspace {
     pub place: usize,
     /// How its windows are arranged.
     pub layout: LayoutName,
-    /// Whether its output shows it.
+    /// Whether its output shows it, maybe below a scratch workspace.
     pub is_shown: bool,
     /// Whether it receives binds and new windows.
     pub is_focused: bool,
     /// Whether it stays when it is empty.
     pub is_kept: bool,
+    /// Whether it is a scratch workspace, which covers another one while it is
+    /// shown.
+    pub is_scratch: bool,
     /// The window that has the focus when the workspace does.
     pub window: Option<u64>,
 }

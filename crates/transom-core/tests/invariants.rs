@@ -31,5 +31,5 @@ fn every_pair_of_opposite_actions_restores_the_geometry() {
             *undone.entry(name).or_insert(0) += count;
         }
     }
-    assert_eq!(undone.len(), 17, "{undone:?}");
+    assert_eq!(undone.len(), 18, "{undone:?}");
 }

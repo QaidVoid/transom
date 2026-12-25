@@ -39,7 +39,8 @@ use transom_config::{
 use transom_core::{
     Action, Anchor, Change, Changes, Definition, FloatCommand, Input, Landing, Limits, NewWindow,
     Origin, OutputId, OutputRef, Permissions, Pin, Placement, Plan, Rect, Refusal, Spot,
-    State as Model, Switch, WindowCommand, WindowId, WindowRef, WindowState, WorkspaceRef,
+    State as Model, Switch, WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId,
+    WorkspaceRef,
 };
 
 use transom_ipc as ipc;
@@ -84,6 +85,9 @@ const STUCK: [f32; 4] = [0.92, 0.34, 0.30, 1.0];
 /// The color that lies above the place where a dragged tile would go.
 const LANDING: [f32; 4] = [0.09, 0.16, 0.24, 0.25];
 
+/// What darkens the workspace that a scratch workspace covers.
+const DIM: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
+
 /// The width of the line around that place.
 const LANDING_LINE: i32 = 2;
 
@@ -97,6 +101,15 @@ const EDGES: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::TiledTop,
     xdg_toplevel::State::TiledBottom,
 ];
+
+/// A workspace from the settings, by what tells it apart there.
+#[derive(Debug)]
+pub(crate) enum FirstUse {
+    /// A fixed one, by its number.
+    Fixed(u32),
+    /// A scratch workspace, by its name.
+    Scratch(String),
+}
 
 /// All windows, and what the configuration says about them.
 #[derive(Debug)]
@@ -122,10 +135,14 @@ pub(crate) struct Windows {
     /// The place that a dragged tile would take, and what shows it.
     landing: Option<Landing>,
     landing_frame: Frame,
+    /// Darkens what a scratch workspace covers.
+    dim_frame: Frame,
     /// Where the pointer is among the outputs.
     pub(crate) pointer: Option<transom_core::Point>,
-    /// The numbers of the fixed workspaces that were shown.
+    /// The numbers of the fixed workspaces that were shown, and the names of the
+    /// scratch workspaces.
     used: BTreeSet<u32>,
+    used_scratch: BTreeSet<String>,
     /// The programs that were started for scratchpads and have no window yet.
     starts: Vec<Awaited>,
     /// Whether the windows may have to be told something.
@@ -252,9 +269,11 @@ impl Windows {
             unresponsive: Vec::new(),
             pointer: None,
             used: BTreeSet::new(),
+            used_scratch: BTreeSet::new(),
             starts: Vec::new(),
             landing: None,
             landing_frame: Frame::new(FOCUSED),
+            dim_frame: Frame::new(DIM),
             is_stale: false,
             has_news: true,
         }
@@ -896,32 +915,46 @@ impl Windows {
         let client = parent.or_else(|| window.toplevel.wl_surface().client());
         let workspace = client.as_ref();
         let workspace = workspace.and_then(|client| attention(client).workspace());
-        if workspace
-            .is_some_and(|number| !self.shown_workspaces().any(|(shown, _)| shown == number))
-        {
+        if workspace.is_some_and(|id| {
+            !self
+                .model
+                .outputs()
+                .any(|(_, output)| output.in_view().any(|shown| shown == id))
+        }) {
             return true;
         }
         let clients = focused.zip(client);
         clients.is_some_and(|(focused, client)| attention(&focused).is_newer(attention(&client)))
     }
 
-    /// The numbers of the workspaces that the outputs show, and whether they are
-    /// fixed.
-    fn shown_workspaces(&self) -> impl Iterator<Item = (u32, bool)> {
+    /// The workspaces from the settings that are shown for the first time.
+    pub(crate) fn first_uses(&mut self) -> Vec<(WorkspaceId, FirstUse)> {
         let shown = self
             .model
             .outputs()
-            .filter_map(|(_, output)| output.shown());
-        let shown = shown.filter_map(|id| self.model.workspace(id));
-        shown.map(|workspace| (workspace.number, workspace.fixed))
-    }
-
-    /// The numbers of the fixed workspaces that are shown for the first time.
-    pub(crate) fn first_uses(&mut self) -> Vec<u32> {
-        let shown = self.shown_workspaces();
-        let new = shown.filter(|(number, is_fixed)| *is_fixed && !self.used.contains(number));
-        let new: Vec<_> = new.map(|(number, _)| number).collect();
-        self.used.extend(&new);
+            .flat_map(|(_, output)| output.in_view());
+        let new = shown.filter_map(|id| {
+            let workspace = self.model.workspace(id)?;
+            let number = workspace.number;
+            let used = match &workspace.name {
+                Some(name) if workspace.is_scratch => {
+                    let is_new = !self.used_scratch.contains(name);
+                    is_new.then(|| FirstUse::Scratch(name.clone()))
+                }
+                _ => {
+                    let is_new = workspace.fixed && !self.used.contains(&number);
+                    is_new.then_some(FirstUse::Fixed(number))
+                }
+            };
+            Some((id, used?))
+        });
+        let new: Vec<_> = new.collect();
+        for (_, used) in &new {
+            match used {
+                FirstUse::Fixed(number) => self.used.insert(*number),
+                FirstUse::Scratch(name) => self.used_scratch.insert(name.clone()),
+            };
+        }
         new
     }
 
@@ -933,9 +966,10 @@ impl Windows {
         let parent = parent.and_then(|parent| self.list[self.position(&parent)?].id);
         let client = window.toplevel.wl_surface().client();
         let started_for = client.and_then(|client| attention(&client).workspace());
+        let started_for = started_for.filter(|id| self.model.workspace(*id).is_some());
         let (workspace, origin) = match (&opening.workspace, started_for, window.request.output) {
             (Some((workspace, rule)), ..) => (workspace.clone(), self.rule(*rule)),
-            (None, Some(number), _) => (WorkspaceRef::Number(number), Origin::Default),
+            (None, Some(id), _) => (WorkspaceRef::Id(id), Origin::Default),
             (None, None, Some(output)) => (WorkspaceRef::On(OutputRef::Id(output)), Origin::Client),
             (None, None, None) => (WorkspaceRef::Current, Origin::Default),
         };
@@ -1188,11 +1222,9 @@ impl Windows {
         self.has_news = true;
         let mut plan = Plan::default();
         let mut is_told = vec![false; self.list.len()];
-        let outputs = self.model.outputs().map(|(_, output)| output);
-        let workspaces: Vec<_> = outputs
-            .flat_map(|output| output.workspaces())
-            .copied()
-            .collect();
+        let workspaces = self.model.workspaces();
+        let hosted = workspaces.filter(|(_, workspace)| workspace.output.is_some());
+        let workspaces: Vec<_> = hosted.map(|(id, _)| id).collect();
         for workspace in workspaces {
             self.model.arrange(workspace, &mut plan);
             for placement in &plan.placements {
@@ -1253,6 +1285,7 @@ impl Windows {
                 .model
                 .window(placement.window)
                 .is_some_and(|window| window.is_floating),
+            is_above: false,
             arrival: None,
         })
     }
@@ -1262,17 +1295,24 @@ impl Windows {
         let mut scene = Scene::default();
         let mut plan = Plan::default();
         for (id, output) in self.model.outputs() {
-            plan.clear();
-            if let Some(workspace) = output.shown() {
-                self.model.arrange(workspace, &mut plan);
-            }
-            let visible = plan.placements.iter().filter(|it| it.is_visible);
-            let shown = visible.filter_map(|placement| self.shown(placement));
-            scene.outputs.push(View {
+            let mut view = View {
                 output: id,
-                shown: shown.collect(),
-                is_covered: plan.fullscreen.is_some(),
-            });
+                shown: Vec::new(),
+                is_covered: false,
+                is_dimmed: output.above().is_some(),
+            };
+            for workspace in output.in_view() {
+                plan.clear();
+                self.model.arrange(workspace, &mut plan);
+                let visible = plan.placements.iter().filter(|it| it.is_visible);
+                let shown = visible.filter_map(|placement| self.shown(placement));
+                view.shown.extend(shown.map(|shown| Shown {
+                    is_above: output.above() == Some(workspace),
+                    ..shown
+                }));
+                view.is_covered |= plan.fullscreen.is_some();
+            }
+            scene.outputs.push(view);
         }
         if let Some(shown) = self.in_hand() {
             scene.lift(&shown, reached(&self.model, &shown));
@@ -1374,7 +1414,15 @@ impl Windows {
             elements.push(self.landing_frame.fill(space, LANDING));
         }
         let on = id;
+        let mut dim = self.scene.is_dimmed(id).then(|| {
+            let whole = on_output(output.area, output);
+            self.dim_frame
+                .fill(Space::new(whole, whole, scale, false), DIM)
+        });
         for shown in self.scene.on(id).rev() {
+            if !shown.is_above {
+                elements.extend(dim.take());
+            }
             let id = shown.placement.window;
             let look = self.look(id, viewer);
             if look == Look::Missing {
@@ -1419,6 +1467,7 @@ impl Windows {
                 shown.frame.draw(space, elements);
             }
         }
+        elements.extend(dim);
     }
 
     /// Follows a client that agrees to a configure. When it was late, its

@@ -334,7 +334,7 @@ impl WorkspaceList {
                 self.groups.insert(connector, group);
             }
         }
-        for workspace in &state.workspaces {
+        for workspace in ordinary(state) {
             let former = told.workspaces.iter().find(|it| it.id == workspace.id);
             if former.is_none() {
                 let data = Numbered(workspace.id);
@@ -347,8 +347,8 @@ impl WorkspaceList {
             }
             self.describe(workspace, former, &told, state);
         }
-        for old in &told.workspaces {
-            if !state.workspaces.iter().any(|it| it.id == old.id)
+        for old in ordinary(&told) {
+            if !ordinary(state).any(|it| it.id == old.id)
                 && let Some(handle) = self.handles.remove(&old.id)
             {
                 self.leave(&handle, old.output.as_deref());
@@ -405,13 +405,19 @@ impl WorkspaceList {
     }
 }
 
+/// The workspaces that are in lists. The scratch ones are not, because they
+/// have no place among the others.
+fn ordinary(state: &ipc::State) -> impl Iterator<Item = &ipc::Workspace> {
+    state.workspaces.iter().filter(|it| !it.is_scratch)
+}
+
 /// Whether nothing changed that a list of workspaces contains.
 fn is_same(told: &ipc::State, state: &ipc::State) -> bool {
     let looks = |state: &ipc::State| {
-        let looks = state.workspaces.iter().map(|it| look(it, state));
+        let looks = ordinary(state).map(|it| look(it, state));
         looks.collect::<Vec<_>>()
     };
-    told.workspaces == state.workspaces && lit(told).eq(lit(state)) && looks(told) == looks(state)
+    ordinary(told).eq(ordinary(state)) && lit(told).eq(lit(state)) && looks(told) == looks(state)
 }
 
 /// The connectors of the outputs that show something.

@@ -4,7 +4,7 @@ use std::{fs, path::Path, time::Duration};
 
 use arbtest::arbitrary::{Result, Unstructured};
 use transom_config::Config;
-use transom_core::{Action, FloatCommand, Spot, WindowState};
+use transom_core::{Action, FloatCommand, Spot, Switch, WindowState};
 use transom_test::{
     Anchor, ClientId, ConstraintAdjustment, Gravity, Harness, Place, PointerEvent, Position,
     ResizeEdge, VirtualOutput, Window,
@@ -722,4 +722,20 @@ fn no_order_of_events_leaves_a_window_in_the_hand() {
         load(&name, &format!("layout.usual = {layout}"))
     });
     arbtest::arbtest(|input| disorder(input, &configs)).budget_ms(3_000);
+}
+
+#[test]
+fn a_window_of_a_scratch_workspace_stays_bright_while_it_is_moved() {
+    let mut harness = Harness::new(OUTPUT);
+    let text = "layout.usual = floating\nscratch_workspace music {}\n";
+    harness.configure(&load("scratch", text));
+    harness.act(Action::ShowScratchWorkspace {
+        name: "music".into(),
+        switch: Switch::On,
+    });
+    open(&mut harness, (20, 20), (60, 40), RED);
+    grab(&mut harness, LEFT, (50.0, 40.0));
+    harness.point(80.0, 50.0);
+    harness.show();
+    assert_eq!(color(&mut harness, 0, (100, 65)), RED);
 }

@@ -40,7 +40,7 @@ impl<T: Ord> Allowed<T> {
 /// The kind of an [`Action`], without its arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActionKind {
-    /// [`Action::ShowWorkspace`]
+    /// [`Action::ShowWorkspace`] and [`Action::ShowScratchWorkspace`]
     ShowWorkspace,
     /// [`Action::SendToWorkspace`]
     SendToWorkspace,
@@ -126,7 +126,7 @@ impl Action {
     /// The kind of this action.
     pub fn kind(&self) -> ActionKind {
         match self {
-            Self::ShowWorkspace(_) => ActionKind::ShowWorkspace,
+            Self::ShowWorkspace(_) | Self::ShowScratchWorkspace { .. } => ActionKind::ShowWorkspace,
             Self::SendToWorkspace { .. } => ActionKind::SendToWorkspace,
             Self::ReorderWorkspace { .. } => ActionKind::ReorderWorkspace,
             Self::SendWorkspaceToOutput { .. } => ActionKind::SendWorkspaceToOutput,

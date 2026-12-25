@@ -5,6 +5,7 @@ mod drag;
 mod focus;
 mod outputs;
 mod pins;
+mod scratch_workspaces;
 mod scratchpads;
 mod windows;
 mod workspaces;
@@ -90,9 +91,29 @@ impl Output {
         &self.strip.order
     }
 
-    /// The workspace that it shows.
+    /// The workspace that it shows, also when a scratch workspace covers it.
     pub fn shown(&self) -> Option<WorkspaceId> {
         self.strip.shown()
+    }
+
+    /// The scratch workspace that covers the shown one, if there is one.
+    pub fn above(&self) -> Option<WorkspaceId> {
+        self.strip.above
+    }
+
+    /// The workspace that the user deals with on it: the one above, or else the
+    /// shown one.
+    pub fn front(&self) -> Option<WorkspaceId> {
+        self.strip.front()
+    }
+
+    /// The workspaces that can be seen on it, from the lowest.
+    pub fn in_view(&self) -> impl Iterator<Item = WorkspaceId> + use<> {
+        [self.shown(), self.above()].into_iter().flatten()
+    }
+
+    fn has_in_view(&self, id: WorkspaceId) -> bool {
+        self.in_view().any(|shown| shown == id)
     }
 }
 
@@ -331,6 +352,14 @@ impl State {
         &self.waiting.order
     }
 
+    /// All workspaces, also the scratch ones and those that wait for an output,
+    /// in the order in which they were created.
+    pub fn workspaces(&self) -> impl Iterator<Item = (WorkspaceId, &Workspace)> {
+        self.workspaces
+            .iter()
+            .map(|(id, workspace)| (*id, workspace))
+    }
+
     /// One workspace, while it exists.
     pub fn workspace(&self, id: WorkspaceId) -> Option<&Workspace> {
         self.workspaces.get(&id)
@@ -339,7 +368,7 @@ impl State {
     /// The workspace that receives new windows.
     pub fn current_workspace(&self) -> WorkspaceId {
         self.strip(self.active)
-            .shown()
+            .front()
             .expect("the active output shows a workspace")
     }
 
@@ -382,9 +411,17 @@ impl State {
                 let mut id = self.obtain(target, changes);
                 let goes_back = self.settings.show_again_goes_back && origin == Origin::User;
                 if goes_back && id == self.current_workspace() && workspace.is_absolute() {
-                    id = self.strip(self.active).previous().unwrap_or(id);
+                    let strip = self.strip(self.active);
+                    let earlier = match strip.above {
+                        Some(_) => strip.shown(),
+                        None => strip.previous(),
+                    };
+                    id = earlier.unwrap_or(id);
                 }
                 self.show(id, changes);
+            }
+            Action::ShowScratchWorkspace { name, switch } => {
+                self.show_scratch_workspace(&name, switch, allowed, changes)?;
             }
             Action::SendToWorkspace {
                 window,
@@ -401,11 +438,11 @@ impl State {
                 }
             }
             Action::ReorderWorkspace { workspace, forward } => {
-                let id = self.find_existing(&workspace, allowed)?;
+                let id = self.find_ordinary(&workspace, allowed)?;
                 self.reorder(id, forward, changes);
             }
             Action::SendWorkspaceToOutput { workspace, output } => {
-                let id = self.find_existing(&workspace, allowed)?;
+                let id = self.find_ordinary(&workspace, allowed)?;
                 let output = self.find_output(&output)?;
                 let identity = Some(self.outputs[&output].identity.clone());
                 let workspace = self.workspace_mut(id);
@@ -415,11 +452,11 @@ impl State {
                 self.show(id, changes);
             }
             Action::RenameWorkspace { workspace, name } => {
-                let id = self.find_existing(&workspace, allowed)?;
+                let id = self.find_ordinary(&workspace, allowed)?;
                 self.rename(id, name, changes)?;
             }
             Action::ToggleKeepWorkspace(workspace) => {
-                let id = self.find_existing(&workspace, allowed)?;
+                let id = self.find_ordinary(&workspace, allowed)?;
                 let workspace = self.workspace_mut(id);
                 if !workspace.fixed {
                     workspace.kept = !workspace.kept;

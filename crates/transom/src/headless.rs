@@ -236,16 +236,17 @@ impl Headless {
     }
 
     /// Adds a client like [`connect`](Self::connect), as one of a program that was
-    /// started for the workspace with this number.
+    /// started for the workspace with this name.
     ///
     /// # Errors
     ///
     /// Fails when the client cannot be registered.
-    pub fn connect_for(&mut self, stream: UnixStream, workspace: u32) -> Result<(), Error> {
+    pub fn connect_for(&mut self, stream: UnixStream, workspace: &str) -> Result<(), Error> {
         let source = Source::Ordinary;
+        let workspace = self.compositor.workspace_named(workspace);
         Ok(self
             .compositor
-            .connect_for(stream, source, Some(Purpose::Workspace(workspace)))?)
+            .connect_for(stream, source, workspace.map(Purpose::Workspace))?)
     }
 
     /// Adds a client like [`connect`](Self::connect), as one of the program that

@@ -33,6 +33,7 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct Source {
     workspaces: BTreeMap<String, SourceWorkspace>,
+    scratch_workspaces: BTreeMap<String, SourceScratchWorkspace>,
     dynamic_workspaces: bool,
     show_again_goes_back: bool,
     focus_follows_pointer: bool,
@@ -67,6 +68,13 @@ pub(crate) struct Source {
 struct SourceWorkspace {
     number: u32,
     output: Option<String>,
+    layout: Option<ipc::LayoutName>,
+    startup: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceScratchWorkspace {
     layout: Option<ipc::LayoutName>,
     startup: Vec<String>,
 }
@@ -185,13 +193,25 @@ impl Source {
             detailed_binds: source.detailed_binds,
             modes: source.modes,
         };
-        let binds = reader.read(binds, &source.programs, &layouts);
+        let known = binds::Known {
+            programs: source.programs.keys().collect(),
+            scratch_workspaces: source.scratch_workspaces.keys().collect(),
+            layouts: &layouts,
+        };
+        let binds = reader.read(binds, &known);
         if !reader.errors.is_empty() {
             return Err(evaluated.diagnostics(reader.errors));
         }
         let startups = source.workspaces.values();
         let startups = startups.map(|source| (source.number, source.startup.clone()));
         let workspace_startup = startups.collect();
+        let mut scratch_workspaces = BTreeMap::new();
+        let mut scratch_workspace_startup = BTreeMap::new();
+        for (name, source) in source.scratch_workspaces {
+            let layout = source.layout.map(InModel::in_model);
+            scratch_workspaces.insert(name.clone(), layout);
+            scratch_workspace_startup.insert(name, source.startup);
+        }
         let started = source.scratchpads.iter();
         let started = started.filter_map(|(name, it)| Some((name.clone(), it.program.clone()?)));
         let scratchpad_programs = started.collect();
@@ -218,6 +238,7 @@ impl Source {
                 scroller: scroller.into(),
                 tile: tile.into(),
                 floating: floating.into(),
+                scratch_workspaces,
                 scratchpads,
             },
             border,
@@ -238,6 +259,7 @@ impl Source {
             programs: source.programs,
             startup: source.startup,
             workspace_startup,
+            scratch_workspace_startup,
             scratchpad_programs,
             locker: source.locker,
             env: source.env,

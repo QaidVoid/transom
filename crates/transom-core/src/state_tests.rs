@@ -71,13 +71,26 @@ impl Desk {
                 listed.push(*id);
             }
         }
+        for (output, info) in state.outputs() {
+            if let Some(above) = info.above() {
+                assert_eq!(state.workspace(above).unwrap().output, Some(output));
+            }
+        }
+        for (id, workspace) in &state.workspaces {
+            if workspace.is_scratch {
+                assert_eq!((workspace.number, workspace.fixed), (0, false));
+                assert_eq!(workspace.output.is_none(), state.active_output().is_none());
+                listed.push(*id);
+            }
+        }
         let unique: BTreeSet<_> = listed.iter().copied().collect();
         assert_eq!(unique.len(), listed.len());
         assert!(unique.iter().eq(state.workspaces.keys()));
 
         let workspaces = || state.workspaces.values();
-        let numbers: BTreeSet<_> = workspaces().map(|workspace| workspace.number).collect();
-        assert_eq!(numbers.len(), listed.len());
+        let ordinary = || workspaces().filter(|workspace| !workspace.is_scratch);
+        let numbers: BTreeSet<_> = ordinary().map(|workspace| workspace.number).collect();
+        assert_eq!(numbers.len(), ordinary().count());
         let names: Vec<_> = workspaces()
             .filter_map(|other| other.name.as_ref())
             .collect();

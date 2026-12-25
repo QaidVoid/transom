@@ -57,6 +57,8 @@ pub struct Config {
     /// the first time, by the number of that. Each of them is in
     /// [`programs`](Self::programs).
     pub workspace_startup: BTreeMap<u32, Vec<String>>,
+    /// The same for the scratch workspaces, by their names.
+    pub scratch_workspace_startup: BTreeMap<String, Vec<String>>,
     /// The name of the program that is started when the one that locked the
     /// session died. It is in [`programs`](Self::programs).
     pub locker: Option<String>,

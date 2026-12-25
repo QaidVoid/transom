@@ -62,7 +62,7 @@ impl State {
             accepts_focus: new.accepts_focus,
             used: None,
             urgent: None,
-            is_floating: false,
+            is_floating: new.floating.unwrap_or(false),
             spot: new.spot,
             part: None,
             is_maximized: new.is_maximized,
@@ -80,7 +80,7 @@ impl State {
             grips: Default::default(),
         };
         self.windows.insert(id, window);
-        self.set_floating(id, new.floating.unwrap_or(self.floats_by_default(id)));
+        self.follow_workspace(id);
         self.workspace_mut(at).windows.insert(0, id);
         self.place_early(id, new.lengths);
         if new.select && new.accepts_focus {
@@ -316,18 +316,25 @@ impl State {
     }
 
     /// Whether a window floats when nobody chose anything for it.
-    pub(super) fn floats_by_default(&self, id: WindowId) -> bool {
+    pub(super) fn floats_by_default(&self, id: WindowId, workspace: WorkspaceId) -> bool {
         let window = &self.windows[&id];
         window.parent.is_some()
             || window.scratchpad.is_some()
             || window.opened_fixed
-            || self.workspaces[&window.at].is_floating
+            || self.workspaces[&workspace].is_floating
+    }
+
+    /// Whether a window floats when it is on some workspace.
+    pub(super) fn floats_on(&self, id: WindowId, workspace: WorkspaceId) -> bool {
+        let window = &self.windows[&id];
+        match window.has_own_placement {
+            true => window.is_floating,
+            false => self.floats_by_default(id, workspace),
+        }
     }
 
     pub(super) fn follow_workspace(&mut self, id: WindowId) {
-        if !self.windows[&id].has_own_placement {
-            self.set_floating(id, self.floats_by_default(id));
-        }
+        self.set_floating(id, self.floats_on(id, self.windows[&id].at));
     }
 
     /// Makes a window float or tiles it. It needs a place in the layout only

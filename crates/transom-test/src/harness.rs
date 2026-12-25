@@ -336,12 +336,12 @@ impl Harness {
     }
 
     /// Connects a new client of a program that was started for the workspace with
-    /// this number.
+    /// this name.
     ///
     /// # Panics
     ///
     /// Panics when the client cannot connect.
-    pub fn connect_for(&mut self, workspace: u32) -> ClientId {
+    pub fn connect_for(&mut self, workspace: &str) -> ClientId {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
         self.compositor
             .connect_for(theirs, workspace)

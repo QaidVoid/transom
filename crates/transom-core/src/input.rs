@@ -187,6 +187,14 @@ impl Default for NewWindow {
 pub enum Action {
     /// Shows a workspace on its output and makes that output the active one.
     ShowWorkspace(WorkspaceRef),
+    /// Lets a scratch workspace cover what the active output shows, or hides it.
+    /// Showing any other workspace of the output hides it too.
+    ShowScratchWorkspace {
+        /// The name of the workspace.
+        name: String,
+        /// Whether to show it.
+        switch: Switch,
+    },
     /// Sends a window to a workspace, where it becomes the selected one. Its
     /// dialogs and its parent go with it.
     SendToWorkspace {
@@ -502,6 +510,9 @@ pub struct Settings {
     pub tile: TileSettings,
     /// The settings of floating windows.
     pub floating: FloatingSettings,
+    /// The scratch workspaces that always exist, by name, with the layout of each
+    /// that has its own.
+    pub scratch_workspaces: BTreeMap<String, Option<LayoutKind>>,
     /// The settings of scratchpads, by name. One without any can be used too.
     pub scratchpads: BTreeMap<String, ScratchpadSettings>,
 }
@@ -534,6 +545,7 @@ impl Default for Settings {
             scroller: ScrollerSettings::default(),
             tile: TileSettings::default(),
             floating: FloatingSettings::default(),
+            scratch_workspaces: BTreeMap::new(),
             scratchpads: BTreeMap::new(),
         }
     }
@@ -622,6 +634,9 @@ pub enum Refusal {
     /// Two workspaces would have the same name.
     #[error("two workspaces have the name {0:?}")]
     NameTwice(String),
+    /// A scratch workspace has no place among the others, and it keeps its name.
+    #[error("this is a scratch workspace")]
+    ScratchWorkspace,
     /// The scratchpad has another window.
     #[error("the scratchpad {0:?} has another window")]
     ScratchpadTaken(String),

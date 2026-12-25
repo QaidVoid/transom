@@ -159,7 +159,7 @@ fn print(answer: &Answer, is_json: bool) -> Result<(), Box<dyn Error>> {
         Answer::Devices(devices) => write!(out, "{}", Lines(devices))?,
         Answer::Workspaces(workspaces) => {
             let mut workspaces: Vec<_> = workspaces.iter().collect();
-            workspaces.sort_by_key(|workspace| workspace.number);
+            workspaces.sort_by_key(|workspace| (workspace.is_scratch, workspace.number));
             write!(out, "{}", Lines(&workspaces))?;
         }
         Answer::Preview(preview) => write!(out, "{}", Draft(preview))?,
@@ -251,7 +251,10 @@ impl Readable for Device {
 
 impl Readable for Workspace {
     fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:<3}", self.number)?;
+        match self.is_scratch {
+            true => f.write_str("   ")?,
+            false => write!(f, "{:<3}", self.number)?,
+        }
         if let Some(name) = &self.name {
             write!(f, " {name:?}")?;
         }
@@ -267,6 +270,7 @@ impl Readable for Workspace {
                 (self.is_focused, "focused"),
                 (self.is_shown && !self.is_focused, "shown"),
                 (self.is_kept, "kept"),
+                (self.is_scratch, "scratch"),
             ],
         )
     }
