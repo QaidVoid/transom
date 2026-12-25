@@ -94,8 +94,8 @@ use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation,
     arrangements::Arrangements, carry::Carries, clipboard::Selections, colors::ColorControls,
     constraints::Holds, input_method::Texts, keyboard::Keyboard, locker::Locker, outputs::Outputs,
-    pointer::Pointer, power::PowerSwitches, relations::Relations, shots::Shots, sleeper::Sleeper,
-    taskbar::Taskbar, virtual_input::VirtualDevices,
+    pointer::Pointer, power::PowerSwitches, recorder::Recordings, relations::Relations,
+    shots::Shots, sleeper::Sleeper, taskbar::Taskbar, virtual_input::VirtualDevices,
 };
 
 /// Identifies a window of a [`Client`].
@@ -1485,6 +1485,7 @@ pub(crate) struct State {
     pub(crate) power: PowerSwitches,
     pub(crate) colors: ColorControls,
     pub(crate) shots: Shots,
+    pub(crate) recordings: Recordings,
     pub(crate) arrangements: Arrangements,
     cursor: Option<WlSurface>,
     cursor_frames: usize,

@@ -333,6 +333,19 @@ impl Cursor {
         }
     }
 
+    /// The picture of the cursor alone, with its point at the origin.
+    pub(crate) fn image(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        scale: f64,
+        has_shape: bool,
+        elements: &mut Vec<Element<'_>>,
+    ) {
+        if !self.is_hidden {
+            self.draw_image(renderer, Point::default(), scale, has_shape, elements);
+        }
+    }
+
     fn draw_image(
         &mut self,
         renderer: &mut GlesRenderer,

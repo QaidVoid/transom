@@ -103,18 +103,29 @@ impl Client {
     pub fn copy_shot_as(
         &mut self,
         shot: Shot,
-        (width, height): (i32, i32),
+        size: (i32, i32),
         format: wl_shm::Format,
         waits: bool,
     ) {
-        let length = width * height * 4 + OFFSET;
+        let (file, buffer) = self.picture_memory(size, size.0 * 4, format);
+        self.state_mut().shots.0[shot.0].memory = Some(file);
+        self.send_copy(shot, &buffer, waits);
+    }
+
+    /// Makes memory for a picture that begins somewhere in a file.
+    pub(crate) fn picture_memory(
+        &self,
+        (width, height): (i32, i32),
+        stride: i32,
+        format: wl_shm::Format,
+    ) -> (File, WlBuffer) {
+        let length = stride * height + OFFSET;
         let file = File::from(file_with(&vec![0; length.unsigned_abs() as usize]));
         let handle = self.handle();
         let pool = self.shm().create_pool(file.as_fd(), length, &handle, ());
-        let buffer = pool.create_buffer(OFFSET, width, height, width * 4, format, &handle, Kept);
+        let buffer = pool.create_buffer(OFFSET, width, height, stride, format, &handle, Kept);
         pool.destroy();
-        self.state_mut().shots.0[shot.0].memory = Some(file);
-        self.send_copy(shot, &buffer, waits);
+        (file, buffer)
     }
 
     /// Lets the compositor copy the picture into memory of a GPU.
@@ -156,23 +167,35 @@ impl Client {
     /// # Panics
     ///
     /// Panics when the picture has no such pixel.
-    pub fn shot_pixel(&self, shot: Shot, (x, y): (i32, i32)) -> [u8; 3] {
+    pub fn shot_pixel(&self, shot: Shot, at: (i32, i32)) -> [u8; 3] {
         let shot = &self.state().shots.0[shot.0];
-        let (width, height) = shot.size.expect("the size is known");
-        assert!(x < width && y < height, "the picture is smaller");
-        let start = u64::from(((y * width + x) * 4 + OFFSET).unsigned_abs());
-        let mut pixel = [0; 4];
+        let size = shot.size.expect("the size is known");
         let memory = shot.memory.as_ref().expect("the picture has memory");
-        memory
-            .read_exact_at(&mut pixel, start)
-            .expect("the memory has the size of the picture");
-        [pixel[2], pixel[1], pixel[0]]
+        let [r, g, b, _] = pixel(memory, size, size.0 * 4, at);
+        [r, g, b]
     }
 
     /// Does not want the picture any more.
     pub fn drop_shot(&mut self, shot: Shot) {
         self.state().shots.0[shot.0].object.destroy();
     }
+}
+
+/// Reads a pixel of a picture as red, green, blue and alpha.
+pub(crate) fn pixel(
+    memory: &File,
+    (width, height): (i32, i32),
+    stride: i32,
+    (x, y): (i32, i32),
+) -> [u8; 4] {
+    assert!(x < width && y < height, "the picture is smaller");
+    let start = u64::from((y * stride + x * 4 + OFFSET).unsigned_abs());
+    let mut pixel = [0; 4];
+    memory
+        .read_exact_at(&mut pixel, start)
+        .expect("the memory has the size of the picture");
+    let [b, g, r, a] = pixel;
+    [r, g, b, a]
 }
 
 /// Marks a buffer that stays.

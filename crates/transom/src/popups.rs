@@ -187,6 +187,26 @@ impl Popups {
         }
     }
 
+    /// Adds a window with its popups as it looks alone, without anything around
+    /// it. It begins at the origin.
+    pub(crate) fn portrait(
+        &self,
+        renderer: &mut GlesRenderer,
+        window: &WlSurface,
+        scale: f64,
+        elements: &mut Vec<Element<'_>>,
+    ) {
+        let popups = self.list.iter().rev();
+        let popups = popups.filter(|popup| popup.host == *window);
+        let popups = popups.map(|popup| popup.surface.wl_surface());
+        for surface in popups.chain([window]) {
+            let at = self.offset(surface) - windows::geometry(surface).loc;
+            let at = at.to_f64().to_physical(scale).to_i32_round();
+            let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
+            elements.extend(parts.into_iter().map(Element::from));
+        }
+    }
+
     /// Notes what the pointer can hit, in the order of
     /// [`elements`](Self::elements).
     pub(crate) fn aim(

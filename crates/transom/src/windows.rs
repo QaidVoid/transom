@@ -439,7 +439,7 @@ impl Windows {
     }
 
     /// How a window looks, or the kept picture of one that is gone.
-    fn look(&self, id: WindowId, viewer: Viewer) -> Look {
+    pub(crate) fn look(&self, id: WindowId, viewer: Viewer) -> Look {
         if viewer == Viewer::Display {
             return Look::Open;
         }
@@ -451,6 +451,22 @@ impl Windows {
     pub(crate) fn with_number(&self, number: u64) -> Option<WindowId> {
         let mut ids = self.list.iter().filter_map(|window| window.id);
         ids.find(|id| id.number() == number)
+    }
+
+    /// The open window that this entry in the list for other programs stands for.
+    pub(crate) fn with_entry(&self, entry: &ForeignToplevelHandle) -> Option<WindowId> {
+        let mut windows = self.list.iter();
+        let is_it = |known: &ForeignToplevelHandle| known.matches(entry);
+        windows
+            .find(|window| window.entry.as_ref().is_some_and(is_it))?
+            .id
+    }
+
+    /// The main surface of an open window.
+    pub(crate) fn surface_of(&self, id: WindowId) -> Option<&WlSurface> {
+        let mut windows = self.list.iter();
+        let window = windows.find(|window| window.id == Some(id))?;
+        Some(window.toplevel.wl_surface())
     }
 
     /// How many configurations were loaded.

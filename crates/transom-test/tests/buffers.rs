@@ -23,7 +23,9 @@ use smithay::{
 use transom_config::Config;
 use transom_core::LayoutKind;
 use transom_core::Settings;
-use transom_test::{Device, GpuMemory, Harness, MemoryOffer, ShotAnswer, VirtualOutput};
+use transom_test::{
+    Device, GpuMemory, Harness, MemoryOffer, Recorded, ShotAnswer, Subject, VirtualOutput,
+};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
     position: (0, 0),
@@ -188,7 +190,25 @@ fn a_program_gets_a_picture_of_an_output_in_memory_of_the_gpu() {
     harness.settle();
     let answer = harness[viewer].shot_answer(shot);
     assert_eq!(answer, Some(&ShotAnswer::Ready(Vec::new())));
-    let target = renderer.bind(&mut memory).expect("it can be read");
+    assert_shows_output(&mut harness, &mut renderer, &mut memory);
+
+    harness[client].draw(window, 32, 48, [0, 0, 255]);
+    harness.show();
+    let recording = harness[viewer].record(Subject::Output(0), false);
+    harness.settle();
+    let terms = harness[viewer].recording_terms(recording);
+    let layout = (Fourcc::Xrgb8888 as u32, described(&memory).modifier);
+    assert!(terms.is_some_and(|terms| terms.gpu.contains(&layout)));
+    harness[viewer].record_to_gpu(recording, buffer);
+    harness.settle();
+    let answer = harness[viewer].recorded(recording);
+    assert!(matches!(answer, Some(Recorded::Ready { .. })), "{answer:?}");
+    assert_shows_output(&mut harness, &mut renderer, &mut memory);
+}
+
+/// Compares memory of the GPU with what the output shows, which is not black.
+fn assert_shows_output(harness: &mut Harness, renderer: &mut GlesRenderer, memory: &mut Dmabuf) {
+    let target = renderer.bind(memory).expect("it can be read");
     let all = Rectangle::from_size(SIZE.into());
     let mapping = renderer.copy_framebuffer(&target, all, Fourcc::Abgr8888);
     let mapping = mapping.expect("it can be copied");
@@ -199,7 +219,7 @@ fn a_program_gets_a_picture_of_an_output_in_memory_of_the_gpu() {
         let (x, y) = (index % 64, index / 64);
         assert_eq!(pixel[..3], right.pixel(x, y)[..3], "({x}, {y})");
     }
-    assert!(pixels.iter().any(|pixel| pixel[..3] == [255, 0, 0]));
+    assert!(pixels.iter().any(|pixel| pixel[..3] != [0, 0, 0]));
 }
 
 /// Whether an offer has a kind of memory that every GPU can write to, so that

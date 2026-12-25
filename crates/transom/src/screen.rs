@@ -35,7 +35,7 @@ use crate::{
 };
 
 /// The time between two frames of an output that does not say it.
-const USUAL_REFRESH: Duration = Duration::from_nanos(16_666_667);
+pub(crate) const USUAL_REFRESH: Duration = Duration::from_nanos(16_666_667);
 
 /// How long the display gets only finished pictures after it refused a frame.
 const CAUTION: Duration = Duration::from_secs(1);
@@ -526,7 +526,7 @@ fn is_visible(seen: Option<&RenderElementStates>, surface: &WlSurface) -> bool {
 }
 
 /// Visits the surfaces and everything that belongs to them.
-fn for_each_surface<'a>(
+pub(crate) fn for_each_surface<'a>(
     surfaces: impl Iterator<Item = &'a WlSurface>,
     mut action: impl FnMut(&WlSurface, &SurfaceData),
 ) {

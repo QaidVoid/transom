@@ -10,7 +10,7 @@
               of it would be unsound"
 )]
 
-use std::ptr;
+use std::{ops::Range, ptr};
 
 use smithay::{
     reexports::wayland_server::protocol::wl_buffer::WlBuffer,
@@ -20,8 +20,8 @@ use smithay::{
 /// The bytes of a pixel in all formats that are written here.
 pub(crate) const PIXEL: usize = 4;
 
-/// Copies a picture into a buffer. It has rows without gaps, as wide as those of
-/// the buffer. What does not fit is left out.
+/// Copies some rows of a picture into a buffer. The picture has rows without
+/// gaps, as wide as those of the buffer. What does not fit is left out.
 ///
 /// The unsafe call is sound for these reasons. The pointer is valid for `length`
 /// bytes while the closure runs, and every row ends before that. The rows belong
@@ -33,13 +33,19 @@ pub(crate) const PIXEL: usize = 4;
 /// # Errors
 ///
 /// Fails when the buffer is no shared memory, or when it is not there any more.
-pub(crate) fn write(buffer: &WlBuffer, picture: &[u8]) -> Result<(), BufferAccessError> {
+pub(crate) fn write(
+    buffer: &WlBuffer,
+    picture: &[u8],
+    rows: Range<i32>,
+) -> Result<(), BufferAccessError> {
+    let [first, end] = [rows.start, rows.end].map(|row| usize::try_from(row).unwrap_or(0));
     with_buffer_contents_mut(buffer, |memory, length, layout| {
         let numbers = [layout.offset, layout.stride, layout.width, layout.height];
         let [offset, stride, width, height] =
             numbers.map(|number| usize::try_from(number).unwrap_or(0));
         let row = width.saturating_mul(PIXEL).max(1);
-        for (index, row) in picture.chunks_exact(row).take(height).enumerate() {
+        let all = picture.chunks_exact(row).enumerate();
+        for (index, row) in all.take(end.min(height)).skip(first) {
             let start = index.saturating_mul(stride).saturating_add(offset);
             if start.saturating_add(row.len()) > length {
                 return;

@@ -70,7 +70,7 @@ pub struct WorkspaceGroup {
 /// A window in the list from which programs choose what to record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedWindow {
-    handle: ExtForeignToplevelHandleV1,
+    pub(crate) handle: ExtForeignToplevelHandleV1,
     /// What tells it apart for every program.
     pub identifier: String,
     /// Its title.

@@ -95,6 +95,7 @@ use crate::{
     foreign::{self, Exports},
     hotplug::plain_names,
     idle::Idle,
+    image_copy,
     input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
@@ -112,6 +113,7 @@ use crate::{
     relations,
     render::{self, DrawError, Element, Picture},
     screen::Screen,
+    screencopy,
     switching::OutputPicture,
     taskbars::Taskbars,
     trust::{self, Pass, Source, Trust},
@@ -188,6 +190,8 @@ impl Compositor {
         input_method::offer(&handle);
         relations::offer(&handle);
         foreign::offer(&handle);
+        screencopy::offer(&handle);
+        image_copy::offer(&handle);
         let clipboard = Clipboard::new(&handle, &Config::default())?;
         XdgDecorationState::new::<State>(&handle);
         FractionalScaleManagerState::new::<State>(&handle);
@@ -240,7 +244,7 @@ impl Compositor {
             idle: Idle::new(&handle),
             power: Power::new(&handle),
             colors: Colors::new(&handle),
-            captures: Captures::new(&handle),
+            captures: Captures::default(),
             arrangements: Arrangements::new(&handle),
             has_news: true,
             is_over: false,
@@ -944,7 +948,7 @@ pub(crate) struct State {
     waits: Waits,
     overlooked: Overlooked,
     /// The clients that have commits which nothing holds back any more.
-    freed: Vec<Client>,
+    pub(crate) freed: Vec<Client>,
     pub(crate) backend: Backend,
     pub(crate) event_loop: LoopHandle<'static, Compositor>,
     pub(crate) screens: Vec<Screen>,

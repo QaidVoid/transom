@@ -37,6 +37,11 @@ use wayland_protocols::{
         data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1,
         foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
         idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1,
+        image_capture_source::v1::client::{
+            ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+            ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+        },
+        image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1,
         session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1,
         workspace::v1::client::ext_workspace_manager_v1::ExtWorkspaceManagerV1,
     },
@@ -104,7 +109,7 @@ const SHARED: u32 = 1 << 18;
 const REMEMBERED: usize = 16;
 
 /// Everything that the compositor offers.
-fn known() -> [&'static Interface; 51] {
+fn known() -> [&'static Interface; 54] {
     [
         WlCompositor::interface(),
         WlDataDeviceManager::interface(),
@@ -113,8 +118,11 @@ fn known() -> [&'static Interface; 51] {
         WlShm::interface(),
         WlSubcompositor::interface(),
         ExtDataControlManagerV1::interface(),
+        ExtForeignToplevelImageCaptureSourceManagerV1::interface(),
         ExtForeignToplevelListV1::interface(),
         ExtIdleNotifierV1::interface(),
+        ExtImageCopyCaptureManagerV1::interface(),
+        ExtOutputImageCaptureSourceManagerV1::interface(),
         ExtSessionLockManagerV1::interface(),
         ExtWorkspaceManagerV1::interface(),
         WpAlphaModifierV1::interface(),
@@ -162,7 +170,11 @@ fn known() -> [&'static Interface; 51] {
 
 /// Requests that almost always end the connection when their arguments are
 /// picked blindly. A client that sends them often does not get far.
-const FATAL: [(&str, &str); 14] = [
+const FATAL: [(&str, &str); 18] = [
+    ("ext_image_copy_capture_frame_v1", "attach_buffer"),
+    ("ext_image_copy_capture_frame_v1", "damage_buffer"),
+    ("ext_image_copy_capture_manager_v1", "create_session"),
+    ("ext_image_copy_capture_session_v1", "create_frame"),
     ("wl_registry", "bind"),
     ("wl_seat", "get_touch"),
     ("wl_surface", "destroy"),
