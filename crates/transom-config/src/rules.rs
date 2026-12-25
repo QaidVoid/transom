@@ -130,6 +130,47 @@ pub struct Live {
     pub decorations: Option<Decorations>,
 }
 
+impl Live {
+    /// The settings that have another value in `next`.
+    pub fn differences(&self, next: &Self) -> impl Iterator<Item = ipc::Difference> {
+        let fields = [
+            (
+                "focus_requests",
+                self.focus_requests.map(word),
+                next.focus_requests.map(word),
+            ),
+            (
+                "tiled_edges",
+                self.has_tiled_edges.map(word),
+                next.has_tiled_edges.map(word),
+            ),
+            (
+                "keep_clipboard",
+                self.keep_clipboard.map(word),
+                next.keep_clipboard.map(word),
+            ),
+            (
+                "decorations",
+                self.decorations.map(word),
+                next.decorations.map(word),
+            ),
+        ];
+        let different = fields
+            .into_iter()
+            .filter(|(_, before, after)| before != after);
+        different.map(|(setting, before, after)| ipc::Difference {
+            setting: setting.to_owned(),
+            before,
+            after,
+        })
+    }
+}
+
+/// The name that the configuration has for a value of one word.
+fn word(value: impl std::fmt::Debug) -> String {
+    format!("{value:?}").to_lowercase()
+}
+
 /// Who draws the edges of a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -21,6 +21,7 @@ mod outputs;
 mod rules;
 mod schema;
 mod starter;
+mod written;
 
 pub use binds::{Bind, Binds, Command, Mode, Start};
 pub use clipboard::Clipboard;
@@ -41,4 +42,5 @@ pub use outputs::{Gpu, OutputChange, OutputMode, OutputPosition, OutputSettings}
 pub use rules::{Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};
 pub use starter::starter;
 pub use transom_ipc::Turn;
+pub use written::Written;
 pub use xkbcommon::xkb::Keysym;

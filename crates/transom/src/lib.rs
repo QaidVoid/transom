@@ -35,6 +35,7 @@ mod offers;
 mod office;
 mod outputs;
 mod pace;
+mod pick;
 mod pointer;
 mod popups;
 mod presses;

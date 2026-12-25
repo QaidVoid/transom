@@ -16,7 +16,8 @@ pub use action::{
 };
 pub use client::{Client, Error};
 pub use message::{
-    Answer, Bind, Counters, MAX_REQUEST, Message, PROTOCOL, Request, SOCKET_VARIABLE,
+    Affected, Answer, Bind, Counters, Difference, MAX_REQUEST, Message, PROTOCOL, Preview, Request,
+    SOCKET_VARIABLE,
 };
 pub use state::{
     Area, Configuration, Device, Event, Keyboard, Layer, Mode, Output, Panel, Pin, State, Window,

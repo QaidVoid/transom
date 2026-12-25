@@ -1,8 +1,15 @@
 //! What other programs can know and do.
 
+use std::{fs, path::Path};
+
 use arbtest::arbitrary::{Result, Unstructured};
+use transom_config::Config;
 use transom_ipc::{Action, OtherWindow, Step, Switch, WorkspaceRef};
-use transom_test::{ClientId, Harness, VirtualOutput, Window, any};
+use transom_test::{ClientId, Harness, PointerEvent, VirtualOutput, Window, any};
+
+const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
+const ESCAPE: u32 = 1;
 
 const OUTPUT: VirtualOutput = VirtualOutput {
     position: (0, 0),
@@ -21,6 +28,11 @@ fn open(harness: &mut Harness, title: &str) -> (ClientId, Window) {
     harness[client].draw(window, 100, 100, [255; 3]);
     harness.settle();
     (client, window)
+}
+
+fn click(harness: &mut Harness, button: u32) {
+    harness.press_button(button);
+    harness.release_button(button);
 }
 
 /// The number of the window with this title.
@@ -157,4 +169,85 @@ fn programs_can_do_the_same_as_binds() {
         Ok(())
     })
     .budget_ms(3_000);
+}
+
+#[test]
+fn a_click_picks_a_window_and_its_program_never_learns_of_it() {
+    let mut harness = Harness::new(OUTPUT);
+    let (client, _) = open(&mut harness, "one");
+    let (other, _) = open(&mut harness, "two");
+    harness.show();
+    harness.point(50.0, 50.0);
+    click(&mut harness, LEFT);
+    harness.point(200.0, 50.0);
+    harness[client].take_pointer_events();
+    harness[other].take_pointer_events();
+
+    harness.start_pick().expect("the pointer is free");
+    assert_eq!(harness[client].pointer(), None);
+    assert_eq!(harness[other].pointer(), None);
+    harness.point(50.0, 50.0);
+    assert_eq!(harness.take_pick(), None);
+    click(&mut harness, LEFT);
+    assert_eq!(harness.take_pick(), Some(Some("one".into())));
+    let is_press = |event: &PointerEvent| matches!(event, PointerEvent::Pressed(LEFT));
+    assert!(!harness[client].take_pointer_events().iter().any(is_press));
+
+    click(&mut harness, LEFT);
+    assert!(harness[client].take_pointer_events().iter().any(is_press));
+    assert_eq!(harness.take_pick(), None);
+}
+
+#[test]
+fn escape_and_other_buttons_pick_no_window() {
+    let mut harness = Harness::new(OUTPUT);
+    let (client, _) = open(&mut harness, "one");
+    harness.show();
+    harness.point(50.0, 50.0);
+    harness[client].take_key_events();
+    harness.start_pick().expect("the pointer is free");
+    harness.tap(&[ESCAPE]);
+    assert_eq!(harness.take_pick(), Some(None));
+    assert_eq!(harness[client].take_key_events(), []);
+    assert!(harness[client].pointer().is_some());
+
+    harness.start_pick().expect("the pointer is free");
+    click(&mut harness, RIGHT);
+    assert_eq!(harness.take_pick(), Some(None));
+}
+
+fn load(name: &str, text: &str) -> Config {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.stav"));
+    fs::write(&path, text).expect("the directory for tests can be written");
+    transom_config::load(&path).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[test]
+fn a_preview_names_the_windows_that_rules_would_treat_differently() {
+    let mut harness = Harness::new(OUTPUT);
+    harness.configure(&load("preview_old", "layout.border = 2"));
+    open(&mut harness, "one");
+    open(&mut harness, "two");
+    let before = harness.known().clone();
+    let text = r#"
+        layout.border = 5
+        rules = [
+          { windows = [{ title = "two" }], live = { decorations = client } },
+          { windows = [{ title = "one" }], open = { fullscreen = true } },
+        ]
+    "#;
+    let preview = harness.preview(&load("preview_new", text));
+    let settings: Vec<_> = preview.settings.iter().map(|it| &*it.setting).collect();
+    assert_eq!(settings, ["layout.border", "rules[0]", "rules[1]"]);
+    let [window] = &preview.windows[..] else {
+        panic!("{:?} is not one window", preview.windows);
+    };
+    assert_eq!(window.title, "two");
+    let [setting] = &window.settings[..] else {
+        panic!("{:?} is not one setting", window.settings);
+    };
+    assert_eq!(setting.setting, "decorations");
+    assert_eq!(setting.after.as_deref(), Some("client"));
+    harness.settle();
+    assert_eq!(*harness.known(), before);
 }

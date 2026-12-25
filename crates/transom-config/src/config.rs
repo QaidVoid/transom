@@ -15,6 +15,7 @@ use crate::{
     notices::Notices,
     outputs::{Gpu, OutputSettings},
     rules::Rules,
+    written::Written,
 };
 
 /// Everything that a user can configure.
@@ -55,6 +56,8 @@ pub struct Config {
     pub strict_protocols: bool,
     /// The privileged protocols that programs in a sandbox may use.
     pub sandbox_grants: Vec<SandboxGrant>,
+    /// The same settings as the user wrote them.
+    pub written: Written,
 }
 
 /// What a program in a sandbox may use.

@@ -246,6 +246,28 @@ fn reading_the_configuration_again_says_what_is_wrong() {
 }
 
 #[test]
+fn a_preview_changes_nothing_and_says_what_is_wrong() {
+    let home = Home::new("socket-preview");
+    let (_session, path) = start(&home);
+    let mut client = Client::connect_to(&path).expect("somebody listens");
+    let before = state(&mut client);
+    let preview = |client: &mut Client, text| {
+        let path = home.write("draft.stav", text);
+        client.ask(&Request::Preview { path })
+    };
+    let answer = preview(&mut client, "dynamic_workspaces = false\n");
+    let Ok(Answer::Preview(found)) = answer else {
+        panic!("{answer:?} is no preview");
+    };
+    let settings: Vec<_> = found.settings.iter().map(|it| &*it.setting).collect();
+    assert!(settings.contains(&"dynamic_workspaces"), "{settings:?}");
+    let refusal = preview(&mut client, "dynamic_workspaces = 3\n");
+    let refusal = refusal.expect_err("there is a mistake").to_string();
+    assert!(refusal.contains("draft.stav"), "{refusal}");
+    assert_eq!(state(&mut client), before);
+}
+
+#[test]
 fn a_program_in_the_session_can_use_the_command() {
     let home = Home::new("socket-command");
     let output = home.socket("../output");

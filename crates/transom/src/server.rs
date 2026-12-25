@@ -45,6 +45,8 @@ pub(crate) enum Call {
     Audience(bool),
     /// A program asks something. It needs a [reply](Server::reply).
     Question(ConnectionId, Question),
+    /// A program ended before it got a reply.
+    Left(ConnectionId),
 }
 
 /// A request that only the compositor can deal with.
@@ -54,6 +56,8 @@ pub(crate) enum Question {
     Counters,
     Do { action: Action, window: Option<u64> },
     Reload,
+    PickWindow,
+    Preview(PathBuf),
 }
 
 /// Names a connection to a program.
@@ -170,7 +174,11 @@ impl Desk {
             let goes_on = self.follow_news();
             self.accept();
             for (id, connection) in &mut self.connections {
+                let was_silent = connection.is_silent;
                 connection.read();
+                if connection.is_waiting && connection.is_silent && !was_silent {
+                    let _ = self.calls.send(Call::Left(*id));
+                }
                 if let Some(state) = &self.state {
                     connection.serve(*id, state, &self.calls);
                 }
@@ -410,6 +418,8 @@ impl Connection {
             Request::Counters => Question::Counters,
             Request::Do { action, window } => Question::Do { action, window },
             Request::Reload => Question::Reload,
+            Request::Preview { path } => Question::Preview(path),
+            Request::PickWindow => Question::PickWindow,
             Request::State => return self.answer(Ok(Answer::State(Box::new((**state).clone())))),
             Request::Outputs => return self.answer(Ok(Answer::Outputs(state.outputs.clone()))),
             Request::Devices => return self.answer(Ok(Answer::Devices(state.devices.clone()))),

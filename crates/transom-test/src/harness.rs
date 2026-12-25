@@ -12,7 +12,7 @@ use transom::{
 };
 use transom_config::{Config, Invalid, Start};
 use transom_core::{Action, Origin, OutputId};
-use transom_ipc::State;
+use transom_ipc::{Preview, State};
 
 use crate::{Client, Hostile};
 
@@ -405,6 +405,31 @@ impl Harness {
     /// What a program knows about the session that follows every event.
     pub fn known(&self) -> &State {
         &self.known
+    }
+
+    /// What would change with this configuration.
+    pub fn preview(&self, config: &Config) -> Preview {
+        self.compositor.preview(config)
+    }
+
+    /// Lets the user pick a window with the next click, for another program.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when the pointer is busy.
+    pub fn start_pick(&mut self) -> Result<(), String> {
+        self.settle();
+        let result = self.compositor.start_pick(self.now);
+        self.settle();
+        result
+    }
+
+    /// The title of the window that the user picked since the last call. The
+    /// outer value is missing until the user did something, and the inner one
+    /// when that picked no window.
+    pub fn take_pick(&mut self) -> Option<Option<String>> {
+        let window = self.compositor.take_pick()?;
+        Some(window.map(|window| window.title))
     }
 
     /// Does what another program asks for, with this window or with the focused

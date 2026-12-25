@@ -13,8 +13,10 @@ transom msg reload
 
 - The questions are `outputs`, `devices`, `workspaces`, `windows`, `panels`, `binds`, `counters` and `state`. The names of outputs and devices in the answers can be used in the configuration as they are.
 - `transom msg events` prints the state, and then every change until the session ends.
+- `transom msg pick` lets you click on a window and prints what `windows` says about it. Escape cancels it.
 - `do` takes an action as you would write it in a bind. When it is not possible, the command says why and ends with status 1.
 - `--window` names the window by the number that `transom msg windows` prints. Without it, the action is about the focused window.
+- `preview FILE` says which settings, binds and rules would change with the configuration in that file, and which open windows its rules would treat differently. It changes nothing.
 - `reload` reads the configuration again and says what is wrong with it. Transom also does this by itself when you save a file.
 
 With `--json`, the answers are JSON with one value on each line. This prints the titles of all windows:

@@ -317,6 +317,7 @@ fn every_setting_reaches_the_model() {
             app_id: "org.example.Recorder".into(),
             protocols: BTreeSet::from([Protocol::Capture]),
         }],
+        written: config.written.clone(),
     };
     assert_eq!(config, expected);
 }

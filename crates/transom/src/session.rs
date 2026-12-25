@@ -225,7 +225,16 @@ pub fn run(options: Options) -> Result<(), Error> {
     if let Some(reading) = first {
         let _ = settings.apply(&mut compositor, reading);
     }
-    let office = Rc::new(RefCell::new(Office::new(server, bell, reader)));
+    let (office, drafts) = Office::new(server, bell, reader)?;
+    let office = Rc::new(RefCell::new(office));
+    insert(&handle, drafts, {
+        let office = office.clone();
+        move |event, (), compositor| {
+            if let Event::Msg(draft) = event {
+                office.borrow_mut().compare(draft, compositor);
+            }
+        }
+    })?;
     insert(&handle, readings, {
         let office = office.clone();
         move |event, (), compositor| {

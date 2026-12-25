@@ -9,8 +9,8 @@ use std::{
 
 use serde_json::Value;
 use transom_ipc::{
-    Answer, Bind, Client, Counters, Device, Event, Mode, Output, Panel, Pin, Request, State, Turn,
-    Window, Workspace,
+    Affected, Answer, Bind, Client, Counters, Device, Difference, Event, Mode, Output, Panel, Pin,
+    Preview, Request, State, Turn, Window, Workspace,
 };
 
 const HELP: &str = "\
@@ -28,11 +28,13 @@ Questions:
   panels        The panels, wallpapers and other surfaces outside of windows
   binds         What the keys do
   counters      What became of the frames of each output
-  state         Everything except the last two
+  state         Everything except binds and counters
+  pick          The window that you click on, or none after Escape
   events        The state, and then every change until the session ends
 
 Commands:
   do ACTION     Does what a bind can do, such as `transom msg do 'focus(left)'`
+  preview FILE  Says what would change with the configuration in FILE
   reload        Reads the configuration again, and says what is wrong with it
 
 Options:
@@ -66,6 +68,11 @@ pub(crate) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
                     action,
                     window: None,
                 });
+            }
+            "preview" => {
+                let path = arguments.next().ok_or("`preview` needs a file")?;
+                let path = std::path::absolute(path)?;
+                request = Some(Request::Preview { path });
             }
             name => request = Some(question(name)?),
         }
@@ -101,6 +108,7 @@ fn question(name: &str) -> Result<Request, String> {
         "state" => Request::State,
         "events" => Request::Events,
         "reload" => Request::Reload,
+        "pick" => Request::PickWindow,
         _ => {
             return Err(format!(
                 "unknown question {name:?}, see `transom msg --help`"
@@ -154,6 +162,8 @@ fn print(answer: &Answer, is_json: bool) -> Result<(), Box<dyn Error>> {
             workspaces.sort_by_key(|workspace| workspace.number);
             write!(out, "{}", Lines(&workspaces))?;
         }
+        Answer::Preview(preview) => write!(out, "{}", Draft(preview))?,
+        Answer::Window(window) => write!(out, "{}", Lines(&[&**window]))?,
         Answer::Windows(windows) => write!(out, "{}", Lines(windows))?,
         Answer::Panels(panels) => write!(out, "{}", Lines(panels))?,
         Answer::Binds(binds) => write!(out, "{}", Lines(binds))?,
@@ -313,6 +323,43 @@ impl Readable for Counters {
             "{}: {} drawn, {} direct, {} skipped, {} refused, {} missed",
             self.output, self.drawn, self.direct, self.skipped, self.refused, self.missed
         )
+    }
+}
+
+/// What another configuration would change.
+struct Draft<'a>(&'a Preview);
+
+impl Display for Draft<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Preview { settings, windows } = self.0;
+        if settings.is_empty() && windows.is_empty() {
+            return writeln!(f, "nothing would change");
+        }
+        write!(f, "{}", Lines(settings))?;
+        for window in windows {
+            let Affected {
+                id, app_id, title, ..
+            } = window;
+            write!(
+                f,
+                "\nwindow {id} {app_id:?} {title:?}\n{}",
+                Lines(&window.settings)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Readable for Difference {
+    fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.setting)?;
+        let lines = [("-", &self.before), ("+", &self.after)];
+        for (sign, value) in lines {
+            if let Some(value) = value {
+                write!(f, "\n  {sign} {value}")?;
+            }
+        }
+        Ok(())
     }
 }
 

@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use smithay::wayland::shell::wlr_layer::Layer;
-use transom_config::{Bind, Command, DeviceKind, Start};
+use transom_config::{Bind, Command, Config, DeviceKind, Start};
 use transom_core::{Action, LayoutKind, Origin, OutputId, WindowRef, WorkspaceId};
 use transom_ipc as ipc;
 
-use crate::{compositor::Compositor, modes::Offer, monitors};
+use crate::{compositor::Compositor, modes::Offer, monitors, pick::Pick};
 
 /// The reasons why something that somebody asked for does not happen.
 #[derive(Debug, thiserror::Error)]
@@ -216,6 +216,49 @@ impl Compositor {
             pixels: screen.counts.pixels,
         });
         counters.collect()
+    }
+
+    /// What would change with this configuration.
+    pub fn preview(&self, config: &Config) -> ipc::Preview {
+        let present = self.config.as_ref();
+        ipc::Preview {
+            settings: present
+                .map(|present| present.written.differences(&config.written))
+                .unwrap_or_default(),
+            windows: self.state.windows.preview(&config.rules),
+        }
+    }
+
+    /// Lets the user pick a window with the next click.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when the pointer is busy.
+    pub fn start_pick(&mut self, now: Duration) -> Result<(), String> {
+        match self.state.start_pick(now) {
+            true => Ok(()),
+            false => Err("the pointer is busy".into()),
+        }
+    }
+
+    /// Ends the picking of a window that nobody waits for any more.
+    pub(crate) fn cancel_pick(&mut self, now: Duration) {
+        if self.state.pointer.pick == Pick::Open {
+            self.state.pick_with(None, now);
+        }
+        self.state.pointer.pick = Pick::Idle;
+    }
+
+    /// What the user picked since the last call: nothing yet, or no window, or
+    /// this one.
+    pub fn take_pick(&mut self) -> Option<Option<ipc::Window>> {
+        let Pick::Done(id) = self.state.pointer.pick else {
+            return None;
+        };
+        self.state.pointer.pick = Pick::Idle;
+        let windows = self.state.windows.describe();
+        let mut windows = windows.into_iter();
+        Some(id.and_then(|id| windows.find(|window| window.id == id.number())))
     }
 
     /// Does what another program asks for, with the window that it names or

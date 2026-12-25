@@ -11,7 +11,7 @@ use smithay::{
 
 use transom_config::{Config, Invalid, Start};
 use transom_core::{Action, Origin, OutputId};
-use transom_ipc::State;
+use transom_ipc::{Preview, State, Window};
 
 use crate::{
     backend::Backend,
@@ -307,6 +307,26 @@ impl Headless {
         now: Duration,
     ) -> Result<(), String> {
         self.compositor.act_for_program(action, window, now)
+    }
+
+    /// What would change with this configuration.
+    pub fn preview(&self, config: &Config) -> Preview {
+        self.compositor.preview(config)
+    }
+
+    /// Lets the user pick a window with the next click, for another program.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when the pointer is busy.
+    pub fn start_pick(&mut self, now: Duration) -> Result<(), String> {
+        self.compositor.start_pick(now)
+    }
+
+    /// What the user picked since the last call: nothing yet, or no window, or
+    /// this one.
+    pub fn take_pick(&mut self) -> Option<Option<Window>> {
+        self.compositor.take_pick()
     }
 
     /// Does everything there is to do at the time `now`. Returns the number of

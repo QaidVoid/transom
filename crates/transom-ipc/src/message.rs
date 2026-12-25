@@ -1,5 +1,7 @@
 //! The messages. Each one is a JSON value on a line of its own.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -50,8 +52,17 @@ pub enum Request {
         #[serde(default)]
         window: Option<u64>,
     },
-    /// Reads the configuration again.
+    /// Reads the configuration again. The answer comes when it is in use.
     Reload,
+    /// What would change with the configuration in this file. The answer comes
+    /// when the file was read, and nothing else happens.
+    Preview {
+        /// The absolute path of its main file.
+        path: PathBuf,
+    },
+    /// Lets the user click on a window. The answer comes with the click. It ends
+    /// without an answer when the program closes its side of the connection.
+    PickWindow,
 }
 
 /// What the compositor says.
@@ -90,12 +101,49 @@ pub enum Answer {
     Workspaces(Vec<Workspace>),
     /// The windows.
     Windows(Vec<Window>),
+    /// What another configuration would change.
+    Preview(Preview),
+    /// The window that the user picked.
+    Window(Box<Window>),
     /// The surfaces outside of windows.
     Panels(Vec<Panel>),
     /// What the keys do.
     Binds(Vec<Bind>),
     /// What became of the frames of each output.
     Counters(Vec<Counters>),
+}
+
+/// What another configuration would change. Nothing changes yet.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Preview {
+    /// The settings that are different, with binds, rules and outputs.
+    pub settings: Vec<Difference>,
+    /// The open windows that its rules treat in another way.
+    pub windows: Vec<Affected>,
+}
+
+/// A setting that another configuration changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    /// Its name, such as `layout.border`.
+    pub setting: String,
+    /// The value in use, or nothing when it is not set now.
+    pub before: Option<String>,
+    /// The other value, or nothing when it is not set there.
+    pub after: Option<String>,
+}
+
+/// An open window that another configuration treats differently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Affected {
+    /// The number of the window.
+    pub id: u64,
+    /// The name of its program.
+    pub app_id: String,
+    /// Its title.
+    pub title: String,
+    /// The settings that rules give to it.
+    pub settings: Vec<Difference>,
 }
 
 /// Keys and what they do.

@@ -25,6 +25,7 @@ use crate::{
     notices::Notices,
     outputs::{Gpu, OutputSettings},
     rules,
+    written::Written,
 };
 
 #[derive(Deserialize)]
@@ -175,6 +176,7 @@ impl Source {
             env: source.env,
             strict_protocols: source.strict_protocols,
             sandbox_grants: source.sandbox_grants,
+            written: Written(evaluated.value().clone()),
         })
     }
 }

@@ -577,9 +577,12 @@ impl Windows {
     }
 
     fn matching(&self, index: usize) -> Matching {
-        let window = &self.list[index];
+        self.matching_in(&self.rules, &self.list[index])
+    }
+
+    fn matching_in(&self, rules: &Rules, window: &Window) -> Matching {
         with_texts(&window.toplevel, |[app_id, title, tag]| {
-            self.rules.matching(&Identity {
+            rules.matching(&Identity {
                 app_id,
                 title,
                 tag,
@@ -791,21 +794,29 @@ impl Windows {
         })
     }
 
-    fn live(&self, model: &Model, client: &Window, id: WindowId) -> Live {
-        let situation = || {
-            let window = model.window(id)?;
-            let workspace = model.workspace(window.at)?;
-            let output = model.output(workspace.output?)?;
-            Some(Situation {
-                output: &output.identity.0,
-                output_names: &output.other_names,
-                workspace: workspace.number,
-                workspace_name: workspace.name.as_deref(),
-                is_floating: window.is_floating,
-                has_focus: model.focused_window() == Some(id),
+    /// What these rules say about the open windows, where that is not what the
+    /// ones in use say.
+    pub(crate) fn preview(&self, rules: &Rules) -> Vec<ipc::Affected> {
+        let affected = self.list.iter().filter_map(|window| {
+            let id = window.id?;
+            let situation = situation(&self.model, id)?;
+            let old = self.rules.live(&window.matching, &situation);
+            let new = rules.live(&self.matching_in(rules, window), &situation);
+            let settings: Vec<_> = old.differences(&new).collect();
+            let text = |[app_id, title, _]: [&str; 3]| (app_id.to_owned(), title.to_owned());
+            let (app_id, title) = with_texts(&window.toplevel, text);
+            (!settings.is_empty()).then(|| ipc::Affected {
+                id: id.number(),
+                app_id,
+                title,
+                settings,
             })
-        };
-        let situation = situation();
+        });
+        affected.collect()
+    }
+
+    fn live(&self, model: &Model, client: &Window, id: WindowId) -> Live {
+        let situation = situation(model, id);
         situation.map_or_else(Live::default, |it| self.rules.live(&client.matching, &it))
     }
 
@@ -1515,6 +1526,21 @@ fn spot(x: Anchor, y: Anchor, opening: &Opening) -> Spot {
         y,
         size: opening.width.zip(opening.height),
     }
+}
+
+/// What rules can ask about a window that an output has.
+fn situation(model: &Model, id: WindowId) -> Option<Situation<'_>> {
+    let window = model.window(id)?;
+    let workspace = model.workspace(window.at)?;
+    let output = model.output(workspace.output?)?;
+    Some(Situation {
+        output: &output.identity.0,
+        output_names: &output.other_names,
+        workspace: workspace.number,
+        workspace_name: workspace.name.as_deref(),
+        is_floating: window.is_floating,
+        has_focus: model.focused_window() == Some(id),
+    })
 }
 
 /// Whether a window has to be dealt with before its parent.

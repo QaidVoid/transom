@@ -20,6 +20,7 @@ use transom_core::{Direction, Input, OutputId, WindowId};
 use crate::{
     compositor::{State, root},
     keyboard::input_time,
+    pick::Pick,
     targets::{self, Hit},
     virtual_input::Doer,
 };
@@ -48,6 +49,8 @@ pub(crate) struct Pointer {
     /// The button that holds a window which the user moves or resizes. Until it
     /// goes up, no client has the pointer.
     pub(crate) drag: Option<u32>,
+    /// Whether the next click picks a window for another program.
+    pub(crate) pick: Pick,
     /// The client whose surfaces all get the pointer although a button is held,
     /// because it opened a menu with that one.
     roams: Option<Client>,
@@ -162,6 +165,7 @@ impl Pointer {
             held: Vec::new(),
             down: Vec::new(),
             drag: None,
+            pick: Pick::Idle,
             roams: None,
             over: None,
             turned: [0; 2],
@@ -258,10 +262,10 @@ impl State {
     /// The surface that gets the pointer when `below` is under it. While a
     /// button is held, that is the one on which it was pressed, or none when
     /// that one is gone. While a menu is open, only its client gets it, and
-    /// while the user drags a window, nobody does. What the user carries can go
-    /// to every client that wants it.
+    /// while the user drags or picks a window, nobody does. What the user
+    /// carries can go to every client that wants it.
     fn target(&self, below: Option<Target>) -> Option<Target> {
-        if self.pointer.drag.is_some() {
+        if self.pointer.drag.is_some() || self.pointer.pick == Pick::Open {
             return None;
         }
         if let Some(carried) = &self.carried {
@@ -441,6 +445,10 @@ impl State {
         }
         if self.ui.takes_all() {
             self.press_on_ui(code, true, now);
+            return false;
+        }
+        if self.pointer.pick == Pick::Open {
+            self.pick_with(Some(code), now);
             return false;
         }
         match self

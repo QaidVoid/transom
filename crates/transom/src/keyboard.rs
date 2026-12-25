@@ -36,7 +36,7 @@ use transom_config::{
 };
 use transom_core::{Action, Origin, Switch};
 
-use crate::{compositor::State, control::Impossible, ui, virtual_input::Doer};
+use crate::{compositor::State, control::Impossible, pick::Pick, ui, virtual_input::Doer};
 
 /// The distance between the codes of the kernel and those of XKB.
 pub(crate) const XKB_OFFSET: u32 = 8;
@@ -379,7 +379,8 @@ impl State {
             state,
             |state, after, key| {
                 let is_escape = key.modified_sym() == Keysym::Escape;
-                if is_pressed && is_escape && state.carries() {
+                if is_pressed && is_escape && (state.carries() || state.pointer.pick == Pick::Open)
+                {
                     state.keyboard.matcher.take(Held::Key(code.raw()));
                     is_cancelled = true;
                     return Answer::Take;
@@ -423,7 +424,10 @@ impl State {
                     self.typed();
                 }
             }
-            Some((Answer::Take, _)) if is_cancelled => self.cancel_carrying(now),
+            Some((Answer::Take, _)) if is_cancelled && self.carries() => {
+                self.cancel_carrying(now);
+            }
+            Some((Answer::Take, _)) if is_cancelled => self.pick_with(None, now),
             Some((Answer::Take, _)) => {}
             Some((Answer::Run(commands), _)) => self.run(&commands),
         }
@@ -843,7 +847,7 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
-        if self.pointer.drag.is_none() {
+        if self.pointer.drag.is_none() && self.pointer.pick != Pick::Open {
             self.cursor.set_image(image);
             self.change_cursor();
         }
