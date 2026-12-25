@@ -1,7 +1,7 @@
 //! Creates the GL renderer.
 //!
-//! This is the only module that may contain unsafe code. The renderer cannot be
-//! created without it, and neither can a context that survives a reset of the
+//! Besides the one that writes into shared memory, this is the only module that
+//! may contain unsafe code. The renderer cannot be created without it, and neither can a context that survives a reset of the
 //! GPU.
 
 #![expect(

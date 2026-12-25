@@ -16,14 +16,14 @@ use smithay::{
             dmabuf::{AsDmabuf, Dmabuf},
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
-        renderer::{Bind, Color32F, Frame, Renderer, gles::GlesRenderer},
+        renderer::{Bind, Color32F, ExportMem, Frame, Renderer, gles::GlesRenderer},
     },
     utils::{Rectangle, Transform},
 };
 use transom_config::Config;
 use transom_core::LayoutKind;
 use transom_core::Settings;
-use transom_test::{Device, GpuMemory, Harness, MemoryOffer, VirtualOutput};
+use transom_test::{Device, GpuMemory, Harness, MemoryOffer, ShotAnswer, VirtualOutput};
 
 const OUTPUT: VirtualOutput = VirtualOutput {
     position: (0, 0),
@@ -48,19 +48,39 @@ fn a_renderer_without_a_gpu_offers_no_gpu_buffers() {
     assert!(!harness[client].can_share());
 }
 
-/// Allocates memory on the GPU behind `node`, and lets the GPU draw into it
-/// for a while. It ends up blue on the left and green on the right. Returns
-/// nothing when the GPU cannot give memory to other programs.
-fn draw_on_gpu(node: &Path, renderer: &mut GlesRenderer) -> Option<Dmabuf> {
+/// Memory of the GPU behind `node`. Returns nothing when the GPU cannot give
+/// memory to other programs.
+fn allocate(node: &Path, format: Fourcc) -> Option<Dmabuf> {
     let file = File::options().read(true).write(true).open(node);
     let device = GbmDevice::new(file.ok()?).ok()?;
     let mut allocator = GbmAllocator::new(device, GbmBufferFlags::RENDERING);
     let (width, height) = (64, 48);
-    let mut memory = allocator
-        .create_buffer(width, height, Fourcc::Argb8888, &[Modifier::Linear])
-        .ok()?
-        .export()
-        .ok()?;
+    let memory = allocator.create_buffer(width, height, format, &[Modifier::Linear]);
+    memory.ok()?.export().ok()
+}
+
+/// What a client says about its memory.
+fn described(memory: &Dmabuf) -> GpuMemory {
+    let planes = memory.handles().zip(memory.offsets().zip(memory.strides()));
+    GpuMemory {
+        width: SIZE.0,
+        height: SIZE.1,
+        format: memory.format().code as u32,
+        modifier: memory.format().modifier.into(),
+        planes: planes
+            .map(|(plane, (offset, stride))| {
+                let plane = plane.try_clone_to_owned();
+                (plane.expect("the memory can be shared"), offset, stride)
+            })
+            .collect(),
+    }
+}
+
+/// Allocates memory on the GPU behind `node`, and lets the GPU draw into it
+/// for a while. It ends up blue on the left and green on the right. Returns
+/// nothing when the GPU cannot give memory to other programs.
+fn draw_on_gpu(node: &Path, renderer: &mut GlesRenderer) -> Option<Dmabuf> {
+    let mut memory = allocate(node, Fourcc::Argb8888)?;
     let mut target = renderer.bind(&mut memory).expect("it can be drawn to");
     let mut frame = renderer
         .render(&mut target, SIZE.into(), Transform::Normal)
@@ -94,19 +114,7 @@ fn a_gpu_buffer_shows_what_the_gpu_drew_and_a_wrong_one_is_refused() {
         eprintln!("NOT CHECKED: this machine has no GPU that Mesa can use");
         return;
     };
-    let planes = memory.handles().zip(memory.offsets().zip(memory.strides()));
-    let memory = GpuMemory {
-        width: SIZE.0,
-        height: SIZE.1,
-        format: memory.format().code as u32,
-        modifier: memory.format().modifier.into(),
-        planes: planes
-            .map(|(plane, (offset, stride))| {
-                let plane = plane.try_clone_to_owned();
-                (plane.expect("the memory can be shared"), offset, stride)
-            })
-            .collect(),
-    };
+    let memory = described(&memory);
 
     let mut harness = Harness::on_device(OUTPUT, &device);
     harness.configure(&Config {
@@ -146,6 +154,52 @@ fn a_gpu_buffer_shows_what_the_gpu_drew_and_a_wrong_one_is_refused() {
             node.display()
         );
     }
+}
+
+#[test]
+fn a_program_gets_a_picture_of_an_output_in_memory_of_the_gpu() {
+    let gpus = Device::gpus().unwrap_or_default().into_iter();
+    let mut usable = gpus.filter_map(|(node, device)| {
+        let renderer = transom::gl::renderer(&device).ok()?;
+        Some((allocate(&node, Fourcc::Xrgb8888)?, device, renderer))
+    });
+    let Some((mut memory, device, mut renderer)) = usable.next() else {
+        eprintln!("NOT CHECKED: this machine has no GPU that Mesa can use");
+        return;
+    };
+    let mut harness = Harness::on_device(OUTPUT, &device);
+    harness.configure(&Config {
+        settings: Settings::default(),
+        border: 0,
+        ..Config::default()
+    });
+    let client = harness.connect();
+    let window = harness[client].open_window();
+    harness.settle();
+    harness[client].acknowledge(window);
+    harness[client].draw(window, 32, 48, [255, 0, 0]);
+    harness.show();
+
+    let viewer = harness.connect();
+    let buffer = harness[viewer].share(&described(&memory));
+    let shot = harness[viewer].take_shot(0, None, false);
+    harness.settle();
+    harness[viewer].copy_shot_to_gpu(shot, buffer);
+    harness.settle();
+    let answer = harness[viewer].shot_answer(shot);
+    assert_eq!(answer, Some(&ShotAnswer::Ready(Vec::new())));
+    let target = renderer.bind(&mut memory).expect("it can be read");
+    let all = Rectangle::from_size(SIZE.into());
+    let mapping = renderer.copy_framebuffer(&target, all, Fourcc::Abgr8888);
+    let mapping = mapping.expect("it can be copied");
+    let pixels = renderer.map_texture(&mapping).expect("it can be read");
+    let pixels = pixels.as_chunks::<4>().0;
+    let right = harness.picture();
+    for (index, pixel) in pixels.iter().enumerate() {
+        let (x, y) = (index % 64, index / 64);
+        assert_eq!(pixel[..3], right.pixel(x, y)[..3], "({x}, {y})");
+    }
+    assert!(pixels.iter().any(|pixel| pixel[..3] == [255, 0, 0]));
 }
 
 /// Whether an offer has a kind of memory that every GPU can write to, so that

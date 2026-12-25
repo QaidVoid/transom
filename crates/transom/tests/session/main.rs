@@ -162,6 +162,33 @@ fn programs_get_the_x11_display_of_the_configuration() {
 }
 
 #[test]
+fn a_common_screenshot_tool_takes_a_picture() {
+    let has_tool = Command::new("grim").arg("-h").output().is_ok();
+    if !has_tool {
+        eprintln!("NOT CHECKED: grim is not installed");
+        return;
+    }
+    let home = Home::new("grim");
+    let config = home.write("my.stav", "binds { \"Mod+Q\" = close_window }\n");
+    let config = config.to_str().expect("the path is text");
+    let picture = home.0.join("picture.ppm");
+    let script = format!(
+        "{} msg do 'show_binds()'; while grim -t ppm {1}.new; do mv {1}.new {1}; sleep 0.2; done",
+        env!("CARGO_BIN_EXE_transom"),
+        picture.display(),
+    );
+    let _session = home.start(&["--config", config, "--", "sh", "-c", &script]);
+    wait_for("a picture of the list", || {
+        let picture = fs::read(&picture).ok()?;
+        let pixels = picture.strip_prefix(b"P6\n1920 1080\n255\n");
+        let pixels = pixels.expect("it has the size of the output");
+        assert_eq!(pixels.len(), 1920 * 1080 * 3);
+        assert_eq!(pixels[..3], [0; 3]);
+        pixels.iter().any(|value| *value > 0).then_some(())
+    });
+}
+
+#[test]
 fn a_program_still_starts_when_the_configuration_has_a_mistake() {
     let home = Home::new("mistake");
     let config = home.write("my.stav", "focus_folows_pointer = true\n");

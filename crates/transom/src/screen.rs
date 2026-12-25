@@ -76,6 +76,8 @@ pub(crate) struct Screen {
     pub(crate) output: Output,
     pub(crate) global: GlobalId,
     pub(crate) counts: Counts,
+    /// How often it was looked at what there is to see.
+    turn: u64,
     schedule: Schedule,
     changes: OutputDamageTracker,
     drawing: OutputDamageTracker,
@@ -133,6 +135,7 @@ impl Screen {
             output,
             global,
             counts: Counts::default(),
+            turn: 0,
             seen: None,
             is_retry: false,
             careful_until: Duration::ZERO,
@@ -171,6 +174,17 @@ impl Screen {
 
     pub(crate) fn scale(&self) -> f64 {
         render::extent(&self.output).1
+    }
+
+    /// The time between two frames.
+    pub(crate) fn refresh(&self) -> Duration {
+        refresh(&self.output)
+    }
+
+    /// How often it was looked at what there is to see. As long as this stays the
+    /// same, nothing visible has changed.
+    pub(crate) fn turn(&self) -> u64 {
+        self.turn
     }
 
     /// What the pointer can hit in the frame that is visible.
@@ -283,6 +297,7 @@ impl Screen {
         hides: bool,
         now: Duration,
     ) -> Result<Option<OwnedFd>, DrawError> {
+        self.turn += 1;
         let (changes, seen) = self
             .changes
             .damage_output(1, elements)

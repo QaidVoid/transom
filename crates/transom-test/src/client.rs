@@ -94,7 +94,7 @@ use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation,
     arrangements::Arrangements, carry::Carries, clipboard::Selections, colors::ColorControls,
     constraints::Holds, input_method::Texts, keyboard::Keyboard, locker::Locker, outputs::Outputs,
-    pointer::Pointer, power::PowerSwitches, relations::Relations, sleeper::Sleeper,
+    pointer::Pointer, power::PowerSwitches, relations::Relations, shots::Shots, sleeper::Sleeper,
     taskbar::Taskbar, virtual_input::VirtualDevices,
 };
 
@@ -886,13 +886,21 @@ impl Client {
     ///
     /// Panics when the compositor has not accepted the buffer.
     pub fn show(&mut self, window: Window, buffer: GpuBuffer) {
-        let Shared::Accepted(buffer) = &self.state.buffers[buffer.0] else {
-            panic!("the compositor has not accepted the buffer");
-        };
         let surface = &self.state.windows[window.0].surface;
-        surface.attach(Some(buffer), 0, 0);
+        surface.attach(Some(self.accepted(buffer)), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.commit();
+    }
+
+    pub(crate) fn accepted(&self, buffer: GpuBuffer) -> &WlBuffer {
+        match &self.state.buffers[buffer.0] {
+            Shared::Accepted(buffer) => buffer,
+            _ => panic!("the compositor has not accepted the buffer"),
+        }
+    }
+
+    pub(crate) fn shm(&self) -> &WlShm {
+        bound(&self.state.globals.shm)
     }
 
     /// Asks which kinds of memory a window should use. From then on,
@@ -1476,6 +1484,7 @@ pub(crate) struct State {
     pub(crate) sleeper: Sleeper,
     pub(crate) power: PowerSwitches,
     pub(crate) colors: ColorControls,
+    pub(crate) shots: Shots,
     pub(crate) arrangements: Arrangements,
     cursor: Option<WlSurface>,
     cursor_frames: usize,

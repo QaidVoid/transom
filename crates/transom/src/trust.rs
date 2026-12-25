@@ -75,7 +75,7 @@ fn access(interface: &str) -> Option<Access> {
 
 /// The beginnings of the names of privileged interfaces. The objects that a
 /// client creates through one of them have the same beginning.
-const PRIVILEGED: [(&str, Protocol); 15] = [
+const PRIVILEGED: [(&str, Protocol); 16] = [
     ("ext_data_control_", Protocol::DataControl),
     ("ext_foreign_toplevel_", Protocol::ForeignWindows),
     ("ext_idle_", Protocol::IdleNotify),
@@ -87,6 +87,7 @@ const PRIVILEGED: [(&str, Protocol); 15] = [
     ("zwlr_gamma_control_", Protocol::Gamma),
     ("zwlr_layer_", Protocol::LayerShell),
     ("zwlr_output_", Protocol::OutputManagement),
+    ("zwlr_screencopy_", Protocol::Capture),
     ("zwlr_virtual_pointer_", Protocol::VirtualInput),
     ("zwp_input_method_", Protocol::InputMethod),
     ("zwp_input_popup_surface_", Protocol::InputMethod),

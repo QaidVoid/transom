@@ -88,6 +88,7 @@ impl State {
         info!("the outputs can show something again");
         self.recovery.attempt = None;
         self.windows.forget_pictures();
+        self.captures.start_over();
         self.look_at_monitors();
         self.screens.iter_mut().for_each(Screen::start_over);
     }

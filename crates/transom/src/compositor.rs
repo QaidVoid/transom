@@ -84,6 +84,7 @@ use transom_core::{Action, DragKind, Input, NewOutput, Origin, OutputId, WindowS
 use crate::{
     arrangements::Arrangements,
     backend::Backend,
+    captures::Captures,
     carry::Carried,
     clipboard::{self, Clipboard},
     colors::Colors,
@@ -239,6 +240,7 @@ impl Compositor {
             idle: Idle::new(&handle),
             power: Power::new(&handle),
             colors: Colors::new(&handle),
+            captures: Captures::new(&handle),
             arrangements: Arrangements::new(&handle),
             has_news: true,
             is_over: false,
@@ -605,6 +607,7 @@ impl Compositor {
         self.state.check_hold(now);
         self.state.tell_cursor();
         self.state.draw(now)?;
+        self.state.capture(now);
         self.state.confirm_lock();
         self.state.follow_idle(now);
         self.state.power.tell(&self.state.screens);
@@ -693,6 +696,7 @@ impl Compositor {
             .chain(self.state.ui.deadline())
             .chain(self.state.lock.deadline())
             .chain(self.state.idle.deadline())
+            .chain(self.state.captures.deadline())
             .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
     }
@@ -814,7 +818,7 @@ impl Compositor {
 }
 
 /// What a viewer may see of the cursor. Its shape tells what is below it.
-fn visible(
+pub(crate) fn visible(
     viewer: Viewer,
     hosts: Hosts<'_>,
     popups: &Popups,
@@ -828,6 +832,7 @@ fn visible(
         .map(|(surface, _)| popups.owner_of(surface));
     let origin = cursor.origin();
     Visible {
+        has_image: true,
         has_shape: below.is_none_or(|host| is_open(&host)),
         has_icon: viewer == Viewer::Display
             || origin.is_none_or(|origin| origin.is_some_and(is_open)),
@@ -836,7 +841,7 @@ fn visible(
 
 /// Everything that an output shows to a viewer, from the topmost element to the
 /// lowest.
-fn elements<'a>(
+pub(crate) fn elements<'a>(
     renderer: &mut GlesRenderer,
     screen: &Screen,
     hosts: Hosts<'a>,
@@ -933,7 +938,7 @@ pub(crate) struct State {
     dmabuf: DmabufState,
     pub(crate) recovery: Recovery,
     /// What clients learn about the memory they may share.
-    offer: Option<DmabufFeedback>,
+    pub(crate) offer: Option<DmabufFeedback>,
     /// Is there when the GPU supports it.
     explicit_sync: Option<DrmSyncobjState>,
     waits: Waits,
@@ -978,6 +983,7 @@ pub(crate) struct State {
     pub(crate) idle: Idle,
     pub(crate) power: Power,
     pub(crate) colors: Colors,
+    pub(crate) captures: Captures,
     pub(crate) arrangements: Arrangements,
     /// Whether other programs may learn something new, apart from windows.
     pub(crate) has_news: bool,

@@ -91,6 +91,8 @@ struct Icon {
 /// What a viewer may see of the cursor.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Visible {
+    /// Whether it is there at all.
+    pub(crate) has_image: bool,
     /// Whether it has the shape that a client gave it. Otherwise it is the
     /// usual arrow.
     pub(crate) has_shape: bool,
@@ -100,8 +102,15 @@ pub(crate) struct Visible {
 
 impl Visible {
     pub(crate) const ALL: Self = Self {
+        has_image: true,
         has_shape: true,
         has_icon: true,
+    };
+
+    pub(crate) const NOTHING: Self = Self {
+        has_image: false,
+        has_shape: false,
+        has_icon: false,
     };
 }
 
@@ -311,7 +320,7 @@ impl Cursor {
             return;
         };
         let point = location - area.loc;
-        if !self.is_hidden {
+        if !self.is_hidden && visible.has_image {
             self.draw_image(renderer, point, scale, visible.has_shape, elements);
         }
         let carried = self.carried.as_ref().filter(|_| visible.has_icon);

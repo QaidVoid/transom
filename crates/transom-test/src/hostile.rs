@@ -84,6 +84,7 @@ use wayland_protocols_wlr::{
     layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1,
     output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1,
     output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+    screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
     virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
 };
 
@@ -103,7 +104,7 @@ const SHARED: u32 = 1 << 18;
 const REMEMBERED: usize = 16;
 
 /// Everything that the compositor offers.
-fn known() -> [&'static Interface; 50] {
+fn known() -> [&'static Interface; 51] {
     [
         WlCompositor::interface(),
         WlDataDeviceManager::interface(),
@@ -138,6 +139,7 @@ fn known() -> [&'static Interface; 50] {
         ZwlrLayerShellV1::interface(),
         ZwlrOutputManagerV1::interface(),
         ZwlrOutputPowerManagerV1::interface(),
+        ZwlrScreencopyManagerV1::interface(),
         ZwlrVirtualPointerManagerV1::interface(),
         ZwpIdleInhibitManagerV1::interface(),
         ZwpInputMethodManagerV2::interface(),
@@ -160,7 +162,7 @@ fn known() -> [&'static Interface; 50] {
 
 /// Requests that almost always end the connection when their arguments are
 /// picked blindly. A client that sends them often does not get far.
-const FATAL: [(&str, &str); 12] = [
+const FATAL: [(&str, &str); 14] = [
     ("wl_registry", "bind"),
     ("wl_seat", "get_touch"),
     ("wl_surface", "destroy"),
@@ -170,6 +172,8 @@ const FATAL: [(&str, &str); 12] = [
     ("xdg_surface", "get_toplevel"),
     ("xdg_wm_base", "destroy"),
     ("zwlr_layer_surface_v1", "ack_configure"),
+    ("zwlr_screencopy_frame_v1", "copy"),
+    ("zwlr_screencopy_frame_v1", "copy_with_damage"),
     ("wl_display", "get_registry"),
     ("wl_shm_pool", "resize"),
     ("zwp_linux_buffer_params_v1", "create"),
