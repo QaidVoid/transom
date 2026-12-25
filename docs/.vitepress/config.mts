@@ -1,4 +1,9 @@
+import type { LanguageRegistration } from 'shiki'
 import { defineConfig } from 'vitepress'
+
+import grammar from './stav.tmLanguage.json'
+
+const stav = { ...grammar, name: 'stav' } as unknown as LanguageRegistration
 
 const description =
   "Your desktop as stained glass: a Wayland compositor with a different layout for every workspace, and a typed config that's checked before it touches your session."
@@ -8,6 +13,7 @@ export default defineConfig({
   description,
   lang: 'en-US',
   cleanUrls: true,
+  markdown: { languages: [stav] },
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
