@@ -66,18 +66,19 @@ impl State {
     }
 
     /// Makes a window the selected one of its workspace, or the modal dialog
-    /// that it waits for.
-    pub(super) fn select(&mut self, id: WindowId) {
+    /// that it waits for. The dialog may have been selected before through its
+    /// parent, and is from now on also the one that was used last.
+    pub(super) fn select(&mut self, id: WindowId, changes: &mut Changes) {
         let home = self.windows[&id].at;
         let id = self.waits_for(id);
-        if self.selected_window(home) == Some(id) {
-            return;
-        }
         let mut line: Vec<_> = self.ancestors(id).collect();
         line.reverse();
         let workspace = self.workspace_mut(home);
-        workspace.windows.retain(|window| !line.contains(window));
-        workspace.windows.extend(line);
+        if !workspace.windows.ends_with(&line) {
+            workspace.windows.retain(|window| !line.contains(window));
+            workspace.windows.extend(line);
+            changes.windows = true;
+        }
     }
 
     /// The window that is one step away from the selected one and accepts the
@@ -115,7 +116,7 @@ impl State {
             self.open_scratchpad(id, self.current_workspace(), changes);
         }
         if self.windows[&id].accepts_focus {
-            self.select(id);
+            self.select(id, changes);
         }
         self.show(self.windows[&id].at, changes);
     }
@@ -180,7 +181,7 @@ impl State {
         let Some(window) = window.filter(|id| self.focused_window() != Some(*id)) else {
             return Ok(());
         };
-        self.select(window);
+        self.select(window, changes);
         let home = self.windows[&window].at;
         if let Some(tile) = self.last_tile(home).filter(|_| !is_pressed) {
             self.command(home, LayoutCommand::Use(tile), changes);

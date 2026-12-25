@@ -189,7 +189,7 @@ impl State {
             if let Some(focused) =
                 focused.filter(|focused| to == current && family.contains(focused))
             {
-                self.select(focused);
+                self.select(focused, changes);
             }
         }
     }

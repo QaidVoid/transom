@@ -207,6 +207,26 @@ fn a_modal_dialog_takes_the_focus_in_place_of_its_parent() {
 }
 
 #[test]
+fn a_modal_dialog_keeps_the_focus_when_it_stands_alone() {
+    let (mut desk, _) = desk_with_panel();
+    let parent = desk.open();
+    let dialog = desk.open_as(NewWindow {
+        parent: Some(parent),
+        is_modal: true,
+        ..NewWindow::default()
+    });
+    assert_eq!(desk.state.focused_window(), Some(dialog));
+    desk.apply(Input::WindowOwned {
+        window: dialog,
+        parent: None,
+        is_modal: true,
+    });
+    assert_eq!(desk.state.focused_window(), Some(dialog));
+    desk.act(Action::FocusWindow(WindowRef::Last));
+    assert_eq!(desk.state.focused_window(), Some(parent));
+}
+
+#[test]
 fn the_last_and_the_urgent_window_are_found_on_every_workspace() {
     let (mut desk, _) = desk_with_panel();
     let here = desk.open();

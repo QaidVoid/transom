@@ -378,7 +378,7 @@ impl State {
             } => {
                 let id = self.find_existing(&WorkspaceRef::Current, allowed)?;
                 match (self.step(id, step), step) {
-                    (Some(next), _) => self.select(next),
+                    (Some(next), _) => self.select(next, changes),
                     (None, Step::Toward(direction)) if across_outputs => {
                         let output = WorkspaceRef::On(OutputRef::Toward(direction));
                         let next = self.find_existing(&output, allowed)?;
@@ -438,7 +438,7 @@ impl State {
                 let is_other = |id: &WindowId| is_free(id) && floats(id) != now;
                 let other = self.by_use(id).find(is_other);
                 if let Some(other) = other {
-                    self.select(other);
+                    self.select(other, changes);
                 }
             }
             Action::MoveView { workspace, change } => {

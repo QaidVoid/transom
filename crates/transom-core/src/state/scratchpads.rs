@@ -93,7 +93,7 @@ impl State {
         let root = self.root(id);
         self.set_scratchpad_at(root, Some(on));
         self.bring(root, on, changes);
-        self.select(root);
+        self.select(root, changes);
         changes.windows = true;
         self.touch(on, changes);
     }
@@ -105,7 +105,7 @@ impl State {
         self.set_scratchpad_at(root, None);
         self.bring(root, self.presenter(root), changes);
         if let Some(heir) = heir {
-            self.select(heir);
+            self.select(heir, changes);
         }
         changes.windows = true;
     }
@@ -196,7 +196,7 @@ impl State {
         }
         self.follow_workspace(root);
         if let Some(heir) = heir.filter(|_| self.windows[&root].at != at) {
-            self.select(heir);
+            self.select(heir, changes);
         }
         changes.windows = true;
         self.touch(self.windows[&root].at, changes);

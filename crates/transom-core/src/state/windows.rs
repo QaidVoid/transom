@@ -77,7 +77,7 @@ impl State {
         self.set_floating(id, new.floating.unwrap_or(self.floats_by_default(id)));
         self.workspace_mut(at).windows.insert(0, id);
         if new.select && new.accepts_focus {
-            self.select(id);
+            self.select(id, changes);
         }
         changes.new_window = Some(id);
         changes.windows = true;
@@ -110,7 +110,7 @@ impl State {
             self.settle_down(orphan);
         }
         if let Some(heir) = heir {
-            self.select(heir);
+            self.select(heir, changes);
         }
         changes.windows = true;
         self.touch(window.at, changes);
@@ -215,9 +215,9 @@ impl State {
         let family = self.family(&windows);
         let heir = self.heir(&family);
         self.relocate(&family, source, target, origin, changes);
-        self.select(id);
+        self.select(id, changes);
         if let Some(heir) = heir {
-            self.select(heir);
+            self.select(heir, changes);
         }
     }
 
@@ -420,7 +420,7 @@ impl State {
                 let heir = self.heir(&all.filter(belongs).collect());
                 self.window_mut(id).is_minimized = true;
                 if let Some(heir) = heir {
-                    self.select(heir);
+                    self.select(heir, changes);
                 }
             }
             WindowState::Minimized => {
@@ -428,7 +428,7 @@ impl State {
                 for window in line {
                     self.window_mut(window).is_minimized = false;
                 }
-                self.select(id);
+                self.select(id, changes);
             }
         }
         changes.windows = true;
