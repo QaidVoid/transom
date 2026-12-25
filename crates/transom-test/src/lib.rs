@@ -15,6 +15,7 @@ mod input_method;
 mod keyboard;
 mod outputs;
 mod pointer;
+mod relations;
 mod virtual_input;
 
 pub use carry::CarryEvent;
@@ -27,6 +28,7 @@ pub use harness::{ClientId, Harness};
 pub use input_method::{Field, MethodEvent};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};
+pub use relations::ForeignParent;
 pub use transom::gl::Device;
 pub use transom::headless::{Counts, Picture, Scroll, ScrollAxis, ScrollSource, VirtualOutput};
 pub use transom::trust::Source;

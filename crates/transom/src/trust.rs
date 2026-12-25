@@ -43,6 +43,7 @@ fn access(interface: &str) -> Option<Access> {
         | "wl_seat"
         | "wl_shm"
         | "wl_subcompositor"
+        | "wp_alpha_modifier_v1"
         | "wp_cursor_shape_manager_v1"
         | "wp_fractional_scale_manager_v1"
         | "wp_pointer_warp_v1"
@@ -50,7 +51,10 @@ fn access(interface: &str) -> Option<Access> {
         | "wp_single_pixel_buffer_manager_v1"
         | "wp_viewporter"
         | "xdg_activation_v1"
+        | "xdg_system_bell_v1"
+        | "xdg_toplevel_tag_manager_v1"
         | "xdg_wm_base"
+        | "xdg_wm_dialog_v1"
         | "zwp_keyboard_shortcuts_inhibit_manager_v1"
         | "zwp_linux_dmabuf_v1"
         | "zwp_pointer_constraints_v1"
@@ -58,6 +62,8 @@ fn access(interface: &str) -> Option<Access> {
         | "zwp_relative_pointer_manager_v1"
         | "zwp_text_input_manager_v3"
         | "zxdg_decoration_manager_v1"
+        | "zxdg_exporter_v2"
+        | "zxdg_importer_v2"
         | "zxdg_output_manager_v1" => Access::Everyone,
         "ext_data_control_manager_v1" | "zwlr_data_control_manager_v1" => {
             Access::Privileged(Protocol::DataControl)

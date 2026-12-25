@@ -22,7 +22,11 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::{
         compositor::{Barrier, SurfaceData, with_states},
-        shell::xdg::{ShellClient, SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
+        shell::xdg::{
+            ShellClient, SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData,
+            dialog::ToplevelDialogHint,
+        },
+        xdg_toplevel_tag::XdgToplevelTagSurfaceData,
     },
 };
 use tracing::{debug, info};
@@ -494,11 +498,11 @@ impl Windows {
 
     fn matching(&self, index: usize) -> Matching {
         let window = &self.list[index];
-        with_texts(&window.toplevel, |app_id, title| {
+        with_texts(&window.toplevel, |[app_id, title, tag]| {
             self.rules.matching(&Identity {
                 app_id,
                 title,
-                tag: "",
+                tag,
                 is_x11: false,
                 opened: window.created.saturating_sub(self.start),
             })
@@ -611,10 +615,13 @@ impl Windows {
     }
 
     /// Whether the user went on typing into another program after dealing with
-    /// that of a window.
+    /// that of a window. A dialog counts as one of the program that it is for,
+    /// even if another one shows it.
     fn is_unexpected(&self, window: &Window) -> bool {
         let focused = self.focused().and_then(Resource::client);
-        let client = window.toplevel.wl_surface().client();
+        let parent = window.toplevel.parent();
+        let parent = parent.and_then(|parent| parent.client());
+        let client = parent.or_else(|| window.toplevel.wl_surface().client());
         let clients = focused.zip(client);
         clients.is_some_and(|(focused, client)| attention(&focused).is_newer(attention(&client)))
     }
@@ -635,6 +642,7 @@ impl Windows {
             select: opening.focus.unwrap_or(!self.is_unexpected(window)),
             origin,
             parent,
+            is_modal: is_modal(&window.toplevel),
             limits: limits(&window.toplevel, self.border),
             floating: opening.is_floating,
             spot: opening.position.map(|(x, y)| spot(x, y, &opening)),
@@ -1078,7 +1086,7 @@ impl Windows {
         }
     }
 
-    /// Follows a new parent of a window.
+    /// Follows a new parent of a window, and whether it is a modal dialog.
     pub(crate) fn adopted(&mut self, toplevel: &ToplevelSurface) {
         let Some(index) = self.position(toplevel.wl_surface()) else {
             return;
@@ -1089,7 +1097,7 @@ impl Windows {
             let input = Input::WindowOwned {
                 window,
                 parent,
-                is_modal: false,
+                is_modal: is_modal(toplevel),
             };
             self.tell(input);
         }
@@ -1171,6 +1179,18 @@ impl Windows {
             true => action(Action::FocusWindow(WindowRef::Id(id)), Origin::Client),
             false => Input::WindowUrgent(id),
         });
+    }
+
+    /// Follows a program that wants the user to look at a window.
+    pub(crate) fn rang(&mut self, surface: &WlSurface) {
+        let window = self.position(surface).map(|index| &self.list[index]);
+        let Some((window, id)) = window.and_then(|window| Some((window, window.id?))) else {
+            return;
+        };
+        let requests = self.live(&self.model, window, id).focus_requests;
+        if requests != Some(FocusRequests::Ignore) {
+            self.tell(Input::WindowUrgent(id));
+        }
     }
 
     /// Asks a window to close, and its client whether it is still there. When
@@ -1398,14 +1418,26 @@ fn spot(x: Anchor, y: Anchor, opening: &Opening) -> Spot {
     }
 }
 
-/// Gives the name of the application and the title of a window to `action`.
-fn with_texts<T>(toplevel: &ToplevelSurface, action: impl FnOnce(&str, &str) -> T) -> T {
+/// Whether a window has to be dealt with before its parent.
+fn is_modal(toplevel: &ToplevelSurface) -> bool {
+    with_states(toplevel.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>();
+        let data = data.and_then(|data| data.lock().ok());
+        data.is_some_and(|data| data.dialog_hint == ToplevelDialogHint::Modal)
+    })
+}
+
+/// Gives the name of the application of a window, its title and its tag to
+/// `action`.
+fn with_texts<T>(toplevel: &ToplevelSurface, action: impl FnOnce([&str; 3]) -> T) -> T {
     with_states(toplevel.wl_surface(), |states| {
         let data = states.data_map.get::<XdgToplevelSurfaceData>();
         let data = data.and_then(|data| data.lock().ok());
         let app_id = data.as_ref().and_then(|data| data.app_id.as_deref());
         let title = data.as_ref().and_then(|data| data.title.as_deref());
-        action(app_id.unwrap_or_default(), title.unwrap_or_default())
+        let tag = states.data_map.get::<XdgToplevelTagSurfaceData>();
+        let tag = tag.and_then(XdgToplevelTagSurfaceData::tag);
+        action([app_id, title, tag.as_deref()].map(Option::unwrap_or_default))
     })
 }
 

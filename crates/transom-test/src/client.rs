@@ -79,11 +79,11 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
     clipboard::Selections, constraints::Holds, input_method::Texts, keyboard::Keyboard,
-    outputs::Outputs, pointer::Pointer, virtual_input::VirtualDevices,
+    outputs::Outputs, pointer::Pointer, relations::Relations, virtual_input::VirtualDevices,
 };
 
 /// Identifies a window of a [`Client`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Window(usize);
 
 /// Identifies a popup of a [`Client`].
@@ -595,6 +595,10 @@ impl Client {
     }
 
     /// The surface at a place, if there is one.
+    pub(crate) fn toplevel(&self, window: Window) -> &XdgToplevel {
+        &self.state.windows[window.0].toplevel
+    }
+
     pub(crate) fn surface_at(&self, place: Place) -> Option<&WlSurface> {
         let state = &self.state;
         match place {
@@ -653,6 +657,10 @@ impl Client {
 
     pub(crate) fn activation(&mut self) -> &mut Activation {
         &mut self.state.activation
+    }
+
+    pub(crate) fn state(&self) -> &State {
+        &self.state
     }
 
     pub(crate) fn state_mut(&mut self) -> &mut State {
@@ -1265,6 +1273,7 @@ pub(crate) struct State {
     pub(crate) holds: Holds,
     pub(crate) virtual_devices: VirtualDevices,
     pub(crate) texts: Texts,
+    pub(crate) relations: Relations,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1502,6 +1511,7 @@ impl Dispatch<WlRegistry, ()> for State {
             .virtual_devices
             .bind(registry, (name, &interface), handle);
         state.texts.bind(registry, (name, &interface), handle);
+        state.relations.bind(registry, (name, &interface), handle);
         if let Some(seat) = &state.globals.seat {
             state.selections.listen(seat, handle);
         }

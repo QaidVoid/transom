@@ -84,12 +84,14 @@ use crate::{
     clipboard::{self, Clipboard},
     cursor::{Cursor, Defaults},
     drag, feedback,
+    foreign::{self, Exports},
     input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
     presses::{Attention, Presses},
+    relations,
     render::{self, DrawError, Element, Picture},
     screen::Screen,
     trust::{self, Pass, Source, Trust},
@@ -148,6 +150,8 @@ impl Compositor {
         PointerWarpManager::new::<State>(&handle);
         virtual_input::offer(&handle);
         input_method::offer(&handle);
+        relations::offer(&handle);
+        foreign::offer(&handle);
         let clipboard = Clipboard::new(&handle, &Config::default())?;
         XdgDecorationState::new::<State>(&handle);
         FractionalScaleManagerState::new::<State>(&handle);
@@ -170,6 +174,7 @@ impl Compositor {
             keyboard,
             virtual_keyboards: VirtualKeyboards::default(),
             writing: Writing::default(),
+            exports: Exports::default(),
             pointer,
             cursor,
             clipboard,
@@ -559,6 +564,7 @@ pub(crate) struct State {
     pub(crate) keyboard: Keyboard,
     pub(crate) virtual_keyboards: VirtualKeyboards,
     pub(crate) writing: Writing,
+    pub(crate) exports: Exports,
     pub(crate) pointer: Pointer,
     pub(crate) cursor: Cursor,
     pub(crate) clipboard: Clipboard,
