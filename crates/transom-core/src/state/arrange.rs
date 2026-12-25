@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 use super::{State, Window};
 use crate::{
     floating::{
-        FloatCommand, FloatingPlace, Spot, beside, free_place, in_order, inside, sized,
+        FloatCommand, FloatingPlace, Limits, Spot, beside, free_place, in_order, inside, sized,
         within_reach,
     },
     geometry::{Point, Rect, Size},
     id::{WindowId, WorkspaceId},
     input::{Changes, OutputIdentity},
     layout::{Arrangement, Layout, LayoutCommand, Length, Placement, Plan, WindowInfo},
+    snap::Part,
 };
 
 /// What a layout is told about its workspace.
@@ -199,7 +200,38 @@ impl State {
     pub(super) fn floating_rect(&self, id: WindowId, area: Rect) -> Rect {
         let window = &self.windows[&id];
         let spot = window.spot.unwrap_or_default();
-        spot.resolve(area, window.natural, window.limits)
+        match window.part {
+            Some(part) => self.part_rect(part, area, window.limits),
+            None => spot.resolve(area, window.natural, window.limits),
+        }
+    }
+
+    /// The rectangle of a part of an area, at its outer edges when the program
+    /// does not accept the size.
+    pub(super) fn part_rect(&self, part: Part, area: Rect, limits: Limits) -> Rect {
+        let (inside, gap) = self.settings.gaps.apply(area, 2);
+        let rect = part.resolve(inside, gap);
+        let rect = sized(rect, limits.apply(rect.size()), part.inner_edges());
+        within_reach(
+            Point {
+                x: rect.left(),
+                y: rect.top(),
+            },
+            rect.size(),
+            area,
+        )
+    }
+
+    /// The rectangles of the floating windows on a workspace that attract
+    /// another one.
+    pub(super) fn attractors(&self, workspace: WorkspaceId, id: WindowId) -> Vec<Rect> {
+        let mut plan = Plan::default();
+        self.arrange_floating(workspace, &mut plan);
+        plan.placements.retain(|other| {
+            let window = &self.windows[&other.window];
+            other.is_visible && !window.is_maximized && !window.is_fullscreen
+        });
+        self.others(id, &plan)
     }
 
     /// Gives every floating window a spot as soon as its size is known: a

@@ -963,7 +963,9 @@ impl Windows {
             is_stuck: self.is_stuck(&client.toplevel.client()),
             is_maximized: window.is_maximized,
             is_fullscreen: window.is_fullscreen,
-            has_tiled_edges: live.has_tiled_edges.unwrap_or(!window.is_floating),
+            has_tiled_edges: live
+                .has_tiled_edges
+                .unwrap_or(!window.is_floating || window.part.is_some()),
             is_resizing: is_held && is_resize,
             can_be_led: is_held || is_resize,
             decorations: match live.decorations {

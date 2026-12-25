@@ -13,6 +13,7 @@ mod layout;
 mod monocle;
 mod permission;
 mod scroller;
+mod snap;
 mod state;
 mod tile;
 mod workspace;
@@ -34,6 +35,7 @@ pub use layout::{
 };
 pub use permission::{ActionKind, Allowed, Permissions};
 pub use scroller::{Centering, ScrollerSettings};
-pub use state::{Drag, DragKind, Landing, Output, Pin, State, Window};
+pub use snap::Part;
+pub use state::{Drag, DragKind, Handling, Landing, Output, Pin, State, Window};
 pub use tile::TileSettings;
 pub use workspace::{MAX_WORKSPACE_NUMBER, Workspace};

@@ -196,6 +196,30 @@ pub enum Action {
         /// How far down, in logical pixels.
         down: i32,
     },
+    /// Moves a floating window to the next edge of another one or of the space.
+    Push {
+        /// Where it goes.
+        direction: Direction,
+    },
+    /// Moves one edge of a floating window. The others stay.
+    Stretch {
+        /// The edge.
+        direction: Direction,
+        /// How far it moves outwards, in logical pixels.
+        pixels: i32,
+    },
+    /// Moves one edge of a floating window to the next edge of another one or
+    /// of the space.
+    StretchToEdge {
+        /// The edge.
+        direction: Direction,
+    },
+    /// Gives a floating window a half or a quarter of the space, or its earlier
+    /// place when it has that part already.
+    Snap {
+        /// The half or the quarter.
+        to: Part,
+    },
     /// Puts the window above the other floating ones.
     Raise,
     /// Puts the window below the other floating ones.
@@ -360,6 +384,28 @@ pub enum Direction {
     Up,
     /// Down.
     Down,
+}
+
+/// A half or a quarter of the space that panels leave free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// The left half.
+    Left,
+    /// The right half.
+    Right,
+    /// The upper half.
+    Upper,
+    /// The lower half.
+    Lower,
+    /// The upper left quarter.
+    UpperLeft,
+    /// The upper right quarter.
+    UpperRight,
+    /// The lower left quarter.
+    LowerLeft,
+    /// The lower right quarter.
+    LowerRight,
 }
 
 /// A step from one window to another.
@@ -630,6 +676,7 @@ impl Action {
             Self::MoveBy { right, down } => [right, down]
                 .into_iter()
                 .try_for_each(|pixels| within("the distance", *pixels, PIXELS)),
+            Self::Stretch { pixels, .. } => within("the distance", *pixels, PIXELS),
             Self::Spawn { command } => not_empty("the command", command),
             Self::ChangeOutput { change, .. } => change.check(),
             _ => Ok(()),

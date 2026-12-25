@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     Action, Change, Changes, Direction, Gaps, Input, LayoutKind, NewWindow, OutputId, OutputRef,
     Refusal, Settings, Step, Switch, WindowCommand, WindowRef, WindowState, WorkspaceRef,
+    snap::Part,
     state::tests::{Desk, focus, number, settings},
 };
 
@@ -508,6 +509,14 @@ fn a_tiled_dialog_that_the_layout_hides_stays_hidden_above_its_fullscreen_parent
     assert_eq!(seen(&desk), [true, false, false]);
 }
 
+fn spaced_desk() -> (Desk, OutputId) {
+    let (mut desk, output) = desk();
+    let mut settings = settings(&[1, 2]);
+    (settings.gaps.inner, settings.gaps.outer) = (8, 8);
+    desk.apply(Input::Configured(settings));
+    (desk, output)
+}
+
 /// Moves the lower right corner of a window and then all of it.
 fn put(desk: &mut Desk, window: WindowId, grow: (i32, i32), by: (i32, i32)) -> Rect {
     desk.float(
@@ -754,4 +763,133 @@ fn a_dialog_does_not_change_where_its_program_opens() {
     desk.apply(Input::WindowClosed(window));
     let window = desk.open_as(app("mail"));
     assert_eq!(desk.rect(window), rect);
+}
+
+#[test]
+fn a_part_can_be_taken_and_left_by_the_same_command() {
+    let (mut desk, output) = spaced_desk();
+    let window = desk.open_as(app("mail"));
+    let rect = put(&mut desk, window, (100, 50), (300, 100));
+    desk.float(window, FloatCommand::Snap(Part::Right));
+    let right = desk.rect(window);
+    desk.float(window, FloatCommand::Snap(Part::Left));
+    let left = desk.rect(window);
+    assert_eq!(left.size(), right.size());
+    assert_eq!((left.left(), right.right()), (8, 1912));
+    assert_eq!(left.right() + 8, right.left());
+
+    desk.resize_output(output, 1000, 600);
+    assert_eq!(desk.rect(window), Rect::new(8, 8, 488, 584));
+    desk.resize_output(output, 1920, 1080);
+    desk.float(window, FloatCommand::Snap(Part::Left));
+    assert_eq!(desk.rect(window), rect);
+}
+
+#[test]
+fn a_window_that_is_moved_out_of_a_part_gets_its_earlier_size() {
+    let (mut desk, _) = spaced_desk();
+    let window = desk.open_as(app("mail"));
+    let size = put(&mut desk, window, (100, 50), (300, 100)).size();
+    desk.float(window, FloatCommand::Snap(Part::UpperLeft));
+    desk.apply(Input::WindowSized {
+        window,
+        size: desk.rect(window).size(),
+    });
+    desk.float(window, FloatCommand::MoveBy(Point { x: 100, y: 20 }));
+    let rect = desk.rect(window);
+    assert_eq!((rect.left(), rect.top(), rect.size()), (108, 28, size));
+}
+
+#[test]
+fn a_window_that_refuses_the_size_of_a_part_stays_at_the_outer_edge() {
+    let (mut desk, _) = spaced_desk();
+    let window = desk.open_as(NewWindow {
+        limits: Limits {
+            min: Size::default(),
+            max: SMALL,
+        },
+        ..app("mail")
+    });
+    desk.float(window, FloatCommand::Snap(Part::LowerRight));
+    let rect = desk.rect(window);
+    assert_eq!((rect.right(), rect.bottom()), (1912, 1072));
+    assert_eq!(rect.size(), SMALL);
+}
+
+#[test]
+fn a_window_goes_from_edge_to_edge_and_no_further() {
+    let (mut desk, _) = spaced_desk();
+    let other = desk.open_as(app("other"));
+    let window = desk.open_as(app("mail"));
+    let start = |x, y| {
+        FloatCommand::Place(Spot {
+            x: Anchor::Start(x),
+            y: Anchor::Start(y),
+            size: None,
+        })
+    };
+    desk.float(other, start(1000, 400));
+    desk.float(window, start(100, 450));
+    let mut stops = Vec::new();
+    for _ in 0..5 {
+        desk.float(window, FloatCommand::Push(Direction::Right));
+        stops.push(desk.rect(window).right());
+    }
+    assert_eq!(stops, [992, 1300, 1912, 1912, 1912]);
+
+    desk.float(window, start(100, 450));
+    desk.float(window, FloatCommand::StretchToEdge(Direction::Right));
+    desk.float(window, FloatCommand::StretchToEdge(Direction::Down));
+    assert_eq!(desk.rect(window), Rect::new(100, 450, 892, 622));
+}
+
+#[test]
+fn a_window_in_a_half_changes_from_what_one_sees() {
+    let (mut desk, _) = spaced_desk();
+    let window = desk.open_as(app("mail"));
+    desk.float(window, FloatCommand::Snap(Part::Right));
+    let half = desk.rect(window);
+    desk.apply(Input::WindowSized {
+        window,
+        size: half.size(),
+    });
+    desk.change(WindowCommand::Width(Change::By(Length::Pixels(-100))));
+    let rect = desk.rect(window);
+    assert_eq!(
+        (rect.width(), rect.height()),
+        (half.width() - 100, half.height())
+    );
+    assert_eq!(rect.right(), half.right());
+}
+
+#[test]
+fn a_window_that_is_centered_or_leaves_its_half_has_the_size_that_its_program_likes() {
+    let (mut desk, _) = spaced_desk();
+    let window = desk.open_as(app("mail"));
+    for center in [true, false] {
+        desk.float(window, FloatCommand::Snap(Part::Left));
+        desk.apply(Input::WindowSized {
+            window,
+            size: desk.rect(window).size(),
+        });
+        if center {
+            desk.change(WindowCommand::Center);
+        } else {
+            desk.float(window, FloatCommand::Snap(Part::Left));
+        }
+        assert_eq!(desk.rect(window).center(), Point { x: 960, y: 540 });
+        assert_eq!(desk.rect(window).size(), SMALL);
+    }
+}
+
+#[test]
+fn a_maximized_window_does_not_stop_the_one_above_it() {
+    let (mut desk, _) = spaced_desk();
+    let large = desk.open_as(app("other"));
+    desk.set(large, WindowState::Maximized, Switch::On);
+    let window = desk.open_as(app("mail"));
+    for _ in 0..3 {
+        desk.float(window, FloatCommand::Push(Direction::Left));
+    }
+    assert_eq!(desk.rect(window).left(), 8);
 }

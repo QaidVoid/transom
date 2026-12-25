@@ -10,7 +10,7 @@ use crate::{
     layout::{Gaps, Length, Step, ViewChange, WindowCommand},
     permission::{ActionKind, Permissions},
     scroller::ScrollerSettings,
-    state::DragKind,
+    state::{DragKind, Handling},
     tile::TileSettings,
 };
 
@@ -79,6 +79,8 @@ pub enum Input {
     },
     /// The pointer that holds a window moved to this place among the outputs.
     DragMoved(Point),
+    /// What happens when the window is let go is something else now.
+    DragHandled(Handling),
     /// The window is let go where the pointer is.
     DragEnded,
     /// The start of a program for a scratchpad ended.

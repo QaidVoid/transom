@@ -10,7 +10,7 @@ use smithay::{
     utils::{Logical, Point, Serial},
     wayland::shell::xdg::ToplevelSurface,
 };
-use transom_core::{Drag, DragKind, Grip, Input, WindowId};
+use transom_core::{Drag, DragKind, Grip, Handling, Input, WindowId};
 
 use crate::compositor::State;
 
@@ -56,6 +56,7 @@ impl State {
         }
         self.dismiss_grabs();
         self.pointer.drag = Some(button);
+        self.pointer.held_before = self.keyboard.shift_and_ctrl();
         self.aim(now);
         self.forget_buttons(now);
         if let Some(drag) = self.windows.model.drag() {
@@ -71,6 +72,25 @@ impl State {
         if self.pointer.drag.is_some() {
             self.windows.tell(Input::DragMoved(pixel(location)));
         }
+    }
+
+    /// Follows the keys that change what a drag does.
+    pub(crate) fn handle_drag(&mut self) {
+        if self.pointer.drag.is_none() {
+            return;
+        }
+        let held = self.keyboard.shift_and_ctrl();
+        let before = &mut self.pointer.held_before;
+        let [shift, ctrl] = std::array::from_fn(|key| {
+            before[key] &= held[key];
+            held[key] && !before[key]
+        });
+        let handling = match (ctrl, shift) {
+            (true, _) => Handling::Switch,
+            (false, true) => Handling::Free,
+            (false, false) => Handling::Usual,
+        };
+        self.windows.tell(Input::DragHandled(handling));
     }
 
     /// Lets the window go when this button held it.

@@ -8,6 +8,7 @@ use crate::{
     id::{OutputId, WindowId, WorkspaceId},
     input::{Changes, Origin, Refusal},
     layout::{Group, Layout, LayoutCommand, Placement, Plan, Target, direction_at},
+    snap::{Part, Zone},
 };
 
 /// How far a maximized window is dragged before it takes its usual size.
@@ -27,6 +28,19 @@ pub enum DragKind {
     Resize(Option<[Grip; 2]>),
 }
 
+/// What a held key changes about a drag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Handling {
+    /// Nothing.
+    #[default]
+    Usual,
+    /// Edges do not attract the window.
+    Free,
+    /// A floating window that is dropped becomes a tile, and a tile floats. When
+    /// the settings let tiles float after a drag, they stay tiles.
+    Switch,
+}
+
 /// A window that somebody moves or resizes by hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drag {
@@ -43,6 +57,11 @@ pub struct Drag {
     /// Where it floated then, and the edges that were dragged before.
     spot: Option<Spot>,
     earlier_grips: [Grip; 2],
+    /// The part of the space that it had then.
+    part: Option<Part>,
+    handling: Handling,
+    /// How far edges pull the window away from the pointer.
+    pull: Point,
     tiles: Option<Tiles>,
 }
 
@@ -59,7 +78,7 @@ struct Tiles {
     last: Option<WindowId>,
 }
 
-/// The place that a dragged tile would take if it were dropped now.
+/// The place that a dragged window would take if it were dropped now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Landing {
     /// The output on which the place is.
@@ -67,7 +86,16 @@ pub struct Landing {
     /// The place itself, or half of the window next to it when the view would
     /// move.
     pub rect: Rect,
-    target: Target,
+    drop: Drop,
+}
+
+/// What becomes of a window that is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drop {
+    Tile(Target),
+    Float,
+    Part(Part),
+    Maximized,
 }
 
 impl State {
@@ -91,17 +119,20 @@ impl State {
         })
     }
 
-    /// Where a dragged tile would go if it were dropped now. There is no such
-    /// place when dropping it would change nothing.
+    /// Where a dragged window would go if it were dropped now. There is no such
+    /// place when dropping it would change nothing, or when it floats and
+    /// stays below the pointer.
     pub fn landing(&self) -> Option<Landing> {
         let drag = self.drag.as_ref().filter(|drag| drag.grips.is_none())?;
         let window = &self.windows[&drag.window];
         let (output, workspace) = self.shown_at(drag.now)?;
         let is_home = workspace == window.at;
-        let would_float =
-            !is_home && !window.has_own_placement && self.workspaces[&workspace].is_floating;
+        if self.floats_after(drag, workspace) {
+            let (rect, drop) = self.floating_landing(drag, output, workspace)?;
+            return Some(Landing { output, rect, drop });
+        }
         let area = self.scene(workspace).area;
-        if window.is_floating || would_float || area.is_empty() {
+        if area.is_empty() {
             return None;
         }
         let (mut whole, mut tiles) = (Plan::default(), Plan::default());
@@ -114,7 +145,7 @@ impl State {
         let layout = &self.workspaces[&workspace].layout;
         let target = layout.drop_target(&tiles, &[drag.window], drag.now);
         let target = match target {
-            None if is_home => return None,
+            None if is_home && !window.is_floating => return None,
             target => target.unwrap_or(Target::Default(self.last_tile(workspace))),
         };
         let rect = |window| tiles.placement(window).map(|tile| tile.rect);
@@ -129,15 +160,72 @@ impl State {
         Some(Landing {
             output,
             rect,
-            target,
+            drop: Drop::Tile(target),
         })
+    }
+
+    /// Whether a window floats after it was dropped on a workspace.
+    fn floats_after(&self, drag: &Drag, workspace: WorkspaceId) -> bool {
+        let window = &self.windows[&drag.window];
+        let is_elsewhere = workspace != window.at && !window.has_own_placement;
+        let follows = is_elsewhere && self.workspaces[&workspace].is_floating;
+        let floats = window.is_floating || follows || self.settings.floating.drag_out;
+        floats != (drag.handling == Handling::Switch)
+    }
+
+    /// What a window that floats after the drag becomes, if that is more than
+    /// another place for it.
+    fn floating_landing(
+        &self,
+        drag: &Drag,
+        output: OutputId,
+        workspace: WorkspaceId,
+    ) -> Option<(Rect, Drop)> {
+        let window = &self.windows[&drag.window];
+        let area = self.usable(workspace);
+        if area.is_empty() || window.is_maximized || window.part.is_some() {
+            return None;
+        }
+        let distance = self.settings.floating.snap;
+        let is_free = drag.handling == Handling::Free || distance <= 0;
+        let zone = Zone::at(drag.now, self.outputs[&output].area, distance);
+        match zone.filter(|_| !is_free) {
+            Some(Zone::Maximized) => Some((area, Drop::Maximized)),
+            Some(Zone::Part(part)) => {
+                Some((self.part_rect(part, area, window.limits), Drop::Part(part)))
+            }
+            None if window.is_floating => None,
+            None => Some((self.held_rect(drag), Drop::Float)),
+        }
+    }
+
+    /// Finds out how far edges pull a window that is held away from the
+    /// pointer.
+    fn pull(&self, drag: &Drag, rect: Rect) -> Point {
+        let distance = self.settings.floating.snap;
+        let window = &self.windows[&drag.window];
+        let is_loose = window.is_floating && !window.is_maximized && window.part.is_none();
+        let is_still = drag.now == drag.start;
+        if is_still || distance <= 0 || drag.handling == Handling::Free || !is_loose {
+            return Point::default();
+        }
+        let Some((_, workspace)) = self.shown_at(drag.now) else {
+            return Point::default();
+        };
+        let area = self.usable(workspace);
+        if area.is_empty() {
+            return Point::default();
+        }
+        let others = self.attractors(workspace, drag.window);
+        self.lines(area, &others).pull(rect, drag.grips, distance)
     }
 
     /// The rectangle that a tile would have after it was dropped.
     fn dropped(&self, id: WindowId, workspace: WorkspaceId, target: Target) -> Option<Rect> {
         let scene = self.scene_with(workspace, Some(id));
         let mut layout = self.workspaces[&workspace].layout.clone();
-        if self.windows[&id].at != workspace {
+        let groups = layout.groups();
+        if !groups.iter().any(|group| group.windows.contains(&id)) {
             layout.insert(Group::from(id), target, &scene.arrangement());
         }
         layout.command(&LayoutCommand::Put(id, target), &scene.arrangement());
@@ -166,8 +254,8 @@ impl State {
         };
         let (Point { x, y }, start, old) = (drag.now, drag.start, drag.rect);
         Rect::new(
-            place(x, start.x, old.left(), old.width(), size.width),
-            place(y, start.y, old.top(), old.height(), size.height),
+            place(x, start.x, old.left(), old.width(), size.width) + drag.pull.x,
+            place(y, start.y, old.top(), old.height(), size.height) + drag.pull.y,
             size.width,
             size.height,
         )
@@ -218,6 +306,9 @@ impl State {
             was_maximized: window.is_maximized,
             spot: window.spot,
             earlier_grips: window.grips,
+            part: window.part,
+            handling: Handling::default(),
+            pull: Point::default(),
             tiles: None,
         };
         let is_floating = window.is_floating;
@@ -245,7 +336,11 @@ impl State {
         if last != to {
             changes.windows = true;
             match (drag.grips, &mut drag.tiles) {
-                (None, _) => self.loosen(&drag, changes),
+                (None, _) => {
+                    self.loosen(&drag, changes);
+                    drag.pull = Point::default();
+                    drag.pull = self.pull(&drag, self.held_rect(&drag));
+                }
                 (Some(grips), None) => self.resize_floating(&drag, grips, changes),
                 (Some(grips), Some(tiles)) => {
                     let layout = &self.workspaces[&tiles.workspace].layout;
@@ -273,14 +368,42 @@ impl State {
         Ok(())
     }
 
-    /// Gives a maximized window its usual size once it is dragged away.
+    /// Notes what the keys that are held change about the drag.
+    pub(super) fn handle_drag(
+        &mut self,
+        handling: Handling,
+        changes: &mut Changes,
+    ) -> Result<(), Refusal> {
+        let mut drag = self.drag.take().ok_or(Refusal::NothingDragged)?;
+        if drag.handling != handling {
+            drag.handling = handling;
+            changes.windows = true;
+            match (drag.grips, &drag.tiles) {
+                (None, _) => {
+                    drag.pull = Point::default();
+                    drag.pull = self.pull(&drag, self.held_rect(&drag));
+                }
+                (Some(grips), None) => self.resize_floating(&drag, grips, changes),
+                _ => {}
+            }
+        }
+        self.drag = Some(drag);
+        Ok(())
+    }
+
+    /// Gives a window that fills the space or a part of it its usual size once
+    /// it is dragged away.
     fn loosen(&mut self, drag: &Drag, changes: &mut Changes) {
         let by = |start: i32, now: i32| start.abs_diff(now);
         let distance = by(drag.start.x, drag.now.x).max(by(drag.start.y, drag.now.y));
         let is_maximized = distance < SLACK;
         let window = self.window_mut(drag.window);
-        if drag.was_maximized && window.is_maximized != is_maximized {
-            window.is_maximized = is_maximized;
+        let is_other = drag.was_maximized && window.is_maximized != is_maximized;
+        let part = drag.part.filter(|_| is_maximized);
+        if is_other || (window.is_floating && window.part != part) {
+            window.is_maximized &= is_maximized;
+            window.is_maximized |= is_maximized && drag.was_maximized;
+            window.part = part;
             let at = window.at;
             self.touch(at, changes);
         }
@@ -299,15 +422,21 @@ impl State {
     fn resize_floating(&mut self, drag: &Drag, grips: [Grip; 2], changes: &mut Changes) {
         let window = self.window_mut(drag.window);
         (window.spot, window.grips) = (drag.spot, drag.earlier_grips);
+        window.part = None;
         let (at, limits) = (window.at, window.limits);
-        let by = between(drag.start, drag.now);
+        let mut by = between(drag.start, drag.now);
+        let pull = self.pull(drag, dragged(drag.rect, grips, by, limits));
+        by.x = by.x.saturating_add(pull.x);
+        by.y = by.y.saturating_add(pull.y);
         let new = dragged(drag.rect, grips, by, limits);
         let follows = |grip, by| grip != Grip::None && by != 0;
         if new != drag.rect && (follows(grips[0], by.x) || follows(grips[1], by.y)) {
-            window.grips = grips;
+            self.window_mut(drag.window).grips = grips;
             let area = self.usable(at);
             let old = self.floating_rect(drag.window, area);
             self.move_floating(drag.window, old, new, area);
+        } else {
+            self.window_mut(drag.window).part = drag.part;
         }
         self.touch(at, changes);
     }
@@ -327,17 +456,28 @@ impl State {
         if drag.grips.is_some() || (!is_sent && drag.now == drag.start) {
             return Ok(());
         }
+        let floats = self.floats_after(&drag, workspace);
         if is_sent {
-            let was_floating = self.windows[&id].is_floating;
             self.send_window(id, false, workspace, Origin::User, changes);
-            if was_floating && !self.windows[&id].is_floating {
-                self.window_mut(id).has_own_placement = true;
-                self.set_floating(id, true);
-            }
+        }
+        if self.windows[&id].is_floating != floats {
+            self.window_mut(id).has_own_placement = true;
+            self.set_floating(id, floats);
+            self.touch(workspace, changes);
         }
         let window = &self.windows[&id];
         let area = self.usable(workspace);
-        if window.is_floating && !window.is_maximized && !area.is_empty() {
+        let drop = landing.map(|landing| landing.drop);
+        let is_loose = !window.is_maximized && window.part.is_none();
+        if let Some(Drop::Part(_) | Drop::Maximized) = drop {
+            let window = self.window_mut(id);
+            match drop {
+                Some(Drop::Part(part)) => window.part = Some(part),
+                _ => window.is_maximized = true,
+            }
+            self.float(id, FloatCommand::Raise, changes);
+            self.touch(workspace, changes);
+        } else if window.is_floating && is_loose && !area.is_empty() {
             let (old, new) = (self.floating_rect(id, area), self.held_rect(&drag));
             let at = Point {
                 x: new.left(),
@@ -346,8 +486,8 @@ impl State {
             self.move_floating(id, old, within_reach(at, new.size(), area), area);
             self.float(id, FloatCommand::Raise, changes);
             self.touch(workspace, changes);
-        } else if let Some(landing) = landing.filter(|_| !window.is_floating) {
-            self.command(workspace, LayoutCommand::Put(id, landing.target), changes);
+        } else if let Some(Drop::Tile(target)) = drop {
+            self.command(workspace, LayoutCommand::Put(id, target), changes);
         }
         self.point_at(output, Some(id), true, changes)
     }

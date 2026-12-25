@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    geometry::{Axis, Point, Rect, Size},
+    geometry::{Axis, Direction, Point, Rect, Size},
     id::WindowId,
     input::Switch,
     layout::Length,
+    snap::Part,
 };
 
 /// The place of a floating window on whatever output it is.
@@ -79,6 +80,12 @@ pub struct FloatingSettings {
     pub remember: bool,
     /// When a window comes to the front.
     pub raise: Raise,
+    /// From how far away edges attract a window that is moved or resized by
+    /// hand, and how far those of an output reach inwards. With zero, they do
+    /// neither.
+    pub snap: i32,
+    /// Whether a tile floats after it was moved by hand.
+    pub drag_out: bool,
 }
 
 impl Default for FloatingSettings {
@@ -87,6 +94,8 @@ impl Default for FloatingSettings {
             place: FloatingPlace::default(),
             remember: true,
             raise: Raise::default(),
+            snap: 12,
+            drag_out: false,
         }
     }
 }
@@ -132,7 +141,7 @@ impl Limits {
         self.min == self.max && self.min.width > 0 && self.min.height > 0
     }
 
-    fn apply(self, size: Size) -> Size {
+    pub(crate) fn apply(self, size: Size) -> Size {
         let apply = |length: i32, min: i32, max: i32| {
             let max = if max > 0 { max } else { i32::MAX };
             length.min(max).max(min).max(1)
@@ -163,6 +172,14 @@ pub enum FloatCommand {
         /// How far the edges move to the right and down.
         by: Point,
     },
+    /// Makes it a part of the space that panels leave free, or gives it its
+    /// earlier spot when it is that part already.
+    Snap(Part),
+    /// Moves it to the next edge of another window or of the space.
+    Push(Direction),
+    /// Moves one of its edges to the next one of another window or of the
+    /// space.
+    StretchToEdge(Direction),
     /// Puts it above the other floating windows, together with its dialogs and
     /// the windows it belongs to.
     Raise,

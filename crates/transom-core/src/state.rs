@@ -11,7 +11,7 @@ mod workspaces;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use self::drag::{Drag, DragKind, Landing};
+pub use self::drag::{Drag, DragKind, Handling, Landing};
 
 use crate::{
     floating::{Grip, Limits, Spot},
@@ -22,6 +22,7 @@ use crate::{
     },
     layout::{LayoutCommand, Step},
     permission::Permissions,
+    snap::Part,
     state::scratchpads::Scratchpad,
     workspace::{Strip, Workspace},
 };
@@ -126,6 +127,8 @@ pub struct Window {
     pub urgent: Option<u64>,
     /// Where it floats, or none until its size is known.
     pub spot: Option<Spot>,
+    /// The part of the space that it has while it floats, in place of its spot.
+    pub part: Option<Part>,
     /// The size that its program gave it.
     pub size: Option<Size>,
     /// Whether it fills the space that panels leave free.
@@ -231,7 +234,8 @@ impl State {
                 let is_dragged = drag.is_some_and(|drag| drag.grips.is_some());
                 self.update(window, &mut changes, |window| {
                     window.size = Some(size);
-                    let is_filling = window.is_maximized || window.is_fullscreen;
+                    let is_filling =
+                        window.is_maximized || window.is_fullscreen || window.part.is_some();
                     if window.is_floating && !is_filling && !is_dragged {
                         window.natural = Some(size);
                     }
@@ -247,6 +251,7 @@ impl State {
                 self.start_drag(window, kind, at, &mut changes)?;
             }
             Input::DragMoved(to) => self.move_drag(to, &mut changes)?,
+            Input::DragHandled(handling) => self.handle_drag(handling, &mut changes)?,
             Input::DragEnded => self.end_drag(&mut changes)?,
             Input::ScratchpadStarted {
                 name,

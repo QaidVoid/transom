@@ -15,12 +15,17 @@ const OUTPUT: VirtualOutput = VirtualOutput {
 };
 
 const LEFT_BUTTON: u32 = 0x110;
+const LOGO: u32 = 125;
+const CTRL: u32 = 29;
+const SHIFT: u32 = 42;
 
 fn start(name: &str, floating: &str, open: &str) -> Harness {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("floating-{name}.stav"));
     let text = format!(
         "layout {{ border = 0, floating {{ {floating} }} }}\n\
-         rules = [{{ windows = [{{ app_id = \".*\" }}], open = {{ floating = true, {open} }} }}]"
+         rules = [{{ windows = [{{ app_id = \".*\" }}], open = {{ floating = true, {open} }} }}]\n\
+         binds.\"Mod+MouseLeft\" = drag_to_move\n\
+         binds.\"Mod+Ctrl+MouseLeft\" = drag_to_move"
     );
     fs::write(&path, text).expect("the directory for tests can be written");
     let config = transom_config::load(&path).unwrap_or_else(|error| panic!("{error}"));
@@ -124,4 +129,63 @@ fn a_click_brings_a_window_to_the_front() {
     harness.release_button(LEFT_BUTTON);
     harness.settle();
     assert_eq!(color(&mut harness), [255, 0, 0, 255]);
+}
+
+/// Opens a window at (150, 110) and takes hold of it at (200, 150).
+fn hold(harness: &mut Harness) -> (ClientId, Window) {
+    let (window, _) = open(harness, "mail", [255, 0, 0]);
+    harness.show();
+    harness.point(200.0, 150.0);
+    harness.press(LOGO);
+    harness.press_button(LEFT_BUTTON);
+    harness.release(LOGO);
+    window
+}
+
+#[test]
+fn a_window_dropped_at_an_edge_is_told_the_size_of_the_half() {
+    let mut harness = start("half", "", "");
+    let (client, window) = hold(&mut harness);
+    harness.point(2.0, 150.0);
+    harness.release_button(LEFT_BUTTON);
+    harness.settle();
+    let size = harness[client].configure(window).expect("it is configured");
+    assert_eq!((size.width, size.height), (188, 284));
+    assert!(size.has_tiled_edges);
+    draw(&mut harness, (client, window), [255, 0, 0]);
+    let place = area(&harness, "mail");
+    assert_eq!((place.x, place.y), (8, 8));
+}
+
+#[test]
+fn shift_turns_the_edges_off_while_it_is_held() {
+    for (name, key, left) in [("sticky", None, 8), ("shift", Some(SHIFT), 12)] {
+        let mut harness = start(name, "", "");
+        hold(&mut harness);
+        if let Some(key) = key {
+            harness.press(key);
+        }
+        harness.point(62.0, 150.0);
+        harness.release_button(LEFT_BUTTON);
+        harness.settle();
+        assert_eq!(area(&harness, "mail").x, left);
+    }
+}
+
+#[test]
+fn ctrl_makes_a_dropped_window_a_tile_unless_it_belongs_to_the_bind() {
+    for (name, is_first) in [("ctrl", false), ("ctrl-first", true)] {
+        let mut harness = start(name, "", "");
+        if is_first {
+            harness.press(CTRL);
+        }
+        hold(&mut harness);
+        if !is_first {
+            harness.press(CTRL);
+        }
+        harness.point(210.0, 160.0);
+        harness.release_button(LEFT_BUTTON);
+        harness.settle();
+        assert_eq!(harness.known().windows[0].is_floating, is_first);
+    }
 }

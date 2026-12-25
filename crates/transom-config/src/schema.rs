@@ -122,6 +122,8 @@ struct SourceFloating {
     place: SourcePlace,
     remember: bool,
     raise: SourceRaise,
+    snap: i32,
+    drag_out: bool,
 }
 
 #[derive(Deserialize)]
@@ -283,6 +285,8 @@ impl From<SourceFloating> for FloatingSettings {
                 SourceRaise::OnClick => Raise::OnClick,
                 SourceRaise::OnFocus => Raise::OnFocus,
             },
+            snap: source.snap,
+            drag_out: source.drag_out,
         }
     }
 }

@@ -1,9 +1,9 @@
 //! The way of an action into the model.
 
 use transom_core::{
-    Action, Anchor, Change, Direction, DragKind, FloatCommand, LayoutKind, Length, OutputIdentity,
-    OutputRef, PinTo, Point, Spot, Step, Switch, ViewChange, WindowCommand, WindowRef, WindowState,
-    WorkspaceRef,
+    Action, Anchor, Change, Direction, DragKind, FloatCommand, Grip, LayoutKind, Length,
+    OutputIdentity, OutputRef, Part, PinTo, Point, Spot, Step, Switch, ViewChange, WindowCommand,
+    WindowRef, WindowState, WorkspaceRef,
 };
 use transom_ipc as ipc;
 
@@ -170,6 +170,12 @@ impl From<ipc::Action> for Command {
             ipc::Action::MoveBy { right, down } => {
                 float(FloatCommand::MoveBy(Point { x: right, y: down }))
             }
+            ipc::Action::Push { direction } => float(FloatCommand::Push(direction.in_model())),
+            ipc::Action::Stretch { direction, pixels } => float(stretch(direction, pixels)),
+            ipc::Action::StretchToEdge { direction } => {
+                float(FloatCommand::StretchToEdge(direction.in_model()))
+            }
+            ipc::Action::Snap { to } => float(FloatCommand::Snap(to.in_model())),
             ipc::Action::Raise => float(FloatCommand::Raise),
             ipc::Action::Lower => float(FloatCommand::Lower),
             ipc::Action::Maximize { switch } => state(WindowState::Maximized, switch),
@@ -330,6 +336,35 @@ impl InModel for ipc::LayoutName {
             Self::Tile => LayoutKind::Tile,
             Self::Monocle => LayoutKind::Monocle,
             Self::Floating => LayoutKind::Floating,
+        }
+    }
+}
+
+/// Moves one edge outwards.
+fn stretch(direction: ipc::Direction, pixels: i32) -> FloatCommand {
+    let (x, y, right, down) = match direction {
+        ipc::Direction::Left => (Grip::Start, Grip::None, -pixels, 0),
+        ipc::Direction::Right => (Grip::End, Grip::None, pixels, 0),
+        ipc::Direction::Up => (Grip::None, Grip::Start, 0, -pixels),
+        ipc::Direction::Down => (Grip::None, Grip::End, 0, pixels),
+    };
+    let by = Point { x: right, y: down };
+    FloatCommand::ResizeBy { x, y, by }
+}
+
+impl InModel for ipc::Part {
+    type Model = Part;
+
+    fn in_model(self) -> Part {
+        match self {
+            Self::Left => Part::Left,
+            Self::Right => Part::Right,
+            Self::Upper => Part::Upper,
+            Self::Lower => Part::Lower,
+            Self::UpperLeft => Part::UpperLeft,
+            Self::UpperRight => Part::UpperRight,
+            Self::LowerLeft => Part::LowerLeft,
+            Self::LowerRight => Part::LowerRight,
         }
     }
 }

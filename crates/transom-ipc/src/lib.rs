@@ -12,8 +12,8 @@ mod state;
 
 pub use action::{
     Action, Anchor, Direction, FloatSize, LayoutName, Length, NotPossible, OtherLayout,
-    OtherWindow, OutputChange, OutputRef, PLACES, PinTo, Resize, SCALES, Step, Switch, Turn, Way,
-    WorkspaceRef,
+    OtherWindow, OutputChange, OutputRef, PLACES, Part, PinTo, Resize, SCALES, Step, Switch, Turn,
+    Way, WorkspaceRef,
 };
 pub use client::{Client, Error};
 pub use message::{

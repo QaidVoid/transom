@@ -49,6 +49,9 @@ pub(crate) struct Pointer {
     /// The button that holds a window which the user moves or resizes. Until it
     /// goes up, no client has the pointer.
     pub(crate) drag: Option<u32>,
+    /// Whether Shift and Ctrl have been held since before the drag. They count
+    /// only when they are pressed after it began.
+    pub(crate) held_before: [bool; 2],
     /// Whether the next click picks a window for another program.
     pub(crate) pick: Pick,
     /// The client whose surfaces all get the pointer although a button is held,
@@ -165,6 +168,7 @@ impl Pointer {
             held: Vec::new(),
             down: Vec::new(),
             drag: None,
+            held_before: [false; 2],
             pick: Pick::Idle,
             roams: None,
             over: None,

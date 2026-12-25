@@ -3,8 +3,8 @@
 use std::fmt;
 
 use transom_core::{
-    Action, Change, Direction, DragKind, FloatCommand, LayoutKind, Length, OutputRef, PinTo, Step,
-    Switch, ViewChange, WindowCommand, WindowRef, WindowState, WorkspaceRef,
+    Action, Change, Direction, DragKind, FloatCommand, LayoutKind, Length, OutputRef, Part, PinTo,
+    Step, Switch, ViewChange, WindowCommand, WindowRef, WindowState, WorkspaceRef,
 };
 
 use transom_ipc::Turn;
@@ -226,6 +226,20 @@ fn action_text(action: &Action, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             FloatCommand::Set(Switch::On) => "Let the window float",
             FloatCommand::Set(Switch::Off) => "Tile the window",
             FloatCommand::Set(Switch::Toggle) => "Let the window float or tile it",
+            FloatCommand::Push(_) => "Move the window to the next edge",
+            FloatCommand::ResizeBy { .. } | FloatCommand::StretchToEdge(_) => {
+                "Move an edge of the window"
+            }
+            FloatCommand::Snap(part) => match part {
+                Part::Left => "Put the window in the left half",
+                Part::Right => "Put the window in the right half",
+                Part::Upper => "Put the window in the upper half",
+                Part::Lower => "Put the window in the lower half",
+                Part::UpperLeft => "Put the window in the upper left quarter",
+                Part::UpperRight => "Put the window in the upper right quarter",
+                Part::LowerLeft => "Put the window in the lower left quarter",
+                Part::LowerRight => "Put the window in the lower right quarter",
+            },
             FloatCommand::Raise => "Raise the window",
             FloatCommand::Lower => "Lower the window",
             _ => "Place the floating window",

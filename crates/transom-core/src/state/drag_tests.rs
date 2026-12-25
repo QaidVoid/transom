@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
-    Action, FloatCommand, LayoutKind, Limits, NewOutput, NewWindow, OutputIdentity, Size, Switch,
-    WindowState, WorkspaceRef,
+    Action, FloatCommand, FloatingSettings, LayoutKind, Limits, NewOutput, NewWindow,
+    OutputIdentity, Settings, Size, Switch, WindowState, WorkspaceRef,
     input::Input,
-    state::tests::{Desk, number},
+    state::tests::{Desk, number, settings},
 };
 
 const SMALL: Size = Size {
@@ -90,8 +90,8 @@ fn a_floating_window_dropped_on_another_output_stays_below_the_pointer() {
     let (mut desk, [left, right]) = two_outputs(LayoutKind::Scroller);
     let window = desk.float_at(1500, 300);
     desk.take(window, DragKind::Move, at(1510, 310));
-    desk.apply(Input::DragMoved(at(1930, 400)));
-    let hand = Rect::new(1920, 390, 300, 200);
+    desk.apply(Input::DragMoved(at(1960, 400)));
+    let hand = Rect::new(1950, 390, 300, 200);
     assert_eq!(desk.state.in_hand().unwrap().rect, hand);
     assert_eq!(desk.at(window), desk.shown_on(left));
     desk.apply(Input::DragEnded);
@@ -347,10 +347,14 @@ fn a_tile_that_is_dropped_on_a_floating_workspace_floats_below_the_pointer() {
     let window = desk.open();
     desk.take(window, DragKind::Move, at(480, 540));
     desk.apply(Input::DragMoved(at(2800, 500)));
-    assert_eq!(desk.state.landing(), None);
+    let landing = desk.state.landing().unwrap();
+    assert_eq!(
+        (landing.output, landing.rect.center()),
+        (right, at(2800, 500))
+    );
     desk.apply(Input::DragEnded);
     assert_eq!(desk.at(window), desk.shown_on(right));
-    assert_eq!(desk.rect(window).center(), at(2800, 500));
+    assert_eq!(desk.rect(window), landing.rect);
 }
 
 #[test]
@@ -428,4 +432,203 @@ fn what_is_not_in_view_or_fills_everything_cannot_be_dragged() {
     assert!(refused(&mut desk, window, DragKind::Resize(None)));
     desk.set(window, WindowState::Fullscreen, Switch::On);
     assert!(refused(&mut desk, window, DragKind::Move));
+}
+
+impl Desk {
+    fn hand(&self) -> Rect {
+        self.state.in_hand().unwrap().rect
+    }
+
+    fn lands_at(&self) -> Option<Rect> {
+        self.state.landing().map(|landing| landing.rect)
+    }
+
+    fn space_out(&mut self) {
+        let mut settings = settings(&[]);
+        (settings.gaps.inner, settings.gaps.outer) = (8, 8);
+        self.apply(Input::Configured(settings));
+    }
+
+    fn with_floating(&mut self, floating: FloatingSettings) {
+        let settings = Settings {
+            floating,
+            ..settings(&[])
+        };
+        self.apply(Input::Configured(settings));
+    }
+
+    fn snap(&mut self, window: WindowId, part: Part) {
+        self.act(Action::Float {
+            window: Some(window),
+            command: FloatCommand::Snap(part),
+        });
+    }
+}
+
+#[test]
+fn a_window_that_is_moved_sticks_to_edges_that_are_close() {
+    let (mut desk, _) = two_outputs(LayoutKind::Scroller);
+    desk.space_out();
+    let window = desk.float_at(500, 500);
+    desk.float_at(1000, 500);
+    desk.take(window, DragKind::Move, at(600, 600));
+    for (to, left, top) in [
+        ((790, 640), 692, 540),
+        ((779, 640), 679, 540),
+        ((1410, 640), 1308, 540),
+        ((1110, 805), 1000, 708),
+        ((120, 109), 8, 8),
+        ((800, 1000), 700, 900),
+        ((800, 965), 700, 872),
+    ] {
+        desk.apply(Input::DragMoved(at(to.0, to.1)));
+        assert_eq!(
+            (desk.hand().left(), desk.hand().top()),
+            (left, top),
+            "{to:?}"
+        );
+        assert_eq!(desk.lands_at(), None);
+    }
+    desk.apply(Input::DragMoved(at(790, 640)));
+    desk.apply(Input::DragHandled(Handling::Free));
+    assert_eq!(desk.hand().left(), 690);
+    desk.apply(Input::DragHandled(Handling::Usual));
+    let hand = desk.hand();
+    desk.apply(Input::DragEnded);
+    assert_eq!(desk.rect(window), hand);
+}
+
+#[test]
+fn an_edge_that_is_dragged_sticks_and_the_others_stay() {
+    let (mut desk, _) = two_outputs(LayoutKind::Scroller);
+    desk.space_out();
+    let window = desk.float_at(500, 500);
+    desk.float_at(1000, 505);
+    let kind = DragKind::Resize(Some([Grip::End, Grip::None]));
+    desk.take(window, kind, at(800, 600));
+    desk.apply(Input::DragMoved(at(985, 600)));
+    assert_eq!(desk.rect(window), Rect::new(500, 500, 492, 200));
+    desk.apply(Input::DragHandled(Handling::Free));
+    assert_eq!(desk.rect(window), Rect::new(500, 500, 485, 200));
+}
+
+#[test]
+fn a_window_dropped_at_an_edge_gets_the_part_that_was_shown() {
+    let (mut desk, [_, right]) = two_outputs(LayoutKind::Scroller);
+    let window = desk.float_at(500, 500);
+    let usable = Rect::new(1920, 40, 1920, 1040);
+    desk.apply(Input::OutputChanged {
+        output: right,
+        area: Rect::new(1920, 0, 1920, 1080),
+        usable,
+    });
+    for to in [at(1925, 500), at(3839, 1070), at(2500, 1079), at(2500, 3)] {
+        let from = desk.rect(window).center();
+        desk.take(window, DragKind::Move, from);
+        desk.apply(Input::DragMoved(at(2700, 300)));
+        assert_eq!(desk.hand().size(), SMALL);
+        assert_eq!(desk.lands_at(), None);
+        desk.apply(Input::DragMoved(to));
+        let landing = desk.lands_at().unwrap();
+        assert!(landing.overlaps(usable) && landing.top() >= 40);
+        desk.apply(Input::DragEnded);
+        assert_eq!(desk.rect(window), landing);
+        assert_eq!(desk.at(window), desk.shown_on(right));
+    }
+    assert!(desk.state.window(window).unwrap().is_maximized);
+
+    desk.take(window, DragKind::Move, at(2500, 500));
+    desk.apply(Input::DragMoved(at(1925, 500)));
+    desk.apply(Input::DragHandled(Handling::Free));
+    assert_eq!(desk.lands_at(), None);
+}
+
+#[test]
+fn a_window_in_a_half_gives_way_when_it_is_only_touched() {
+    let (mut desk, _) = two_outputs(LayoutKind::Scroller);
+    let window = desk.float_at(500, 500);
+    desk.snap(window, Part::Left);
+    let half = desk.rect(window);
+    desk.drag(window, DragKind::Move, at(300, 300), at(310, 305));
+    assert_eq!(desk.rect(window), half);
+
+    let kind = DragKind::Resize(Some([Grip::End, Grip::None]));
+    desk.drag(
+        window,
+        kind,
+        at(half.right(), 300),
+        at(half.right() - 200, 300),
+    );
+    assert_eq!(desk.rect(window).size().width, half.width() - 200);
+    assert_eq!(desk.rect(window).size().height, half.height());
+    assert_eq!(desk.rect(window).left(), half.left());
+}
+
+#[test]
+fn a_held_key_turns_a_tile_into_a_floating_window_and_back() {
+    let (mut desk, [_, right]) = two_outputs(LayoutKind::Tile);
+    let tiles = [(); 3].map(|()| desk.open());
+    let before = desk.tiles(desk.state.current_workspace());
+    let window = tiles[1];
+    let from = desk.rect(window).center();
+    desk.take(window, DragKind::Move, from);
+    desk.apply(Input::DragMoved(at(2500, 500)));
+    desk.apply(Input::DragHandled(Handling::Switch));
+    let landing = desk.lands_at().unwrap();
+    desk.apply(Input::DragEnded);
+    assert!(desk.state.window(window).unwrap().is_floating);
+    assert_eq!(
+        (desk.at(window), desk.rect(window)),
+        (desk.shown_on(right), landing)
+    );
+
+    let target = before.iter().find(|(tile, ..)| *tile == window).unwrap();
+    desk.take(window, DragKind::Move, desk.rect(window).center());
+    desk.apply(Input::DragHandled(Handling::Switch));
+    desk.apply(Input::DragMoved(at(target.1 + 300, target.2 + 400)));
+    let landing = desk.lands_at().unwrap();
+    desk.apply(Input::DragEnded);
+    assert!(!desk.state.window(window).unwrap().is_floating);
+    assert_eq!(desk.rect(window), landing);
+    assert_eq!(desk.tiles(desk.at(window)).len(), 3);
+}
+
+#[test]
+fn a_tile_floats_after_a_drag_when_the_user_wants_that() {
+    let (mut desk, _) = two_outputs(LayoutKind::Scroller);
+    desk.with_floating(FloatingSettings {
+        drag_out: true,
+        ..FloatingSettings::default()
+    });
+    let [first, second] = [desk.open(), desk.open()];
+    desk.drag(
+        first,
+        DragKind::Move,
+        desk.rect(first).center(),
+        at(1000, 600),
+    );
+    assert!(desk.state.window(first).unwrap().is_floating);
+    assert_eq!(desk.rect(first).center(), at(1000, 600));
+
+    desk.act(Action::FocusWindow(crate::WindowRef::Id(second)));
+    desk.take(second, DragKind::Move, desk.rect(second).center());
+    desk.apply(Input::DragHandled(Handling::Switch));
+    desk.apply(Input::DragMoved(at(2500, 500)));
+    desk.apply(Input::DragEnded);
+    assert!(!desk.state.window(second).unwrap().is_floating);
+}
+
+#[test]
+fn a_window_that_never_was_a_tile_gets_the_place_that_was_shown() {
+    let (mut desk, _) = two_outputs(LayoutKind::Tile);
+    let tiles = [desk.open(), desk.open()];
+    let window = desk.float_at(500, 500);
+    desk.take(window, DragKind::Move, at(600, 600));
+    desk.apply(Input::DragHandled(Handling::Switch));
+    let over = desk.rect(tiles[1]);
+    desk.apply(Input::DragMoved(at(over.center().x, over.top() + 50)));
+    let landing = desk.lands_at().unwrap();
+    desk.apply(Input::DragEnded);
+    assert_eq!(desk.rect(window), landing);
+    assert!(desk.rect(window).bottom() <= desk.rect(tiles[1]).top());
 }

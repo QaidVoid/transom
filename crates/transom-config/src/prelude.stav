@@ -560,6 +560,17 @@ struct Floating {
   remember: Bool = true
   ## When a window comes to the front.
   raise:    Raising = on_click
+  ## From how far away the edges of outputs and of other floating windows
+  ## attract one that you move or resize with the mouse, in logical pixels. A
+  ## window that you drop this close to the left or right edge of an output gets
+  ## that half, or a quarter near a corner. At the upper edge it is maximized,
+  ## and at the lower one it gets the lower half. Shift turns that off while you
+  ## hold it. With 0, it never happens.
+  snap:     Int where 0..=500 = 12
+  ## Whether a tiled window floats after you moved it with the mouse. Ctrl does
+  ## the opposite while you hold it. A floating window that you drop with Ctrl
+  ## becomes a tiled one.
+  drag_out: Bool = false
 }
 
 ## Where a floating window opens. `free` is where it covers the least, and
@@ -584,6 +595,17 @@ struct Tile {
 }
 
 type Direction = left | right | up | down
+
+## A half or a quarter of the space that panels leave free.
+type ScreenPart =
+  | left
+  | right
+  | upper
+  | lower
+  | upper_left
+  | upper_right
+  | lower_left
+  | lower_right
 
 ## A length, as a part of the space or in logical pixels.
 type Length =
@@ -729,6 +751,17 @@ type Action =
   | place(x: Anchor, y: Anchor, size: Option<FloatSize> = none)
   ## Moves a floating window to the right and down.
   | move_by(right: Int where -65535..=65535, down: Int where -65535..=65535)
+  ## Moves a floating window to the next edge of another one or of the space.
+  | push(direction: Direction)
+  ## Moves one edge of a floating window outwards, or inwards with a negative
+  ## number.
+  | stretch(direction: Direction, pixels: Int where -65535..=65535)
+  ## Moves one edge of a floating window to the next edge of another one or of
+  ## the space.
+  | stretch_to_edge(direction: Direction)
+  ## Gives a floating window a half or a quarter of the space. The same action
+  ## again brings it back to its earlier place.
+  | snap(to: ScreenPart)
   ## Puts the window above the other floating ones.
   | raise
   ## Puts the window below the other floating ones.

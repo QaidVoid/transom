@@ -149,7 +149,12 @@ impl Command {
                     | WindowCommand::Width(Change::By(_))
                     | WindowCommand::Height(Change::By(_))
             ),
-            Action::Float { command, .. } => matches!(command, FloatCommand::MoveBy(_)),
+            Action::Float { command, .. } => {
+                matches!(
+                    command,
+                    FloatCommand::MoveBy(_) | FloatCommand::ResizeBy { .. }
+                )
+            }
             _ => false,
         }
     }

@@ -6,9 +6,10 @@ use std::{
 
 use transom_core::{
     Action, ActionKind, Anchor, Centering, Change, Direction, DragKind, FixedWorkspace,
-    FloatCommand, FloatingPlace, FloatingSettings, Gaps, LayoutKind, Length, MAX_WORKSPACE_NUMBER,
-    OutputIdentity, OutputRef, PinTo, Point, Raise, ScrollerSettings, Settings, Spot, Step, Switch,
-    TileSettings, ViewChange, WindowCommand, WindowRef, WindowState, WorkspaceRef,
+    FloatCommand, FloatingPlace, FloatingSettings, Gaps, Grip, LayoutKind, Length,
+    MAX_WORKSPACE_NUMBER, OutputIdentity, OutputRef, Part, PinTo, Point, Raise, ScrollerSettings,
+    Settings, Spot, Step, Switch, TileSettings, ViewChange, WindowCommand, WindowRef, WindowState,
+    WorkspaceRef,
 };
 
 use super::*;
@@ -93,7 +94,7 @@ fn every_setting_reaches_the_model() {
             center_single = true
           }
           tile { side = up, share = 0.6, masters = 2, new_is_master = true }
-          floating { place = pointer, remember = false, raise = on_focus }
+          floating { place = pointer, remember = false, raise = on_focus, snap = 20, drag_out = true }
         }
 
         gpu { render = "/dev/dri/card7", ignored = ["/dev/dri/card8"] }
@@ -192,6 +193,8 @@ fn every_setting_reaches_the_model() {
                 place: FloatingPlace::Pointer,
                 remember: false,
                 raise: Raise::OnFocus,
+                snap: 20,
+                drag_out: true,
             },
         },
         border: 3,
@@ -607,6 +610,23 @@ fn actions() -> Vec<(&'static str, Action)> {
         (
             "move_by(right = 10, down = -20)",
             float(FloatCommand::MoveBy(Point { x: 10, y: -20 })),
+        ),
+        ("push(left)", float(FloatCommand::Push(Direction::Left))),
+        (
+            "stretch(up, 30)",
+            float(FloatCommand::ResizeBy {
+                x: Grip::None,
+                y: Grip::Start,
+                by: Point { x: 0, y: -30 },
+            }),
+        ),
+        (
+            "stretch_to_edge(down)",
+            float(FloatCommand::StretchToEdge(Direction::Down)),
+        ),
+        (
+            "snap(upper_left)",
+            float(FloatCommand::Snap(Part::UpperLeft)),
         ),
         ("raise", float(FloatCommand::Raise)),
         ("lower", float(FloatCommand::Lower)),

@@ -4,12 +4,13 @@ use std::{collections::BTreeSet, iter};
 
 use super::{State, Window, workspaces::Target};
 use crate::{
-    floating::{FloatCommand, dragged, within_reach},
-    geometry::{Direction, Point, Rect},
+    floating::{FloatCommand, Grip, Spot, dragged, within_reach},
+    geometry::{Axis, Direction, Point, Rect},
     id::{WindowId, WorkspaceId},
     input::{Changes, NewWindow, Origin, Refusal, Switch, WindowState},
     layout::{Group, Layout, Length, Target as Place, WindowCommand},
     permission::Allowed,
+    snap::Lines,
 };
 
 /// How far a floating window moves in one step.
@@ -63,6 +64,7 @@ impl State {
             urgent: None,
             is_floating: false,
             spot: new.spot,
+            part: None,
             is_maximized: new.is_maximized,
             is_fullscreen: new.is_fullscreen,
             is_minimized: false,
@@ -358,9 +360,27 @@ impl State {
                 self.window_mut(id).has_own_placement = true;
                 self.set_floating(id, switch.apply(is_floating));
             }
-            FloatCommand::Place(spot) => self.window_mut(id).spot = Some(spot),
+            FloatCommand::Place(spot) => {
+                let window = self.window_mut(id);
+                (window.spot, window.part) = (Some(spot), None);
+            }
+            FloatCommand::Snap(part) if is_floating && !window.is_fullscreen => {
+                let is_there = window.part == Some(part) && !window.is_maximized;
+                let part = (!is_there).then_some(part);
+                let window = self.window_mut(id);
+                (window.part, window.is_maximized) = (part, false);
+            }
+            FloatCommand::Push(direction) if can_move => {
+                let by = self.way_to_edge(id, area, direction);
+                return self.float(id, FloatCommand::MoveBy(by), changes);
+            }
+            FloatCommand::StretchToEdge(direction) if can_move => {
+                let by = self.way_to_edge(id, area, direction);
+                let [x, y] = edge(direction);
+                return self.float(id, FloatCommand::ResizeBy { x, y, by }, changes);
+            }
             FloatCommand::MoveBy(by) if can_move => {
-                let old = self.floating_rect(id, area);
+                let old = self.loosened(id, area);
                 let at = Point {
                     x: old.left().saturating_add(by.x),
                     y: old.top().saturating_add(by.y),
@@ -369,6 +389,7 @@ impl State {
             }
             FloatCommand::ResizeBy { x, y, by } if can_move => {
                 let old = self.floating_rect(id, area);
+                self.window_mut(id).part = None;
                 let new = dragged(old, [x, y], by, self.windows[&id].limits);
                 self.window_mut(id).grips = [x, y];
                 self.move_floating(id, old, new, area);
@@ -453,6 +474,37 @@ impl State {
         window.spot = Some(spot);
     }
 
+    /// Takes a window out of its part of the space, and returns the rectangle
+    /// with its earlier size and the same corner.
+    fn loosened(&mut self, id: WindowId, area: Rect) -> Rect {
+        let part = self.floating_rect(id, area);
+        if self.window_mut(id).part.take().is_none() {
+            return part;
+        }
+        let own = self.floating_rect(id, area);
+        let there = Rect::new(part.left(), part.top(), own.width(), own.height());
+        self.move_floating(id, own, there, area);
+        there
+    }
+
+    /// How far it is from a window to the next edge on one side.
+    fn way_to_edge(&self, id: WindowId, area: Rect, direction: Direction) -> Point {
+        let others = self.attractors(self.windows[&id].at, id);
+        let lines = self.lines(area, &others);
+        let rect = self.floating_rect(id, area);
+        let [x, y] = edge(direction);
+        Point {
+            x: lines.next(rect, Axis::Horizontal, x),
+            y: lines.next(rect, Axis::Vertical, y),
+        }
+    }
+
+    /// What attracts the edges of floating windows.
+    pub(super) fn lines<'a>(&self, area: Rect, others: &'a [Rect]) -> Lines<'a> {
+        let (area, gap) = self.settings.gaps.apply(area, 2);
+        Lines { area, gap, others }
+    }
+
     /// What the commands for tiles do with a floating window.
     pub(super) fn change_floating(
         &mut self,
@@ -464,6 +516,10 @@ impl State {
         let rect = self.floating_rect(id, area);
         let mut spot = self.windows[&id].spot.unwrap_or_default();
         let now = (Length::Pixels(rect.width()), Length::Pixels(rect.height()));
+        if self.windows[&id].part.is_some() {
+            spot = spot.moved_to(rect, area);
+            spot.size = Some(now);
+        }
         let (width, height) = spot.size.unwrap_or(now);
         match command {
             WindowCommand::Width(change) => {
@@ -474,7 +530,13 @@ impl State {
                 let height = change.apply(Some(height), rect.height(), area.height(), 0);
                 spot.size = Some((width, height));
             }
-            WindowCommand::Center => (spot.x, spot.y) = Default::default(),
+            WindowCommand::Center => {
+                let own = self.windows[&id].spot.unwrap_or_default();
+                spot = Spot {
+                    size: own.size,
+                    ..Spot::default()
+                };
+            }
             WindowCommand::Move { direction, .. } => {
                 let (x, y) = match direction {
                     Direction::Left => (-STEP, 0),
@@ -508,5 +570,15 @@ impl State {
         self.windows
             .get_mut(&id)
             .expect("the window is open while something refers to it")
+    }
+}
+
+/// The edge of a window on one side.
+fn edge(direction: Direction) -> [Grip; 2] {
+    match direction {
+        Direction::Left => [Grip::Start, Grip::None],
+        Direction::Right => [Grip::End, Grip::None],
+        Direction::Up => [Grip::None, Grip::Start],
+        Direction::Down => [Grip::None, Grip::End],
     }
 }

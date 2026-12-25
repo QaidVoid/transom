@@ -31,7 +31,7 @@ const OUTPUT: VirtualOutput = VirtualOutput {
     refresh: 100_000,
 };
 
-const SETTINGS: &str = "layout { border = 2, gaps { inner = 0, outer = 0 }, tile { share = 0.5 } }\n\
+const SETTINGS: &str = "layout { border = 2, gaps { inner = 0, outer = 0 }, tile { share = 0.5 }, floating { snap = 0 } }\n\
                         binds.\"Mod+MouseLeft\" = drag_to_move\n\
                         binds.\"Mod+MouseRight\" = drag_to_resize\n";
 

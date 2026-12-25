@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use arbitrary::{Result, Unstructured};
 use transom_core::{
     Action, Anchor, Axis, Centering, Change, Direction, DragKind, FixedWorkspace, FloatCommand,
-    FloatingPlace, FloatingSettings, Gaps, Grip, Input, LayoutKind, Length, Limits, NewOutput,
-    NewWindow, Origin, OutputId, OutputIdentity, OutputRef, Permissions, Pin, PinTo, Placement,
-    Plan, Point, Raise, Rect, ScrollerSettings, Settings, Size, Spot, State, Step, Switch,
-    TileSettings, ViewChange, Window, WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId,
-    WorkspaceRef,
+    FloatingPlace, FloatingSettings, Gaps, Grip, Handling, Input, LayoutKind, Length, Limits,
+    NewOutput, NewWindow, Origin, OutputId, OutputIdentity, OutputRef, Part, Permissions, Pin,
+    PinTo, Placement, Plan, Point, Raise, Rect, ScrollerSettings, Settings, Size, Spot, State,
+    Step, Switch, TileSettings, ViewChange, Window, WindowCommand, WindowId, WindowRef,
+    WindowState, WorkspaceId, WorkspaceRef,
 };
 
 /// The furthest that a window can be from the middle.
@@ -365,7 +365,7 @@ impl Desk {
         });
         let is_placed = shown.placement(id).is_some() && is_near;
         let is_tile = is_placed && is_plain && !window.is_floating;
-        let floats = is_placed && is_plain && window.is_floating;
+        let floats = is_placed && is_plain && window.is_floating && window.part.is_none();
         let is_own = window.parent.is_none() && window.pin.is_none() && window.scratchpad.is_none();
         let in_scroller = is_tile && layout == Some(LayoutKind::Scroller);
         let left = shown.placement(id).map(|placement| placement.rect.left());
@@ -516,6 +516,13 @@ impl Desk {
                     let is = |rect: Rect| ((rect.left(), rect.top()), rect.width(), rect.height());
                     before.map(grown) == after.map(is)
                 },
+            },
+            Pair {
+                name: "snap",
+                first: float(FloatCommand::Snap(Part::LowerRight)),
+                second: vec![float(FloatCommand::Snap(Part::LowerRight))],
+                is_possible: floats,
+                had_effect: always,
             },
             Pair {
                 name: "width",
@@ -711,6 +718,8 @@ fn settings(bytes: Bytes) -> Result<Settings> {
             ])?,
             remember: bytes.ratio(3, 4)?,
             raise: *bytes.choose(&[Raise::Never, Raise::OnClick, Raise::OnFocus])?,
+            snap: *bytes.choose(&[0, 12, 12, 100, i32::MAX, -1])?,
+            drag_out: bytes.ratio(1, 4)?,
         },
     })
 }
@@ -745,13 +754,27 @@ fn window_command(bytes: Bytes) -> Result<WindowCommand> {
     })
 }
 
+const PARTS: [Part; 8] = [
+    Part::Left,
+    Part::Right,
+    Part::Upper,
+    Part::Lower,
+    Part::UpperLeft,
+    Part::UpperRight,
+    Part::LowerLeft,
+    Part::LowerRight,
+];
+
 fn float_command(bytes: Bytes) -> Result<FloatCommand> {
     let by = Point {
         x: number(bytes)?,
         y: number(bytes)?,
     };
     let grips = [Grip::None, Grip::Start, Grip::End];
-    Ok(match bytes.int_in_range(0..=6)? {
+    Ok(match bytes.int_in_range(0..=9)? {
+        7 => FloatCommand::Snap(*bytes.choose(&PARTS)?),
+        8 => FloatCommand::Push(direction(bytes)?),
+        9 => FloatCommand::StretchToEdge(direction(bytes)?),
         0 | 1 => FloatCommand::Set(switch(bytes)?),
         2 => FloatCommand::Place(spot(bytes)?),
         3 => FloatCommand::MoveBy(by),
@@ -809,8 +832,13 @@ impl Desk {
         let window = self.some_window(bytes)?;
         let output = self.some_output(bytes)?;
         if self.state.drag().is_some() && bytes.ratio(1, 2)? {
-            return Ok(match bytes.int_in_range(0..=3)? {
+            return Ok(match bytes.int_in_range(0..=4)? {
                 0 => Input::DragEnded,
+                1 => Input::DragHandled(*bytes.choose(&[
+                    Handling::Usual,
+                    Handling::Free,
+                    Handling::Switch,
+                ])?),
                 _ => Input::DragMoved(point(bytes)?),
             });
         }
@@ -962,7 +990,8 @@ impl Desk {
         if let (Some(hand), Some((_, output))) = (there.in_hand(), output) {
             assert_eq!(output.shown(), Some(taken.at), "it is somewhere else");
             let dropped = place(&after).map(Rect::size) == Some(hand.rect.size());
-            if dropped && is_within(hand.rect, output.usable) {
+            let lands = there.landing().is_some();
+            if dropped && !lands && is_within(hand.rect, output.usable) {
                 assert_eq!(place(&after), Some(hand.rect), "it left the pointer");
             }
         }

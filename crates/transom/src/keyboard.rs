@@ -144,6 +144,11 @@ impl Keyboard {
         }
     }
 
+    pub(crate) fn shift_and_ctrl(&self) -> [bool; 2] {
+        let modifiers = self.modifiers_for_pointer(false);
+        [modifiers.shift, modifiers.ctrl]
+    }
+
     /// The number of the active layout, and the active mode of binds.
     pub(crate) fn present(&self) -> (usize, Option<&str>) {
         (self.layout(), self.matcher.mode())
@@ -437,6 +442,7 @@ impl State {
         }
         self.focus_keyboard();
         self.tell_modifiers();
+        self.handle_drag();
     }
 
     /// Hides the list of binds because a key goes down. When that key is no
