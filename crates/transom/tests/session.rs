@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit};
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     globals::{GlobalListContents, registry_queue_init},
@@ -295,6 +295,26 @@ fn programs_keep_the_usual_precision_of_timers() {
     let script = write_to(&home, "a", "$(cat /proc/self/timerslack_ns)");
     let _session = home.start(&["--", "sh", "-c", &script]);
     assert_eq!(home.line("a"), usual.trim());
+}
+
+#[test]
+fn only_the_compositor_may_have_many_files_open() {
+    let usual = Rlimit {
+        current: Some(1_000),
+        ..getrlimit(Resource::Nofile)
+    };
+    setrlimit(Resource::Nofile, usual).expect("the limit can be lower");
+    let home = Home::new("files");
+    let script = write_to(&home, "a", "$(ulimit -Sn)");
+    let session = home.start(&["--", "sh", "-c", &script]);
+    assert_eq!(home.line("a"), "1000");
+    let limits = fs::read_to_string(format!("/proc/{}/limits", session.0.id()));
+    let limits = limits.expect("the program is running");
+    let line = limits
+        .lines()
+        .find(|line| line.starts_with("Max open files"));
+    let mut words = line.expect("the kernel tells").split_whitespace().skip(3);
+    assert_eq!(words.next(), words.next());
 }
 
 #[test]

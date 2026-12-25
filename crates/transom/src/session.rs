@@ -115,6 +115,7 @@ pub enum Error {
 /// Fails when something is missing that a session cannot do without.
 pub fn run(options: Options) -> Result<(), Error> {
     programs::wake_on_time(true)?;
+    let files = programs::allow_many_files()?;
     let mut event_loop: EventLoop<'static, Compositor> = EventLoop::try_new()?;
     let handle = event_loop.handle();
     let stop = event_loop.get_signal();
@@ -156,7 +157,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         compositor.dispatch(now())?;
         Ok(PostAction::Continue)
     })?;
-    let programs = Rc::new(RefCell::new(Programs::new(name, handle.clone())));
+    let programs = Rc::new(RefCell::new(Programs::new(name, files, handle.clone())));
     load_config(&handle, options.config, programs.clone(), options.command)?;
 
     let mut alarm = Alarm { handle, set: None };

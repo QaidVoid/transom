@@ -8,13 +8,13 @@ use std::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 use calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
 use rustix::{
-    io::{FdFlags, fcntl_setfd},
-    process::{Pid, PidfdFlags, pidfd_open},
+    io::{Errno, FdFlags, fcntl_setfd},
+    process::{Pid, PidfdFlags, Resource, Rlimit, getrlimit, pidfd_open, prlimit, setrlimit},
     thread::set_current_timer_slack,
 };
 use tracing::{info, warn};
@@ -29,17 +29,24 @@ pub(crate) struct Programs {
     environment: BTreeMap<String, String>,
     /// The programs of the configuration, by name.
     named: BTreeMap<String, Program>,
+    /// How many files each may have open.
+    files: Rlimit,
     event_loop: LoopHandle<'static, Compositor>,
 }
 
 impl Programs {
-    /// `socket` is the name of the compositor's socket. There are no programs
-    /// with a name yet.
-    pub(crate) fn new(socket: String, event_loop: LoopHandle<'static, Compositor>) -> Self {
+    /// `socket` is the name of the compositor's socket, and `files` says how many
+    /// files each program may have open. There are no programs with a name yet.
+    pub(crate) fn new(
+        socket: String,
+        files: Rlimit,
+        event_loop: LoopHandle<'static, Compositor>,
+    ) -> Self {
         Self {
             socket,
             environment: BTreeMap::new(),
             named: BTreeMap::new(),
+            files,
             event_loop,
         }
     }
@@ -132,10 +139,7 @@ impl Programs {
             fcntl_setfd(connection, FdFlags::empty())?;
             command.env("WAYLAND_SOCKET", connection.as_raw_fd().to_string());
         }
-        wake_on_time(false)?;
-        let child = command.spawn();
-        wake_on_time(true)?;
-        let mut child = child?;
+        let mut child = self.start_as_usual(&mut command)?;
         let pid = child.id();
         let process = Pid::from_child(&child);
         compositor.started(process);
@@ -151,6 +155,25 @@ impl Programs {
             .map_err(io::Error::other)?;
         Ok(pid)
     }
+
+    /// Starts a program without what the compositor has beyond the usual. When
+    /// the compositor itself has more files open than that, it cannot start
+    /// anything in this way, so the limit of the program changes just after.
+    fn start_as_usual(&self, command: &mut Command) -> io::Result<Child> {
+        wake_on_time(false)?;
+        setrlimit(Resource::Nofile, self.files)?;
+        let mut child = command.spawn();
+        allow_many_files()?;
+        let is_full = |error: &io::Error| error.raw_os_error() == Some(Errno::MFILE.raw_os_error());
+        if child.as_ref().is_err_and(is_full) {
+            child = command.spawn().and_then(|child| {
+                prlimit(Some(Pid::from_child(&child)), Resource::Nofile, self.files)?;
+                Ok(child)
+            });
+        }
+        wake_on_time(true)?;
+        child
+    }
 }
 
 /// Makes a connection that only the program with this name uses, and returns the
@@ -159,6 +182,19 @@ fn connection(compositor: &mut Compositor, name: &str) -> io::Result<UnixStream>
     let (ours, theirs) = UnixStream::pair()?;
     compositor.connect(ours, Source::Program(name.to_owned()))?;
     Ok(theirs)
+}
+
+/// Lets this process have as many files open as the system allows, because every
+/// client needs some of them. Returns the limit from before, which is the right
+/// one for other programs. Some of them do not work with a higher one.
+pub(crate) fn allow_many_files() -> io::Result<Rlimit> {
+    let usual = getrlimit(Resource::Nofile);
+    let most = Rlimit {
+        current: usual.maximum,
+        maximum: usual.maximum,
+    };
+    setrlimit(Resource::Nofile, most)?;
+    Ok(usual)
 }
 
 /// Whether timers of the calling thread fire without the delay of about 50 us
