@@ -9,9 +9,15 @@ use transom::session::{self, Options, Show};
 
 const HELP: &str = "\
 Usage: transom [OPTIONS] [-- PROGRAM [ARGUMENTS]]
+       transom check [FILE]
+       transom interface
 
 Runs a Wayland session, and PROGRAM in it. From a terminal it uses the monitors
 of this machine, and otherwise a window of the present session.
+
+Commands:
+  check              Looks for mistakes in the configuration, or in FILE
+  interface          Prints what an editor needs to know about the settings
 
 Options:
   -c, --config FILE      Reads the configuration from FILE
@@ -43,8 +49,15 @@ fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Er
         false => Show::OnMonitors,
     };
     let (mut config, mut limit, mut panic) = (None, None, None);
+    let mut is_first = true;
     while let Some(argument) = arguments.next() {
+        let is_command = std::mem::replace(&mut is_first, false);
         match argument.to_str() {
+            Some("check") if is_command => return check(arguments),
+            Some("interface") if is_command => {
+                no_more(arguments)?;
+                return Ok(io::stdout().write_all(transom_config::interface().as_bytes())?);
+            }
             Some("-c" | "--config") => {
                 let path = arguments.next().ok_or("`--config` needs a file")?;
                 config = Some(PathBuf::from(path));
@@ -70,6 +83,7 @@ fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Er
     if let Some(path) = config.as_ref().filter(|path| !path.exists()) {
         return Err(format!("there is no file {}", path.display()).into());
     }
+    let is_usual = config.is_none();
     session::run(Options {
         show,
         limit,
@@ -77,14 +91,40 @@ fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Er
         runtime: directory("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?,
         state: user_directory("XDG_STATE_HOME", ".local/state")?.join("transom"),
         config: match config {
-            Some(path) => Some(path),
-            None => {
-                Some(user_directory("XDG_CONFIG_HOME", ".config")?.join("transom/transom.stav"))
-            }
+            Some(path) => path,
+            None => usual_config()?,
         },
+        create_config: is_usual,
         command,
     })?;
     Ok(())
+}
+
+/// Looks for mistakes in the configuration.
+fn check(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let path = match arguments.next() {
+        Some(path) => PathBuf::from(path),
+        None => usual_config()?,
+    };
+    no_more(arguments)?;
+    if !path.exists() {
+        return Err(format!("there is no file {}", path.display()).into());
+    }
+    transom_config::load(&path).map_err(|error| format!("there are mistakes\n{error}"))?;
+    writeln!(io::stdout(), "{} has no mistakes", path.display())?;
+    Ok(())
+}
+
+fn no_more(mut arguments: impl Iterator<Item = OsString>) -> Result<(), String> {
+    match arguments.next() {
+        Some(argument) => Err(format!("{argument:?} is too much, see `transom --help`")),
+        None => Ok(()),
+    }
+}
+
+/// Where the configuration is when nobody says something else.
+fn usual_config() -> Result<PathBuf, String> {
+    Ok(user_directory("XDG_CONFIG_HOME", ".config")?.join("transom/transom.stav"))
 }
 
 fn seconds(argument: Option<OsString>) -> Result<Duration, &'static str> {

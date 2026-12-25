@@ -10,6 +10,9 @@ use stav_caps::DiskLoader;
 
 use crate::{config::Config, schema::Source};
 
+/// The name of the type of all settings.
+const ROOT: &str = "Config";
+
 const PRELUDE: &str = include_str!("prelude.stav");
 
 /// The largest file of a configuration, in bytes.
@@ -168,14 +171,31 @@ impl<F: Fn(&Path)> Loader for Visiting<F> {
     }
 }
 
-fn evaluate(loader: impl Loader + 'static, entry: &Path) -> Result<Config, Invalid> {
+/// Describes the settings for tools that check Stav, such as its language
+/// server.
+///
+/// # Panics
+///
+/// Panics when the settings of Transom themselves are broken.
+pub fn interface() -> String {
+    host(MemoryLoader::new())
+        .interface(&RootSpec::new(ROOT, Vec::new(), Vec::new()))
+        .unwrap_or_else(|error| panic!("the settings cannot be described: {error}"))
+}
+
+fn host(loader: impl Loader + 'static) -> Host {
     let mut host = Host::new(loader);
     host.max_source_len = MAX_FILE;
     host.prelude
         .push(stav::Source::new("transom/prelude.stav", PRELUDE));
+    host
+}
+
+pub(crate) fn evaluate(loader: impl Loader + 'static, entry: &Path) -> Result<Config, Invalid> {
+    let host = host(loader);
     let directory = entry.parent().unwrap_or(Path::new(""));
     let root = RootSpec::new(
-        "Config",
+        ROOT,
         vec![entry.to_owned()],
         vec![ImportRoot::new(directory)],
     );

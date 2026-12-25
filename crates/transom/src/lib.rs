@@ -47,6 +47,7 @@ mod schedule;
 mod screen;
 pub mod session;
 mod socket;
+mod starter;
 mod suggestions;
 mod surface;
 mod switching;

@@ -1,0 +1,172 @@
+#! host transom
+
+# The settings of Transom.
+#
+# They are used as soon as you save this file. When there is a mistake in it,
+# a message says where, and nothing changes. `transom check` looks for mistakes
+# without a session.
+#
+# An editor that knows Stav completes and explains every setting once it knows
+# what Transom offers:
+#
+#   mkdir -p ~/.local/share/stav/hosts
+#   transom interface > ~/.local/share/stav/hosts/transom.stav
+
+let terminal = ["foot"]
+
+# `Mod` is the key with the logo. In a window of another session it is Alt,
+# because that session keeps the other key for itself.
+binds = {
+  "Mod+Shift+/" = show_binds(),
+  "Mod+Shift+E" = quit(),
+
+  "Mod+Q"     = close_window,
+  "Mod+F"     = fullscreen(),
+  "Mod+M"     = maximize(),
+  "Mod+V"     = float(),
+  "Mod+C"     = center,
+  "Mod+Tab"   = focus_window(last),
+  "Mod+U"     = focus_window(urgent),
+  "Mod+Space" = focus_other_layer,
+
+  "Mod+Left"  = focus(left),
+  "Mod+Right" = focus(right),
+  "Mod+Up"    = focus(up),
+  "Mod+Down"  = focus(down),
+  "Mod+H"     = focus(left),
+  "Mod+L"     = focus(right),
+  "Mod+K"     = focus(up),
+  "Mod+J"     = focus(down),
+  "Mod+Home"  = focus(first),
+  "Mod+End"   = focus(last),
+
+  "Mod+Shift+Left"  = move(left),
+  "Mod+Shift+Right" = move(right),
+  "Mod+Shift+Up"    = move(up),
+  "Mod+Shift+Down"  = move(down),
+  "Mod+Shift+H"     = move(left),
+  "Mod+Shift+L"     = move(right),
+  "Mod+Shift+K"     = move(up),
+  "Mod+Shift+J"     = move(down),
+
+  "Mod+MouseLeft"  = drag_to_move,
+  "Mod+MouseRight" = drag_to_resize,
+
+  "Mod+R"           = cycle_width(),
+  "Mod+Shift+R"     = cycle_height(),
+  "Mod+Minus"       = width(by_share(-0.1)),
+  "Mod+Equal"       = width(by_share(0.1)),
+  "Mod+Shift+Minus" = height(by_share(-0.1)),
+  "Mod+Shift+Equal" = height(by_share(0.1)),
+  "Mod+Shift+F"     = toggle_full_width,
+
+  # Takes the next window into this column, or puts the last one out of it.
+  "Mod+Comma"  = take_next_in,
+  "Mod+Period" = put_last_out,
+  "Mod+W"      = toggle_tabbed,
+
+  "Mod+T"            = set_layout(tile),
+  "Mod+S"            = set_layout(scroller),
+  "Mod+O"            = set_layout(monocle),
+  "Mod+Shift+Return" = promote,
+
+  "Mod+Page_Up"         = show_workspace(previous),
+  "Mod+Page_Down"       = show_workspace(next),
+  "Mod+ScrollUp"        = show_workspace(previous),
+  "Mod+ScrollDown"      = show_workspace(next),
+  "Mod+Shift+Page_Up"   = send_to_workspace(previous),
+  "Mod+Shift+Page_Down" = send_to_workspace(next),
+
+  "Mod+grave"       = scratchpad("terminal"),
+  "Mod+Shift+grave" = put_in_scratchpad("terminal"),
+  "Mod+P"           = pin(output),
+  "Mod+Shift+P"     = unpin,
+
+  "Mod+N"       = show_workspace(on(next)),
+  "Mod+Shift+N" = send_to_workspace(on(next)),
+  "Mod+Ctrl+Y"  = keep_outputs,
+  "Mod+Ctrl+N"  = restore_outputs,
+  "Mod+Ctrl+M"  = turn_monitors_off,
+
+  # The way out of a program that keeps all keys or the pointer.
+  "Mod+Escape"       = free_pointer,
+  "Mod+Shift+Escape" = toggle_inhibit,
+}
+
+let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+binds = {for n in numbers -> "Mod+#{n}" = show_workspace(number(n))}
+binds = {for n in numbers -> "Mod+Shift+#{n}" = send_to_workspace(number(n))}
+
+bind "Mod+Return" { run = [spawn(terminal)], title = "Open a terminal" }
+bind "Mod+D" { run = [start_program("launcher")], title = "Start a program" }
+
+# The protocols are what a program may use beyond its own windows. A launcher
+# or a panel needs `layer_shell`.
+program launcher { command = ["fuzzel"], protocols = [layer_shell] }
+
+# The keys for the volume, the brightness and the player need `wpctl`,
+# `brightnessctl` and `playerctl`.
+bind "XF86AudioRaiseVolume" {
+  run         = [spawn(["wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", "5%+"])]
+  title       = "Louder"
+  repeat      = true
+  when_locked = true
+}
+bind "XF86AudioLowerVolume" {
+  run         = [spawn(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"])]
+  title       = "Quieter"
+  repeat      = true
+  when_locked = true
+}
+bind "XF86AudioMute" {
+  run         = [spawn(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])]
+  title       = "Mute the sound"
+  when_locked = true
+}
+bind "XF86AudioMicMute" {
+  run         = [spawn(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])]
+  title       = "Mute the microphone"
+  when_locked = true
+}
+bind "XF86MonBrightnessUp" {
+  run         = [spawn(["brightnessctl", "set", "5%+"])]
+  title       = "Brighter"
+  repeat      = true
+  when_locked = true
+}
+bind "XF86MonBrightnessDown" {
+  run         = [spawn(["brightnessctl", "set", "5%-"])]
+  title       = "Darker"
+  repeat      = true
+  when_locked = true
+}
+bind "XF86AudioPlay" {
+  run         = [spawn(["playerctl", "play-pause"])]
+  title       = "Play or pause"
+  when_locked = true
+}
+bind "XF86AudioNext" {
+  run         = [spawn(["playerctl", "next"])]
+  title       = "Next title"
+  when_locked = true
+}
+bind "XF86AudioPrev" {
+  run         = [spawn(["playerctl", "previous"])]
+  title       = "Previous title"
+  when_locked = true
+}
+
+# Some more settings, with the values that they have without you.
+#
+# layout { usual = scroller, border = 2, gaps = { inner = 8, outer = 8 } }
+# focus_follows_pointer = false
+# keyboard { layouts = ["us"], repeat_delay_ms = 600, repeat_rate = 25 }
+# cursor { hide_when_typing = false }
+#
+# Others that have no value until you set them.
+#
+# output desk { connector = "DP-1", scale = 1.25 }
+# input { touchpad { tap = true, natural_scroll = true } }
+# startup = ["panel"]
+# program panel { command = ["waybar"], protocols = [layer_shell] }
+# env { EDITOR = "vi" }

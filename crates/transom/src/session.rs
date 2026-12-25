@@ -3,7 +3,7 @@
 use std::{
     cell::RefCell,
     env, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::{Rc, Weak},
     thread,
     time::Duration,
@@ -38,7 +38,7 @@ use crate::{
     nested::Nested,
     programs::{self, Programs},
     render::DrawError,
-    report, socket,
+    report, socket, starter,
     terminal::{self, OpenError},
     trust::Source,
     watch::{self, Reading},
@@ -69,9 +69,11 @@ pub struct Options {
     pub runtime: PathBuf,
     /// The directory for the log.
     pub state: PathBuf,
-    /// The main file of the configuration. Without one, or when it does not
-    /// exist, the built-in settings apply.
-    pub config: Option<PathBuf>,
+    /// The main file of the configuration.
+    pub config: PathBuf,
+    /// Whether a configuration to begin with is written there when there is
+    /// none.
+    pub create_config: bool,
     /// A program with its arguments that starts after those of the
     /// configuration. Nothing starts when it is empty.
     pub command: Vec<String>,
@@ -155,9 +157,10 @@ pub fn run(options: Options) -> Result<(), Error> {
 
     let (sender, readings) = channel::channel();
     let path = options.config;
+    let is_new = options.create_config && starter::write(&path);
     thread::Builder::new()
         .name("config".into())
-        .spawn(move || follow(path.as_deref(), &sender))?;
+        .spawn(move || watch::follow(&path, |reading| sender.send(reading).is_ok()))?;
     let mut first = None;
     let mut seat = None;
     let mut compositor = match options.show {
@@ -200,6 +203,7 @@ pub fn run(options: Options) -> Result<(), Error> {
         programs: Rc::downgrade(&programs),
         command: Some(options.command),
         is_started: false,
+        is_new,
     };
     if let Some(reading) = first {
         settings.apply(&mut compositor, reading);
@@ -334,17 +338,6 @@ fn stop_after(limit: Duration, stop: LoopSignal) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads the configuration on a thread of its own, again after each change.
-fn follow(path: Option<&Path>, sender: &channel::Sender<Reading>) {
-    let tell = |reading| sender.send(reading).is_ok();
-    match path {
-        Some(path) => watch::follow(path, tell),
-        None => {
-            tell(Reading::Missing);
-        }
-    }
-}
-
 /// Uses the configurations that arrive.
 ///
 /// This belongs to the event loop, which the programs hold on to. They cannot
@@ -357,12 +350,15 @@ struct Settings {
     command: Option<Vec<String>>,
     /// Whether the programs of the configuration were started.
     is_started: bool,
+    /// Whether the configuration was written just now, for somebody who does not
+    /// know the binds.
+    is_new: bool,
 }
 
 impl Settings {
     /// Uses what was read, as far as it can be used. A mistake changes nothing.
-    /// At the start, the built-in settings take the place of a configuration
-    /// that is missing or has mistakes.
+    /// At the start, the one to begin with takes the place of a configuration
+    /// that is missing or has mistakes, so that there are binds.
     ///
     /// The programs of the configuration start with the first one that has no
     /// mistakes.
@@ -387,19 +383,22 @@ impl Settings {
                         programs.start_named(compositor, name);
                     }
                 }
+                if std::mem::take(&mut self.is_new) {
+                    compositor.show_binds(now());
+                }
             }
             Reading::Bad(error) if is_first => {
-                error!("the configuration has mistakes, so the built-in one is used\n{error}");
+                error!("the configuration has mistakes, so the first one is used\n{error}");
                 compositor.show_mistakes(Some(&error), now());
-                set(compositor, &cautious());
+                set(compositor, &cautious(starter::config()));
             }
             Reading::Bad(error) => {
                 error!("the configuration has mistakes, so nothing changes\n{error}");
                 compositor.show_mistakes(Some(&error), now());
             }
             Reading::Missing if is_first => {
-                info!("there is no configuration, so the built-in one is used");
-                set(compositor, &Config::default());
+                info!("there is no configuration, so the first one is used");
+                set(compositor, &starter::config());
             }
             Reading::Missing => warn!("the configuration is gone, so nothing changes"),
         }
@@ -409,11 +408,11 @@ impl Settings {
     }
 }
 
-/// The built-in settings for somebody whose own ones cannot be read. Nobody
-/// knows whether those protect the privileged protocols, so these do.
-fn cautious() -> Config {
+/// Settings for somebody whose own ones cannot be read. Nobody knows whether
+/// those protect the privileged protocols, so these do.
+fn cautious(config: Config) -> Config {
     Config {
         strict_protocols: true,
-        ..Config::default()
+        ..config
     }
 }

@@ -27,8 +27,16 @@ target/release/transom -- weston-simple-egl
 
 In a graphical session, this opens a window and starts the program inside it. The windows of programs are arranged by the layout of your configuration, with a line around each. Close the window to end the session. Without a program after `--`, only the programs of the configuration start.
 
-- The configuration is read from `~/.config/transom/transom.stav`, or from another file with `--config FILE`. So far, a session uses its workspaces, `layout`, `keyboard`, `cursor`, `clipboard`, `dragging`, `focus_follows_pointer`, `binds`, `modes`, `rules`, `programs`, `startup` and `env`. There are no binds without a configuration.
-- A saved change is used at once, in the main file and in every file that it includes. When there is a mistake in it, the session stays as it is. A message on the screen and the log say what is wrong and where. The message goes away when you correct the mistake or click on it, and `notices.mistakes = false` leaves it to the log. When the mistake is there from the start, the built-in settings are used and privileged protocols are closed for every program.
+- The configuration is read from `~/.config/transom/transom.stav`, or from another file with `--config FILE`. When there is none, the first start writes one with comments and shows its binds. It uses a terminal and a launcher that you have. Transom never changes that file afterwards.
+- `transom check` looks for mistakes in the configuration, or in another file, without a session.
+- `transom interface` tells an editor what Transom offers. An editor with the [language server of Stav](https://github.com/laft-linux/stav) then completes and explains the settings, and marks mistakes while you type. The first line of the configuration, `#! host transom`, connects both.
+
+  ```sh
+  mkdir -p ~/.local/share/stav/hosts
+  target/release/transom interface > ~/.local/share/stav/hosts/transom.stav
+  ```
+
+- A saved change is used at once, in the main file and in every file that it includes. When there is a mistake in it, the session stays as it is. A message on the screen and the log say what is wrong and where. The message goes away when you correct the mistake or click on it, and `notices.mistakes = false` leaves it to the log. When the mistake is there from the start, the configuration of the first start is used, and privileged protocols are closed for every program that it does not list.
 - A program that writes one of these files should write a new file beside it and rename it. A file that is open for writing is not read until it is closed, but nobody can tell whether a program that closed it was finished.
 - `show_binds()` shows a list of all your binds with their keys. The next key hides it. A `title` in a `bind` replaces the description that Transom has for it.
 - `quit()` ends the session after a question, and `quit(ask = false)` ends it at once.

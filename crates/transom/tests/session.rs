@@ -405,3 +405,38 @@ fn privileged_protocols_are_protected_after_a_mistake_at_the_start() {
     let offers = offers(&home.socket("wayland-1"));
     assert!(!offers.iter().any(|name| name == "zwlr_layer_shell_v1"));
 }
+
+#[test]
+fn the_first_start_writes_a_configuration_and_no_other_start_changes_it() {
+    let home = Home::new("first");
+    let script = write_to(&home, "a", "started");
+    let start = || home.start(&["--timeout", "1", "--", "sh", "-c", &script]);
+    let path = home.0.join("config/transom/transom.stav");
+    assert!(start().end().success());
+    let text = fs::read_to_string(&path).expect("it was written");
+    assert!(text.contains("Mod+Return"));
+    assert!(!home.log("wayland-1").contains("mistakes"));
+
+    fs::write(&path, "strict_protocols = true\n").expect("the file can be written");
+    assert!(start().end().success());
+    let text = fs::read_to_string(&path).expect("it is still there");
+    assert_eq!(text, "strict_protocols = true\n");
+}
+
+#[test]
+fn a_check_says_where_a_mistake_is() {
+    let home = Home::new("check");
+    let check = |text: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_transom"))
+            .arg("check")
+            .arg(home.write("my.stav", text))
+            .output()
+            .expect("the program can be started");
+        let errors = String::from_utf8(output.stderr).expect("it is text");
+        (output.status.success(), errors)
+    };
+    assert_eq!(check("strict_protocols = true\n"), (true, String::new()));
+    let (is_fine, errors) = check("\nstrict_protocols = maybe\n");
+    assert!(!is_fine);
+    assert!(errors.contains("my.stav:2:"), "{errors}");
+}

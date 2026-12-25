@@ -20,6 +20,7 @@ mod notices;
 mod outputs;
 mod rules;
 mod schema;
+mod starter;
 
 pub use binds::{Bind, Binds, Command, Mode, Start};
 pub use clipboard::Clipboard;
@@ -33,9 +34,10 @@ pub use devices::{
 pub use dragging::Dragging;
 pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};
-pub use load::{Invalid, Mistake, load, load_with};
+pub use load::{Invalid, Mistake, interface, load, load_with};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};
 pub use notices::Notices;
 pub use outputs::{Gpu, OutputChange, OutputMode, OutputPosition, OutputSettings, Turn};
 pub use rules::{Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};
+pub use starter::starter;
 pub use xkbcommon::xkb::Keysym;

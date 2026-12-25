@@ -485,6 +485,11 @@ impl Compositor {
         }
     }
 
+    /// Shows the list of all binds.
+    pub(crate) fn show_binds(&mut self, now: Duration) {
+        self.state.show_binds(Some(true), now);
+    }
+
     fn shows_mistakes(&self) -> bool {
         let config = self.config.as_ref();
         config.is_none_or(|config| config.notices.mistakes)
