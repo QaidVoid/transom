@@ -84,6 +84,7 @@ use crate::{
     clipboard::{self, Clipboard},
     cursor::{Cursor, Defaults},
     drag, feedback,
+    input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
     pointer::{Pointer, Scroll},
@@ -146,6 +147,7 @@ impl Compositor {
         RelativePointerManagerState::new::<State>(&handle);
         PointerWarpManager::new::<State>(&handle);
         virtual_input::offer(&handle);
+        input_method::offer(&handle);
         let clipboard = Clipboard::new(&handle, &Config::default())?;
         XdgDecorationState::new::<State>(&handle);
         FractionalScaleManagerState::new::<State>(&handle);
@@ -167,6 +169,7 @@ impl Compositor {
             seats,
             keyboard,
             virtual_keyboards: VirtualKeyboards::default(),
+            writing: Writing::default(),
             pointer,
             cursor,
             clipboard,
@@ -369,6 +372,7 @@ impl Compositor {
         let is_changed = self.settle(now) | has_moved;
         if is_changed {
             self.state.follow_hosts();
+            self.state.arrange_suggestions();
             self.state.tell_outputs();
         }
         self.state.check_drag();
@@ -554,6 +558,7 @@ pub(crate) struct State {
     pub(crate) seats: SeatState<Self>,
     pub(crate) keyboard: Keyboard,
     pub(crate) virtual_keyboards: VirtualKeyboards,
+    pub(crate) writing: Writing,
     pub(crate) pointer: Pointer,
     pub(crate) cursor: Cursor,
     pub(crate) clipboard: Clipboard,
@@ -810,6 +815,7 @@ impl CompositorHandler for State {
         self.keep(surface);
         feedback::forget(surface);
         self.forget_outputs(surface);
+        self.forget_suggestion(surface);
     }
 }
 

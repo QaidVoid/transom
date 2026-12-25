@@ -78,8 +78,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
-    clipboard::Selections, constraints::Holds, keyboard::Keyboard, outputs::Outputs,
-    pointer::Pointer, virtual_input::VirtualDevices,
+    clipboard::Selections, constraints::Holds, input_method::Texts, keyboard::Keyboard,
+    outputs::Outputs, pointer::Pointer, virtual_input::VirtualDevices,
 };
 
 /// Identifies a window of a [`Client`].
@@ -606,6 +606,7 @@ impl Client {
             Place::Popup(popup) => Some(&state.popups[popup.0].surface),
             Place::Panel(panel) => Some(&state.panels[panel.0].surface),
             Place::Cursor => state.cursor.as_ref(),
+            Place::Suggestions => state.texts.suggestions(),
         }
     }
 
@@ -970,7 +971,7 @@ impl Client {
         let parent = match parent {
             Place::Popup(parent) => Some(&state.popups[parent.0].role),
             Place::Main(window) | Place::Child(window) => Some(&state.windows[window.0].role),
-            Place::Panel(_) | Place::Cursor => None,
+            Place::Panel(_) | Place::Cursor | Place::Suggestions => None,
         };
         let surface = bound(&globals.compositor).create_surface(&handle, ());
         let role = bound(&globals.shell).get_xdg_surface(&surface, &handle, popup);
@@ -1263,6 +1264,7 @@ pub(crate) struct State {
     pub(crate) activation: Activation,
     pub(crate) holds: Holds,
     pub(crate) virtual_devices: VirtualDevices,
+    pub(crate) texts: Texts,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this
@@ -1307,8 +1309,10 @@ impl State {
         let mut panels = (0..).map(Panel).zip(&self.panels);
         let panel = panels.find(|(_, panel)| panel.surface == *surface);
         let popup = popup.map(|(id, _)| Place::Popup(id));
+        let suggestions = self.texts.suggestions() == Some(surface);
         popup
             .or(panel.map(|(id, _)| Place::Panel(id)))
+            .or(suggestions.then_some(Place::Suggestions))
             .or_else(window)
     }
 }
@@ -1497,6 +1501,7 @@ impl Dispatch<WlRegistry, ()> for State {
         state
             .virtual_devices
             .bind(registry, (name, &interface), handle);
+        state.texts.bind(registry, (name, &interface), handle);
         if let Some(seat) = &state.globals.seat {
             state.selections.listen(seat, handle);
         }

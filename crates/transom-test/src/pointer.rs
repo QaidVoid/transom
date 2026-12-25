@@ -18,6 +18,8 @@ pub enum Place {
     Panel(Panel),
     /// What a client uses as the cursor.
     Cursor,
+    /// What an input method shows next to the text.
+    Suggestions,
 }
 
 /// Something that the compositor told a client about the pointer. Positions

@@ -18,7 +18,7 @@ use transom_config::{Answer, Command, Press};
 use transom_core::{Direction, Input, OutputId, WindowId};
 
 use crate::{
-    compositor::State,
+    compositor::{State, root},
     keyboard::input_time,
     targets::{self, Hit},
     virtual_input::Doer,
@@ -271,7 +271,9 @@ impl State {
         let roams = self.pointer.roams.clone().filter(|_| is_held);
         if roams.is_some() || !is_held {
             let owner = roams.or_else(|| self.popups.owner());
-            let is_allowed = |(surface, _): &Target| owner.is_none() || surface.client() == owner;
+            let is_allowed = |(surface, _): &Target| {
+                owner.is_none() || surface.client() == owner || self.is_suggestion(surface)
+            };
             return below.filter(is_allowed);
         }
         let (holder, origin) = self.pointer.target.clone()?;
@@ -280,6 +282,11 @@ impl State {
         }
         let present = self.origin_of(&holder);
         Some((holder, present.unwrap_or(origin)))
+    }
+
+    /// Whether a surface belongs to what the input method shows.
+    fn is_suggestion(&self, surface: &WlSurface) -> bool {
+        self.popups.suggestions.host_of(&root(surface)).is_some()
     }
 
     /// Where a surface that can be seen begins among the outputs.
@@ -368,7 +375,7 @@ impl State {
             self.pointer.down.push((code, doer.clone()));
         }
         if *doer == Doer::User {
-            self.resume();
+            self.hear_user();
         }
         self.focus_keyboard();
         self.repeat_binds(now);
@@ -460,7 +467,9 @@ impl State {
         let hit = self.cursor.location().map(|location| self.hit(location));
         let owner = self.popups.owner();
         let surface = hit.as_ref().and_then(|(_, hit)| hit.surface.as_ref());
-        if owner.is_some() && surface.and_then(|(surface, _)| surface.client()) != owner {
+        let is_beside = surface.is_some_and(|(surface, _)| self.is_suggestion(surface));
+        let client = surface.and_then(|(surface, _)| surface.client());
+        if owner.is_some() && client != owner && !is_beside {
             self.dismiss_grabs();
             self.aim(now);
         }
@@ -478,7 +487,7 @@ impl State {
     /// Handles a wheel or fingers on a touchpad.
     pub(crate) fn scroll(&mut self, scroll: Scroll, doer: &Doer, now: Duration) {
         if *doer == Doer::User {
-            self.resume();
+            self.hear_user();
         }
         self.focus_keyboard();
         self.repeat_binds(now);

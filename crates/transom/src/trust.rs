@@ -56,6 +56,7 @@ fn access(interface: &str) -> Option<Access> {
         | "zwp_pointer_constraints_v1"
         | "zwp_primary_selection_device_manager_v1"
         | "zwp_relative_pointer_manager_v1"
+        | "zwp_text_input_manager_v3"
         | "zxdg_decoration_manager_v1"
         | "zxdg_output_manager_v1" => Access::Everyone,
         "ext_data_control_manager_v1" | "zwlr_data_control_manager_v1" => {
@@ -65,6 +66,7 @@ fn access(interface: &str) -> Option<Access> {
         "zwlr_virtual_pointer_manager_v1" | "zwp_virtual_keyboard_manager_v1" => {
             Access::Privileged(Protocol::VirtualInput)
         }
+        "zwp_input_method_manager_v2" => Access::Privileged(Protocol::InputMethod),
         "zwlr_layer_shell_v1" => Access::Privileged(Protocol::LayerShell),
         _ => return None,
     })

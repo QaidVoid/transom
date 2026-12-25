@@ -19,6 +19,7 @@ use crate::{
     compositor::State,
     layers::Layers,
     render::{self, Element},
+    suggestions::Suggestions,
     targets::{self, Owner, Targets},
     windows::{self, Windows},
 };
@@ -29,6 +30,8 @@ pub(crate) struct Popups {
     list: Vec<Popup>,
     /// The window or panel that had the keyboard when the first grab began.
     focus: Option<WlSurface>,
+    /// The popups of the input method, which lie above all others.
+    pub(crate) suggestions: Suggestions,
 }
 
 /// What popups can belong to.
@@ -40,7 +43,7 @@ pub(crate) struct Hosts<'a> {
 
 impl Hosts<'_> {
     /// The output that shows a window or panel, and where that begins on it.
-    fn place(&self, host: &WlSurface) -> Option<(OutputId, Point<i32, Logical>)> {
+    pub(crate) fn place(&self, host: &WlSurface) -> Option<(OutputId, Point<i32, Logical>)> {
         let window = self.windows.place(host);
         window.or_else(|| self.layers.place(host, self.windows))
     }
@@ -80,13 +83,16 @@ impl Popups {
 
     /// The window or panel that a popup belongs to.
     pub(crate) fn host_of(&self, surface: &WlSurface) -> Option<&WlSurface> {
-        Some(&self.find(surface)?.host)
+        let host = self.find(surface).map(|popup| &popup.host);
+        host.or_else(|| self.suggestions.host_of(surface))
     }
 
     /// The surfaces of all popups with what they belong to.
     pub(crate) fn surfaces(&self) -> impl Iterator<Item = (&WlSurface, &WlSurface)> + Clone {
         let list = self.list.iter();
+        let shown = self.suggestions.shown();
         list.map(|popup| (popup.surface.wl_surface(), &popup.host))
+            .chain(shown.map(|(surface, host, _)| (surface, host)))
     }
 
     /// The newest popup with a grab.
@@ -108,7 +114,7 @@ impl Popups {
 
     /// Where a surface begins, counted from what it belongs to. For a window or
     /// panel, that is zero.
-    fn offset(&self, surface: &WlSurface) -> Point<i32, Logical> {
+    pub(crate) fn offset(&self, surface: &WlSurface) -> Point<i32, Logical> {
         let mut offset = Point::default();
         let mut next = self.find(surface);
         while let Some(popup) = next {
@@ -149,12 +155,14 @@ impl Popups {
         scale: f64,
         elements: &mut Vec<Element<'_>>,
     ) {
-        for popup in self.list.iter().rev() {
-            if let Some(at) = self.place(popup, hosts, output, scale) {
-                let surface = popup.surface.wl_surface();
-                let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
-                elements.extend(parts.into_iter().map(Element::from));
-            }
+        let above = self.places_above(hosts, output, scale);
+        let others = self.list.iter().rev().filter_map(|popup| {
+            let at = self.place(popup, hosts, output, scale)?;
+            Some((popup.surface.wl_surface(), at))
+        });
+        for (surface, at) in above.map(|(surface, _, at)| (surface, at)).chain(others) {
+            let parts = render::surface(renderer, surface, at, scale, Kind::Unspecified);
+            elements.extend(parts.into_iter().map(Element::from));
         }
     }
 
@@ -167,12 +175,35 @@ impl Popups {
         scale: f64,
         targets: &mut Targets,
     ) {
+        for (surface, host, at) in self.places_above(hosts, output, scale) {
+            if let Some(owner) = hosts.owner(host) {
+                targets.add_surface(&owner, surface, at, None);
+            }
+        }
         for popup in self.list.iter().rev() {
             let place = self.place(popup, hosts, output, scale);
             if let Some((at, owner)) = place.zip(hosts.owner(&popup.host)) {
                 targets.add_surface(&owner, popup.surface.wl_surface(), at, None);
             }
         }
+    }
+
+    /// The surfaces of the input method that an output shows, with what the text
+    /// belongs to and where they begin.
+    fn places_above(
+        &self,
+        hosts: Hosts<'_>,
+        output: OutputId,
+        scale: f64,
+    ) -> impl Iterator<Item = (&WlSurface, &WlSurface, Point<i32, Physical>)> {
+        self.suggestions
+            .shown()
+            .filter_map(move |(surface, host, at)| {
+                let place = hosts.place(host);
+                let (_, start) = place.filter(|(place, _)| *place == output)?;
+                let at = (start + at).to_f64().to_physical(scale);
+                Some((surface, host, at.to_i32_round()))
+            })
     }
 
     /// Where the surface of a popup begins on an output, if what it belongs to
@@ -194,7 +225,7 @@ impl Popups {
 }
 
 impl State {
-    fn hosts(&self) -> Hosts<'_> {
+    pub(crate) fn hosts(&self) -> Hosts<'_> {
         Hosts {
             windows: &self.windows,
             layers: &self.layers,
@@ -230,6 +261,9 @@ impl State {
 
     /// Follows a commit of the main surface of a popup.
     pub(crate) fn commit_popup(&mut self, surface: &WlSurface) {
+        if self.popups.suggestions.host_of(surface).is_some() {
+            self.arrange_suggestions();
+        }
         let Some(popup) = self.popups.find(surface) else {
             return;
         };

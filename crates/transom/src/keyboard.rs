@@ -237,6 +237,21 @@ impl Keyboard {
         index.map(|index| self.down.swap_remove(index)).is_some()
     }
 
+    /// The codes of the keys that the window with the keyboard believes to be
+    /// down because of somebody.
+    pub(crate) fn keys_of(&self, is_it: impl Fn(&Doer) -> bool) -> Vec<u32> {
+        let down = self.down.iter().filter(|(_, doer)| is_it(doer));
+        down.map(|(code, _)| *code).collect()
+    }
+
+    /// What the keys of the user mean at this moment.
+    pub(crate) fn voice(&self) -> Voice {
+        Voice {
+            keymap: self.handle.keymap_file(),
+            modifiers: self.handle.modifier_state(),
+        }
+    }
+
     /// Whether the user holds a key that the window with the keyboard does not
     /// know about.
     fn holds_back(&self) -> bool {
@@ -274,6 +289,7 @@ impl State {
         let (delay, rate) = repeat(new);
         if repeat(&old) != (delay, rate) {
             handle.change_repeat_info(rate, delay);
+            self.writing.set_repeat(delay, rate);
         }
         let locks = handle.modifier_state();
         let num_lock = match old.num_lock == new.num_lock {
@@ -348,7 +364,15 @@ impl State {
         match answer {
             None => return,
             Some((Answer::Pass, is_changed)) => {
-                self.pass_key(code, is_pressed, is_changed, now);
+                let after = self.keyboard.voice();
+                let before = Voice {
+                    modifiers: before,
+                    ..after.clone()
+                };
+                let voices = [&before, &after];
+                if !self.compose(&Doer::User, code.raw(), is_pressed, voices, now) {
+                    self.pass_key(code, is_pressed, is_changed, now);
+                }
                 if is_pressed {
                     self.typed();
                 }
@@ -423,7 +447,7 @@ impl State {
     }
 
     /// Lets go of a key that somebody holds, before another one presses it.
-    fn free_key(&mut self, code: u32, now: Duration) {
+    pub(crate) fn free_key(&mut self, code: u32, now: Duration) {
         let mut down = self.keyboard.down.iter();
         let Some(index) = down.position(|(it, _)| *it == code) else {
             return;
@@ -596,6 +620,7 @@ impl State {
         if present != owner && !is_kept {
             self.give_keyboard(owner);
         }
+        self.follow_writing();
     }
 
     /// The panel or window that has the keyboard, apart from popups.
@@ -617,14 +642,21 @@ impl State {
     /// Tells the focused window about modifiers that changed with a key that
     /// it did not see. While a chord waits, it learns nothing.
     pub(crate) fn tell_modifiers(&mut self) {
-        let handle = self.keyboard.handle.clone();
-        let modifiers = handle.modifier_state();
-        if modifiers.serialized != self.keyboard.told.serialized
-            && !self.keyboard.matcher.is_waiting()
+        let voice = self.keyboard.voice();
+        let is_told = voice.modifiers.serialized == self.keyboard.told.serialized;
+        if !self.keyboard.matcher.is_waiting() && !self.tell_method(&Doer::User, &voice) && !is_told
         {
-            if !self.resume() {
-                handle.advertise_modifier_state(self);
-            }
+            self.hear_user();
+        }
+    }
+
+    /// Lets the window with the keyboard know the keymap and the modifiers of
+    /// the user, whoever it heard last.
+    pub(crate) fn hear_user(&mut self) {
+        let modifiers = self.keyboard.handle.modifier_state();
+        if !self.resume() && modifiers.serialized != self.keyboard.told.serialized {
+            let handle = self.keyboard.handle.clone();
+            handle.advertise_modifier_state(self);
             self.keyboard.told = modifiers;
         }
     }

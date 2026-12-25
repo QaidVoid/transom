@@ -172,7 +172,13 @@ impl State {
     }
 
     /// Handles a key of a program. `key` has the code of the kernel.
-    fn virtual_key(&mut self, object: &ZwpVirtualKeyboardV1, key: u32, is_pressed: bool) {
+    fn virtual_key(
+        &mut self,
+        object: &ZwpVirtualKeyboardV1,
+        key: u32,
+        is_pressed: bool,
+        time: u32,
+    ) {
         let now = self.windows.now();
         self.focus_keyboard();
         self.repeat_binds(now);
@@ -212,14 +218,24 @@ impl State {
         let symbols = map.key_get_syms_by_level(code.into(), layout, 0);
         let held = keyboard.held(code);
         let modifiers = [&before, &after].map(|voice| modifiers(&voice.modifiers, false));
-        let answer = self
-            .keyboard
-            .decide_for_program(held, is_pressed, symbols, modifiers, now);
+        let is_handed_back = self.writing.is_from_method(object);
+        if is_handed_back && is_pressed && self.writing.is_late(code, time) {
+            return;
+        }
+        let answer = match is_handed_back {
+            true => Answer::Pass,
+            false => self
+                .keyboard
+                .decide_for_program(held, is_pressed, symbols, modifiers, now),
+        };
         match answer {
             Answer::Pass => {
                 let doer = Doer::Keyboard(object.clone());
-                self.speak(&doer, code, is_pressed, [&before, &after], now);
-                if is_pressed {
+                let voices = [&before, &after];
+                if is_handed_back || !self.compose(&doer, code, is_pressed, voices, now) {
+                    self.speak(&doer, code, is_pressed, voices, now);
+                }
+                if is_pressed && !is_handed_back {
                     self.typed();
                 }
             }
@@ -242,7 +258,11 @@ impl State {
         state.update_mask(held, latched, locked, 0, 0, given.layout_effective);
         keyboard.modifiers.update_with(state);
         keyboard.has_modifiers = true;
-        if let Some(voice) = keyboard.voice() {
+        let Some(voice) = keyboard.voice() else {
+            return;
+        };
+        let doer = Doer::Keyboard(object.clone());
+        if self.writing.is_from_method(object) || !self.tell_method(&doer, &voice) {
             self.tell_voice(&voice);
         }
     }
@@ -251,7 +271,7 @@ impl State {
         let keyboard = self.virtual_keyboards.find(object);
         let pressed = keyboard.map(|keyboard| keyboard.pressed.clone());
         for code in pressed.unwrap_or_default().into_iter().rev() {
-            self.virtual_key(object, code - XKB_OFFSET, false);
+            self.virtual_key(object, code - XKB_OFFSET, false, 0);
         }
     }
 
@@ -332,7 +352,11 @@ impl Dispatch2<ZwpVirtualKeyboardV1, State> for Listed {
             return;
         }
         match request {
-            Request::Key { key, state: it, .. } => state.virtual_key(object, key, it != 0),
+            Request::Key {
+                time,
+                key,
+                state: it,
+            } => state.virtual_key(object, key, it != 0, time),
             Request::Modifiers {
                 mods_depressed,
                 mods_latched,

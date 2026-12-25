@@ -11,6 +11,7 @@ mod client;
 mod clipboard;
 mod constraints;
 mod harness;
+mod input_method;
 mod keyboard;
 mod outputs;
 mod pointer;
@@ -23,6 +24,7 @@ pub use client::{
 pub use clipboard::{Board, Copied, Pasted, Written};
 pub use constraints::{Hold, HoldKind, Movement};
 pub use harness::{ClientId, Harness};
+pub use input_method::{Field, MethodEvent};
 pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};
 pub use transom::gl::Device;
@@ -31,6 +33,9 @@ pub use transom::trust::Source;
 pub use transom_core::OutputId;
 pub use virtual_input::{VirtualKeyboard, VirtualPointer, keymap_of};
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+pub use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    ContentHint, ContentPurpose,
+};
 pub use wayland_protocols::xdg::shell::client::xdg_positioner::{
     Anchor, ConstraintAdjustment, Gravity,
 };
