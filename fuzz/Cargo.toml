@@ -17,6 +17,13 @@ libfuzzer-sys = "0.4"
 transom-core = { path = "../crates/transom-core" }
 
 [[bin]]
+name = "edid"
+path = "fuzz_targets/edid.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "inputs"
 path = "fuzz_targets/inputs.rs"
 test = false

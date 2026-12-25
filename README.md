@@ -10,7 +10,7 @@
 
 ---
 
-Transom is in early development. It runs only in a window of another session so far, and there is nothing to install.
+Transom is in early development. It runs in a window of another session, and since recently also on monitors. There is nothing to install yet.
 
 It is being built around a few ideas:
 

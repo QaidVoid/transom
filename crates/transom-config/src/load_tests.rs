@@ -13,7 +13,7 @@ use transom_core::{
 
 use super::*;
 use crate::{
-    Clipboard, Cursor, Dragging, LayoutChoice,
+    Clipboard, Cursor, Dragging, Gpu, LayoutChoice, OutputMode, OutputSettings,
     binds::{Bind, Binds, Command, Mode, Start},
     config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
@@ -88,6 +88,12 @@ fn every_setting_reaches_the_model() {
           tile { side = up, share = 0.6, masters = 2, new_is_master = true }
         }
 
+        gpu { render = "/dev/dri/card7", ignored = ["/dev/dri/card8"] }
+        output desk {
+          connector = "DP-1", make = "ABC", model = "D", serial = "E"
+          mode = { width = 2560, height = 1440, refresh = 169.9 }
+        }
+
         mod_key = alt
         chord_timeout_ms = 500
         binds."Mod+Q" = close_window
@@ -157,6 +163,24 @@ fn every_setting_reaches_the_model() {
             },
         },
         border: 3,
+        gpu: Gpu {
+            render: Some("/dev/dri/card7".into()),
+            ignored: vec!["/dev/dri/card8".into()],
+        },
+        outputs: BTreeMap::from([(
+            "desk".into(),
+            OutputSettings {
+                connector: Some("DP-1".into()),
+                make: Some("ABC".into()),
+                model: Some("D".into()),
+                serial: Some("E".into()),
+                mode: Some(OutputMode {
+                    width: 2560,
+                    height: 1440,
+                    refresh: Some(169.9),
+                }),
+            },
+        )]),
         keyboard: Config::default().keyboard,
         cursor: Config::default().cursor,
         clipboard: Clipboard {
@@ -621,6 +645,21 @@ fn a_misspelled_action_gets_a_suggestion() {
     let text = error("binds.\"Mod+Q\" = close_windw");
     assert!(text.contains("transom.stav:1:"), "{text}");
     assert!(text.contains("did you mean `close_window`?"), "{text}");
+}
+
+#[test]
+fn output_settings_that_name_no_output_are_refused() {
+    let error = error("output desk { mode = { width = 800, height = 600 } }");
+    assert!(error.contains("say which output this is"), "{error}");
+}
+
+#[test]
+fn output_settings_apply_when_all_that_they_name_fits() {
+    let config = valid(r#"output desk { make = "ABC", serial = "1" }"#);
+    let is_for = |make, serial| config.outputs["desk"].is_for("DP-9", make, Some("D"), serial);
+    assert!(is_for(Some("ABC"), Some("1")));
+    assert!(!is_for(Some("ABC"), Some("2")));
+    assert!(!is_for(Some("ABC"), None));
 }
 
 #[test]

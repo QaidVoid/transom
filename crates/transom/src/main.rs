@@ -1,19 +1,25 @@
 //! The Transom compositor.
 
-use std::{env, error::Error, ffi::OsString, io, io::Write, path::PathBuf, process::ExitCode};
+use std::{
+    env, error::Error, ffi::OsString, io, io::Write, path::PathBuf, process::ExitCode,
+    time::Duration,
+};
 
 use transom::session::{self, Options, Show};
 
 const HELP: &str = "\
 Usage: transom [OPTIONS] [-- PROGRAM [ARGUMENTS]]
 
-Runs a Wayland session in a window of the present one, and PROGRAM in it.
+Runs a Wayland session, and PROGRAM in it. From a terminal it uses the monitors
+of this machine, and otherwise a window of the present session.
 
 Options:
-  -c, --config FILE  Reads the configuration from FILE
-      --headless     Shows nothing, for tests and remote machines
-  -h, --help         Prints this text
-  -V, --version      Prints the version
+  -c, --config FILE      Reads the configuration from FILE
+      --headless         Shows nothing, for tests and remote machines
+      --timeout SECONDS  Ends the session after this time
+      --panic SECONDS    Crashes after this time, to see what that leaves behind
+  -h, --help             Prints this text
+  -V, --version          Prints the version
 ";
 
 fn main() -> ExitCode {
@@ -32,8 +38,11 @@ fn main() -> ExitCode {
 }
 
 fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    let mut show = Show::InWindow;
-    let mut config = None;
+    let mut show = match has_display() {
+        true => Show::InWindow,
+        false => Show::OnMonitors,
+    };
+    let (mut config, mut limit, mut panic) = (None, None, None);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("-c" | "--config") => {
@@ -41,6 +50,8 @@ fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Er
                 config = Some(PathBuf::from(path));
             }
             Some("--headless") => show = Show::Nowhere,
+            Some("--timeout") => limit = Some(seconds(arguments.next())?),
+            Some("--panic") => panic = Some(seconds(arguments.next())?),
             Some("-h" | "--help") => {
                 return Ok(io::stdout().write_all(HELP.as_bytes())?);
             }
@@ -59,13 +70,10 @@ fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Er
     if let Some(path) = config.as_ref().filter(|path| !path.exists()) {
         return Err(format!("there is no file {}", path.display()).into());
     }
-    if show == Show::InWindow && !has_display() {
-        return Err("Transom cannot use a display on its own yet, \
-                    so start it in a graphical session"
-            .into());
-    }
     session::run(Options {
         show,
+        limit,
+        panic,
         runtime: directory("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?,
         state: user_directory("XDG_STATE_HOME", ".local/state")?.join("transom"),
         config: match config {
@@ -77,6 +85,13 @@ fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Er
         command,
     })?;
     Ok(())
+}
+
+fn seconds(argument: Option<OsString>) -> Result<Duration, &'static str> {
+    let number = argument.and_then(|argument| argument.to_str()?.parse().ok());
+    number
+        .map(Duration::from_secs)
+        .ok_or("a number of seconds is missing")
 }
 
 fn has_display() -> bool {

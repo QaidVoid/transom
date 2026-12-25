@@ -14,7 +14,9 @@ use std::{
 };
 
 use smithay::backend::{
-    egl::{self, EGLContext, EGLDevice, EGLDisplay},
+    allocator::gbm::GbmDevice,
+    drm::DrmDeviceFd,
+    egl::{self, EGLContext, EGLDevice, EGLDisplay, native::EGLNativeDisplay},
     renderer::gles::{GlesError, GlesRenderer},
 };
 
@@ -74,24 +76,40 @@ static OPEN: Mutex<Vec<EGLDisplay>> = Mutex::new(Vec::new());
 
 /// Creates a renderer that needs no display.
 ///
+/// # Errors
+///
+/// Fails when GL cannot be set up on the device.
+pub fn renderer(device: &Device) -> Result<GlesRenderer, CreateError> {
+    create(device.0.clone())
+}
+
+/// Creates a renderer for the memory of a graphics card, whose pictures its
+/// monitors can show.
+///
+/// # Errors
+///
+/// Fails when GL cannot be set up on the graphics card.
+pub(crate) fn renderer_for(memory: GbmDevice<DrmDeviceFd>) -> Result<GlesRenderer, CreateError> {
+    create(memory)
+}
+
+/// Creates a renderer.
+///
 /// Two properties make the unsafe calls sound. Nothing in the process
 /// terminates an EGL display, because this module keeps all of them open, so
 /// the display stays valid for as long as Smithay uses it. The context is
 /// created here and moved into the renderer, so it cannot be current on another
 /// thread.
-///
-/// # Errors
-///
-/// Fails when GL cannot be set up on the device.
-pub fn renderer(device: &Device) -> Result<GlesRenderer, CreateError> {
-    let context = EGLContext::new(&display(&device.0)?)?;
+fn create(native: impl EGLNativeDisplay + 'static) -> Result<GlesRenderer, CreateError> {
+    let context = EGLContext::new(&display(native)?)?;
     Ok(unsafe { GlesRenderer::new(context) }?)
 }
 
-/// Opens the display of a device, or uses the one that is open already.
-fn display(device: &EGLDevice) -> Result<EGLDisplay, egl::Error> {
+/// Opens a display, or uses the one that is open already. The display keeps
+/// what it was opened for, such as the graphics card.
+fn display(native: impl EGLNativeDisplay + 'static) -> Result<EGLDisplay, egl::Error> {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let display = unsafe { EGLDisplay::new(device.clone()) }?;
+    let display = unsafe { EGLDisplay::new(native) }?;
     let handle = display.get_display_handle();
     let is_it = |other: &EGLDisplay| Arc::ptr_eq(&other.get_display_handle(), &handle);
     if !open.iter().any(is_it) {

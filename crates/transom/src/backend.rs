@@ -9,6 +9,7 @@ use smithay::{
 };
 
 use crate::{
+    displays::Displays,
     memory::Memory,
     nested::Nested,
     render::{DrawError, Element},
@@ -22,6 +23,8 @@ pub(crate) enum Backend {
     Headless(Box<Memory>),
     /// A window in another session.
     Nested(Box<Nested>),
+    /// The monitors of this machine.
+    Displays(Box<Displays>),
 }
 
 /// A frame that a display accepted.
@@ -38,13 +41,14 @@ impl Backend {
         match self {
             Self::Headless(memory) => &mut memory.renderer,
             Self::Nested(nested) => nested.renderer(),
+            Self::Displays(displays) => displays.renderer(),
         }
     }
 
     /// How the picture lies in the buffers.
     pub(crate) fn transform(&self) -> Transform {
         match self {
-            Self::Headless(_) => Transform::Normal,
+            Self::Headless(_) | Self::Displays(_) => Transform::Normal,
             Self::Nested(_) => Transform::Flipped180,
         }
     }
@@ -55,6 +59,7 @@ impl Backend {
         match self {
             Self::Headless(_) => true,
             Self::Nested(nested) => nested.is_ready(),
+            Self::Displays(displays) => displays.is_ready(),
         }
     }
 
@@ -84,6 +89,13 @@ impl Backend {
                 pixels: nested.present(output, damage, elements, is_complete)?,
                 until: None,
             }),
+            Self::Displays(displays) => {
+                let pixels = displays.present(output, elements, is_complete)?;
+                Ok(Accepted {
+                    pixels: pixels.unwrap_or(0),
+                    until: pixels.is_none().then(|| schedule.next_refresh(now)),
+                })
+            }
         }
     }
 
@@ -91,7 +103,7 @@ impl Backend {
     pub(crate) fn show(&mut self, output: &Output) {
         match self {
             Self::Headless(memory) => memory.show(output),
-            Self::Nested(_) => {}
+            Self::Nested(_) | Self::Displays(_) => {}
         }
     }
 }

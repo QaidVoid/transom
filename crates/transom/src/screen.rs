@@ -143,6 +143,13 @@ impl Screen {
         self.schedule.is_idle()
     }
 
+    /// Draws everything again, because the display forgot what it had.
+    pub(crate) fn start_over(&mut self) {
+        self.feedback.drain(..).for_each(Submitted::refused);
+        self.is_retry = true;
+        self.schedule.start_over();
+    }
+
     /// The time at which [`elapse`](Self::elapse) has something to do.
     pub(crate) fn deadline(&self) -> Option<Duration> {
         let deadlines = [self.schedule.deadline(), self.hidden_until];

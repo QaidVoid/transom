@@ -40,6 +40,9 @@ pub enum DrawError {
     /// The finished picture could not be shown.
     #[error("the picture could not be shown")]
     Show(#[from] SwapBuffersError),
+    /// The picture could not be drawn or shown on a monitor.
+    #[error("the picture for the monitor failed")]
+    Monitor(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The display did not take the finished picture.
     #[error("the display refused the picture")]
     Refused,

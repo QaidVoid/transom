@@ -8,6 +8,10 @@ struct Config {
   focus_follows_pointer: Bool = false
   ## How windows are arranged.
   layout:                Layout = {}
+  ## Which graphics card draws. Transom reads this only when it starts.
+  gpu:                   Gpu = {}
+  ## The settings of outputs, by a name of your choice.
+  outputs:               Map<Str, OutputSettings> = {} block output
   ## The layouts of the keyboard and how it repeats keys.
   keyboard:              Keyboard = {}
   ## How the pointer looks and when it hides.
@@ -71,6 +75,45 @@ struct FixedWorkspace {
 }
 
 type ModKey = super | alt
+
+## Which graphics card draws, and which ones are left alone.
+##
+## A card is named by its file, such as
+## `/dev/dri/by-path/pci-0000:11:00.0-card`. The names in that directory stay
+## the same, while the numbers in `/dev/dri` can change with every start.
+struct Gpu {
+  ## The card that draws. Without one, it is the first one with a monitor.
+  render:  Option<Str>
+  ## The cards that Transom never opens.
+  ignored: List<Str> = []
+}
+
+## The settings of the outputs that fit. The first four say which ones, and all
+## that are there have to fit.
+struct OutputSettings {
+  ## The connector, such as `DP-1`.
+  connector: Option<Str>
+  ## The maker of the monitor, in the three letters that it reports.
+  make:      Option<Str>
+  ## The model of the monitor.
+  model:     Option<Str>
+  ## The serial number of the monitor.
+  serial:    Option<Str>
+  ## The size and refresh rate. Without them, it is the size that the monitor
+  ## prefers, as often as it can show it.
+  mode:      Option<OutputMode>
+
+  check self.connector != none || self.make != none || self.model != none ||
+    self.serial != none : "say which output this is, such as with `connector`"
+}
+
+## The size of a picture in pixels and how often it changes.
+struct OutputMode {
+  width:   Int where 1..=65535
+  height:  Int where 1..=65535
+  ## The refresh rate in hertz. Without one, it is the highest.
+  refresh: Option<Float where 1.0..=1000.0>
+}
 
 ## What happens to some windows without being asked for.
 struct WindowRule {

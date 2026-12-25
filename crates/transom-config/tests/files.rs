@@ -1,8 +1,8 @@
 //! Reads configurations from disk.
 
-use std::{fs, os::unix::fs::symlink, path::PathBuf, sync::mpsc};
+use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
-use transom_config::{load, load_in_background};
+use transom_config::load;
 
 /// A new directory for one test.
 fn directory(name: &str) -> PathBuf {
@@ -50,18 +50,4 @@ fn a_missing_file_is_named_in_the_error() {
     let path = directory("missing").join("config/transom.stav");
     let error = load(&path).expect_err("there is no file");
     assert!(error.to_string().contains("transom.stav"), "{error}");
-}
-
-#[test]
-fn loading_in_the_background_hands_over_the_result() {
-    let path = directory("background").join("config/transom.stav");
-    write(path.clone(), "dynamic_workspaces = false\n");
-    let (sender, receiver) = mpsc::channel();
-    let thread = load_in_background(path, move |result| {
-        sender.send(result).expect("the test waits");
-    })
-    .expect("a thread can be created");
-    let config = receiver.recv().expect("the thread sends something");
-    assert!(!config.expect("the file is valid").settings.dynamic);
-    thread.join().expect("the thread ends by itself");
 }

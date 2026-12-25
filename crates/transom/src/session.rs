@@ -5,6 +5,7 @@ use std::{
     env, io,
     path::{Path, PathBuf},
     rc::Rc,
+    thread,
     time::Duration,
 };
 
@@ -12,15 +13,13 @@ use calloop::{
     EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
     channel::{self, Event},
     generic::Generic,
-    signals::{Signal, Signals},
+    signals::{Signal as Asked, Signals},
     timer::{TimeoutAction, Timer},
 };
+use rustix::process::{Signal, getpid, kill_process};
 use smithay::{
     backend::{
-        input::{
-            AbsolutePositionEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent,
-            PointerButtonEvent,
-        },
+        session::{Session as _, libseat::LibSeatSession},
         winit::{self, WinitEvent},
     },
     reexports::wayland_server::BindError,
@@ -34,13 +33,13 @@ use crate::{
     compositor::Compositor,
     gl::{self, CreateError, Device},
     headless::VirtualOutput,
-    log,
+    input, log,
     memory::Memory,
     nested::Nested,
-    pointer::Scroll,
     programs::{self, Programs},
     render::DrawError,
-    socket,
+    report, socket,
+    terminal::{self, OpenError},
     trust::Source,
 };
 
@@ -53,11 +52,18 @@ const VIRTUAL_OUTPUT: VirtualOutput = VirtualOutput {
     refresh: 60_000,
 };
 
+/// How long a session may take to end when its time is over.
+const GRACE: Duration = Duration::from_secs(5);
+
 /// How a session starts.
 #[derive(Debug)]
 pub struct Options {
     /// Where the output is shown.
     pub show: Show,
+    /// How long the session lasts at most.
+    pub limit: Option<Duration>,
+    /// When the compositor breaks on purpose, to see what that leaves behind.
+    pub panic: Option<Duration>,
     /// The directory for the socket, which only the user can enter.
     pub runtime: PathBuf,
     /// The directory for the log.
@@ -73,6 +79,8 @@ pub struct Options {
 /// Where the output is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Show {
+    /// On the monitors of this machine.
+    OnMonitors,
     /// In a window of the session that runs already.
     InWindow,
     /// Nowhere.
@@ -91,6 +99,9 @@ pub enum Error {
     /// The window could not be opened.
     #[error("no window could be opened")]
     Window(#[from] winit::Error),
+    /// The monitors could not be used.
+    #[error(transparent)]
+    Monitors(#[from] OpenError),
     /// There is no renderer.
     #[error(transparent)]
     Renderer(#[from] CreateError),
@@ -120,19 +131,36 @@ pub fn run(options: Options) -> Result<(), Error> {
     let handle = event_loop.handle();
     let stop = event_loop.get_signal();
     stop_on_signals(&handle, stop.clone())?;
+    if let Some(limit) = options.limit {
+        stop_after(limit, stop.clone())?;
+    }
+    if let Some(delay) = options.panic {
+        insert(&handle, Timer::from_duration(delay), |_, (), _| {
+            panic!("this was asked for");
+        })?;
+    }
 
     let (socket, name) = socket::listen(&options.runtime)
         .map_err(|error| Error::Socket(options.runtime.clone(), error))?;
     let path = options.state.join(format!("{name}.log"));
     log::start(path, env::var("TRANSOM_LOG").ok().as_deref())
         .map_err(|error| Error::Log(options.state.clone(), error))?;
+    report::on_panic(options.state.join(format!("{name}.panic")));
     info!(
         version = env!("CARGO_PKG_VERSION"),
         socket = name,
         "started"
     );
 
+    let mut config = None;
+    let mut seat = None;
     let mut compositor = match options.show {
+        Show::OnMonitors => {
+            let config = &*config.insert(read_config(options.config.as_deref()));
+            let (compositor, session) = terminal::open(&handle, config)?;
+            seat = Some(session);
+            compositor
+        }
         Show::InWindow => open_window(&handle, stop.clone())?,
         Show::Nowhere => {
             let memory = Memory::new(gl::renderer(&Device::software()?)?);
@@ -158,12 +186,21 @@ pub fn run(options: Options) -> Result<(), Error> {
         Ok(PostAction::Continue)
     })?;
     let programs = Rc::new(RefCell::new(Programs::new(name, files, handle.clone())));
-    load_config(&handle, options.config, programs.clone(), options.command)?;
+    let sender = follow_config(&handle, programs.clone(), options.command)?;
+    match config {
+        Some(config) => send(&sender, config),
+        None => {
+            let path = options.config;
+            thread::Builder::new()
+                .name("config".into())
+                .spawn(move || send(&sender, read_config(path.as_deref())))?;
+        }
+    }
 
     let mut alarm = Alarm { handle, set: None };
     let mut result = Ok(());
     event_loop.run(None, &mut compositor, |compositor| {
-        if let Err(error) = turn(compositor, &programs.borrow(), &mut alarm) {
+        if let Err(error) = turn(compositor, &programs.borrow(), &mut alarm, seat.as_mut()) {
             result = Err(error);
             stop.stop();
         }
@@ -173,7 +210,17 @@ pub fn run(options: Options) -> Result<(), Error> {
 }
 
 /// Does what is left to do after the events of one turn of the event loop.
-fn turn(compositor: &mut Compositor, programs: &Programs, alarm: &mut Alarm) -> Result<(), Error> {
+fn turn(
+    compositor: &mut Compositor,
+    programs: &Programs,
+    alarm: &mut Alarm,
+    seat: Option<&mut LibSeatSession>,
+) -> Result<(), Error> {
+    if let Some((number, seat)) = compositor.take_terminal().zip(seat)
+        && let Err(error) = seat.change_vt(number)
+    {
+        warn!(%error, number, "the terminal could not be shown");
+    }
     compositor.run(now())?;
     for start in compositor.take_starts() {
         programs.run(compositor, &start);
@@ -198,7 +245,7 @@ fn stop_on_signals(
     handle: &LoopHandle<'static, Compositor>,
     stop: LoopSignal,
 ) -> calloop::Result<()> {
-    let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP])?;
+    let signals = Signals::new(&[Asked::SIGINT, Asked::SIGTERM, Asked::SIGHUP])?;
     insert(handle, signals, move |event, (), _| {
         info!(signal = ?event.signal(), "asked to stop");
         stop.stop();
@@ -214,32 +261,18 @@ fn open_window(
     let mut compositor = Compositor::new(Backend::Nested(Box::new(nested)), handle.clone(), now())?;
     compositor.add_output(output);
     insert(handle, events, move |event, (), compositor| match event {
-        WinitEvent::Input(InputEvent::PointerMotionAbsolute { event }) => {
-            let place = (event.x_transformed(1), event.y_transformed(1));
-            compositor.move_pointer_within(place, now());
-        }
-        WinitEvent::Input(InputEvent::PointerButton { event }) => {
-            let is_pressed = event.state() == ButtonState::Pressed;
-            compositor.button(event.button_code(), is_pressed, now());
-        }
-        WinitEvent::Input(InputEvent::PointerAxis { event }) => {
-            compositor.scroll(Scroll::from_event(&event), now());
-        }
+        WinitEvent::Input(event) => input::handle(event, compositor, now()),
         WinitEvent::Resized { size, scale_factor } => compositor.resize(size, scale_factor),
         WinitEvent::Redraw => compositor.refreshed(now()),
         WinitEvent::CloseRequested => stop.stop(),
         WinitEvent::Focus(false) => compositor.release_keys(now()),
-        WinitEvent::Input(InputEvent::Keyboard { event }) => {
-            let is_pressed = event.state() == KeyState::Pressed;
-            compositor.key(event.key_code(), is_pressed, now());
-        }
-        WinitEvent::Focus(true) | WinitEvent::Input(_) => {}
+        WinitEvent::Focus(true) => {}
     })?;
     Ok(compositor)
 }
 
 /// The time since the machine started. Clients use the same clock.
-fn now() -> Duration {
+pub(crate) fn now() -> Duration {
     Clock::<Monotonic>::new().now().into()
 }
 
@@ -269,14 +302,28 @@ impl Alarm {
     }
 }
 
-/// Loads the configuration on another thread, and starts the programs once it
-/// is there.
-fn load_config(
+/// Ends the session when its time is over. A session that does not react to
+/// that is killed, so that the machine can be used again.
+fn stop_after(limit: Duration, stop: LoopSignal) -> io::Result<()> {
+    thread::Builder::new().name("limit".into()).spawn(move || {
+        thread::sleep(limit);
+        info!("the time of the session is over");
+        stop.stop();
+        stop.wakeup();
+        thread::sleep(GRACE);
+        error!("the session did not end, so it is killed");
+        let _ = kill_process(getpid(), Signal::KILL);
+    })?;
+    Ok(())
+}
+
+/// Uses the configurations that arrive, and starts the programs with the first
+/// one.
+fn follow_config(
     handle: &LoopHandle<'static, Compositor>,
-    path: Option<PathBuf>,
     programs: Rc<RefCell<Programs>>,
     command: Vec<String>,
-) -> Result<(), Error> {
+) -> Result<channel::Sender<Config>, Error> {
     let (sender, receiver) = channel::channel();
     insert(handle, receiver, move |event, (), compositor| {
         let Event::Msg(config) = event else {
@@ -291,26 +338,26 @@ fn load_config(
         }
         programs.start(compositor, &command);
     })?;
-    match path.filter(|path| exists(path)) {
-        Some(path) => {
-            transom_config::load_in_background(path, move |config| {
-                let config = config.unwrap_or_else(|error| {
-                    error!("the configuration has mistakes, so the built-in one is used\n{error}");
-                    Config::default()
-                });
-                if sender.send(config).is_err() {
-                    warn!("the session ended before its configuration was loaded");
-                }
-            })?;
-        }
-        None => {
-            info!("there is no configuration, so the built-in one is used");
-            if sender.send(Config::default()).is_err() {
-                warn!("the configuration was not used");
-            }
-        }
+    Ok(sender)
+}
+
+fn send(sender: &channel::Sender<Config>, config: Config) {
+    if sender.send(config).is_err() {
+        warn!("the session ended before its configuration was loaded");
     }
-    Ok(())
+}
+
+/// Reads the configuration. The built-in one takes its place when it does not
+/// exist or has mistakes.
+fn read_config(path: Option<&Path>) -> Config {
+    let Some(path) = path.filter(|path| exists(path)) else {
+        info!("there is no configuration, so the built-in one is used");
+        return Config::default();
+    };
+    transom_config::load(path).unwrap_or_else(|error| {
+        error!("the configuration has mistakes, so the built-in one is used\n{error}");
+        Config::default()
+    })
 }
 
 fn exists(path: &Path) -> bool {

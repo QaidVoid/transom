@@ -17,7 +17,9 @@ const L: u32 = 38;
 const SHIFT: u32 = 42;
 const X: u32 = 45;
 const C: u32 = 46;
+const ALT: u32 = 56;
 const CAPS: u32 = 58;
+const F2: u32 = 60;
 const NUM_LOCK: u32 = 69;
 const KEYPAD_ONE: u32 = 79;
 const SUPER: u32 = 125;
@@ -143,6 +145,20 @@ fn a_window_sees_nothing_of_a_key_that_a_bind_took() {
     assert_eq!(harness[client].take_key_events(), seen);
     let quit = Start::Command(vec!["quit".into()]);
     assert_eq!(harness.take_starts(), [quit]);
+}
+
+#[test]
+fn a_window_sees_nothing_of_a_key_that_switches_the_terminal() {
+    let mut harness = configured("terminal", "");
+    let (client, _) = listener(&mut harness);
+    harness.tap(&[CTRL, ALT, F2]);
+    let seen = [
+        KeyEvent::Pressed(CTRL),
+        KeyEvent::Pressed(ALT),
+        KeyEvent::Released(ALT),
+        KeyEvent::Released(CTRL),
+    ];
+    assert_eq!(harness[client].take_key_events(), seen);
 }
 
 #[test]

@@ -99,6 +99,12 @@ impl Schedule {
         };
     }
 
+    /// Forgets the frame that was on the way, because nobody will say that it
+    /// appeared.
+    pub(crate) fn start_over(&mut self) {
+        self.phase = Phase::Due;
+    }
+
     /// Notes that the display got nothing.
     pub(crate) fn rest(&mut self, now: Duration) {
         self.phase = Phase::Resting {

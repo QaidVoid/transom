@@ -83,6 +83,10 @@ struct Session(Child);
 impl Session {
     fn signal(&mut self, signal: Signal) -> ExitStatus {
         kill_process(Pid::from_child(&self.0), signal).expect("the program is running");
+        self.end()
+    }
+
+    fn end(&mut self) -> ExitStatus {
         wait_for("the end of the program", || {
             self.0.try_wait().expect("the program is a child")
         })
@@ -186,6 +190,25 @@ fn a_session_that_ends_leaves_no_socket() {
         .expect("it exists")
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_session_ends_when_its_time_is_over() {
+    let home = Home::new("limit");
+    let mut session = home.start(&["--timeout", "1"]);
+    assert!(session.end().success());
+}
+
+#[test]
+fn a_crash_leaves_a_report() {
+    let home = Home::new("report");
+    let mut session = home.start(&["--panic", "0"]);
+    assert!(!session.end().success());
+    let path = home.0.join("state/transom/wayland-1.panic");
+    let report = fs::read_to_string(path).expect("there is a report");
+    assert!(report.contains("session.rs"), "{report}");
+    assert!(report.contains("this was asked for"), "{report}");
+    assert!(home.log("wayland-1").contains("this was asked for"));
 }
 
 #[test]

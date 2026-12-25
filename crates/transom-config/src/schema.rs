@@ -19,6 +19,7 @@ use crate::{
     config::{Config, Program, SandboxGrant},
     cursor, dragging, keyboard,
     keys::Modifiers,
+    outputs::{Gpu, OutputSettings},
     rules,
 };
 
@@ -29,6 +30,8 @@ pub(crate) struct Source {
     dynamic_workspaces: bool,
     focus_follows_pointer: bool,
     layout: SourceLayout,
+    gpu: Gpu,
+    outputs: BTreeMap<String, OutputSettings>,
     keyboard: keyboard::Source,
     cursor: cursor::Source,
     clipboard: Clipboard,
@@ -172,6 +175,8 @@ impl Source {
                 tile: tile.into(),
             },
             border,
+            gpu: source.gpu,
+            outputs: source.outputs,
             keyboard,
             cursor: source.cursor.into(),
             clipboard: source.clipboard,

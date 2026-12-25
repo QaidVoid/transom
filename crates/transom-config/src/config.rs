@@ -6,7 +6,12 @@ use serde::Deserialize;
 use transom_core::Settings;
 
 use crate::{
-    binds::Binds, clipboard::Clipboard, cursor::Cursor, dragging::Dragging, keyboard::Keyboard,
+    binds::Binds,
+    clipboard::Clipboard,
+    cursor::Cursor,
+    dragging::Dragging,
+    keyboard::Keyboard,
+    outputs::{Gpu, OutputSettings},
     rules::Rules,
 };
 
@@ -17,6 +22,10 @@ pub struct Config {
     pub settings: Settings,
     /// The width of the line around windows, in logical pixels.
     pub border: i32,
+    /// Which graphics card draws.
+    pub gpu: Gpu,
+    /// The settings of outputs, by a name of the user's choice.
+    pub outputs: BTreeMap<String, OutputSettings>,
     /// The layouts of the keyboard and how it repeats keys.
     pub keyboard: Keyboard,
     /// How the pointer looks and when it hides.

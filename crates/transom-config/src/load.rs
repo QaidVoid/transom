@@ -1,10 +1,6 @@
 //! Reading, checking and evaluating a configuration.
 
-use std::{
-    fmt, fs, io,
-    path::{Path, PathBuf},
-    thread::{self, JoinHandle},
-};
+use std::{fmt, fs, path::Path};
 
 use stav::{
     AttrPath, Diagnostics, FileDiagnostic, Host, ImportRoot, Limits, Loader, MemoryLoader,
@@ -62,7 +58,7 @@ impl Default for Config {
 /// `path` is a symbolic link, the directory of the real file counts.
 ///
 /// This can take long for a large configuration, or for one that computes
-/// much. The compositor uses [`load_in_background`].
+/// much. While a session runs, the compositor does it on a thread of its own.
 ///
 /// # Errors
 ///
@@ -71,21 +67,6 @@ impl Default for Config {
 pub fn load(path: &Path) -> Result<Config, Invalid> {
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     evaluate(DiskLoader::default(), &real)
-}
-
-/// Does what [`load`] does on a thread of its own, and hands the result to
-/// `done` on that thread. The thread cannot be stopped.
-///
-/// # Errors
-///
-/// Fails when the thread cannot be created.
-pub fn load_in_background(
-    path: PathBuf,
-    done: impl FnOnce(Result<Config, Invalid>) + Send + 'static,
-) -> io::Result<JoinHandle<()>> {
-    thread::Builder::new()
-        .name("config".into())
-        .spawn(move || done(load(&path)))
 }
 
 fn evaluate(loader: impl Loader + 'static, entry: &Path) -> Result<Config, Invalid> {

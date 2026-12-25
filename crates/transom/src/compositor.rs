@@ -16,12 +16,14 @@ use rustix::process::Pid;
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
+        drm::DrmError,
         egl::EGLDevice,
         renderer::{ImportDma, gles::GlesRenderer, utils::on_commit_buffer_handler},
     },
     input::{SeatState, keyboard::Keycode},
     output::Output,
     reexports::{
+        drm::control::crtc,
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
         },
@@ -144,7 +146,7 @@ impl Compositor {
         let windows = Windows::new(now, &config);
         let cursor = Cursor::new(match backend {
             Backend::Headless(_) => Defaults::none(),
-            Backend::Nested(_) => Defaults::from_environment(),
+            Backend::Nested(_) | Backend::Displays(_) => Defaults::from_environment(),
         });
         let mut keyboard = Keyboard::new(&mut seats, &handle, config)?;
         let pointer = Pointer::new(&mut keyboard.seat);
@@ -190,6 +192,7 @@ impl Compositor {
             inhibitors: KeyboardShortcutsInhibitState::new::<State>(&handle),
             activation: XdgActivationState::new::<State>(&handle),
             starts: Vec::new(),
+            terminal: None,
         };
         Ok(Self {
             display,
@@ -349,6 +352,11 @@ impl Compositor {
         std::mem::take(&mut self.state.starts)
     }
 
+    /// The number of the terminal that the user asked for since the last call.
+    pub(crate) fn take_terminal(&mut self) -> Option<i32> {
+        self.state.terminal.take()
+    }
+
     /// Something that can be read when requests have arrived.
     pub(crate) fn requests(&self) -> io::Result<OwnedFd> {
         self.display.as_fd().try_clone_to_owned()
@@ -481,6 +489,44 @@ impl Compositor {
         for screen in &mut state.screens {
             screen.shown(&mut state.backend, now);
         }
+    }
+
+    /// Notes that a monitor shows the frame that was on the way since `at`.
+    pub(crate) fn appeared(&mut self, crtc: crtc::Handle, at: Duration) {
+        let State {
+            backend, screens, ..
+        } = &mut self.state;
+        let Backend::Displays(displays) = backend else {
+            return;
+        };
+        let output = displays.shown(crtc);
+        let screen = screens
+            .iter_mut()
+            .find(|screen| Some(&screen.output) == output);
+        if let Some(screen) = screen {
+            screen.shown(backend, at);
+        }
+    }
+
+    /// Leaves the monitors and the keyboard to another session.
+    pub(crate) fn pause(&mut self, now: Duration) {
+        self.release_keys(now);
+        if let Backend::Displays(displays) = &mut self.state.backend {
+            displays.pause();
+        }
+    }
+
+    /// Takes the monitors back and draws everything again.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the graphics card does not belong to this session.
+    pub(crate) fn resume(&mut self) -> Result<(), DrmError> {
+        if let Backend::Displays(displays) = &mut self.state.backend {
+            displays.resume()?;
+        }
+        self.state.screens.iter_mut().for_each(Screen::start_over);
+        Ok(())
     }
 
     /// Follows a change of the window that shows the output.
@@ -619,6 +665,8 @@ pub(crate) struct State {
     pub(crate) inhibitors: KeyboardShortcutsInhibitState,
     /// What binds want to be started.
     pub(crate) starts: Vec<Start>,
+    /// The number of the terminal that the user wants to see.
+    pub(crate) terminal: Option<i32>,
 }
 
 /// Lets clients share GPU buffers, when a GPU does the drawing and can read

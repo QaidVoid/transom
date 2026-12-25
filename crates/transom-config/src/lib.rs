@@ -14,6 +14,7 @@ mod keyboard;
 mod keys;
 mod load;
 mod matcher;
+mod outputs;
 mod rules;
 mod schema;
 
@@ -24,7 +25,8 @@ pub use cursor::Cursor;
 pub use dragging::Dragging;
 pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};
-pub use load::{Invalid, load, load_in_background};
+pub use load::{Invalid, load};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};
+pub use outputs::{Gpu, OutputMode, OutputSettings};
 pub use rules::{Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};
 pub use xkbcommon::xkb::Keysym;

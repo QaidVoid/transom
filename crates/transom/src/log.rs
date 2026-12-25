@@ -3,20 +3,19 @@
 use std::{
     fs::{self, File},
     io::{self, Write},
-    panic,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Mutex,
 };
 
-use tracing::{error, level_filters::LevelFilter};
+use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 
 /// How large a log file can get. Together with the one before it, a session
 /// uses twice as much at most.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
 
-/// Writes everything that is logged from now on to `path`, panics included.
+/// Writes everything that is logged from now on to `path`.
 /// What was there before is kept as one older file, with `.old` at the end of
 /// its name.
 ///
@@ -43,13 +42,7 @@ pub fn start(path: PathBuf, filter: Option<&str>) -> io::Result<()> {
         .with(lines)
         .with(filter)
         .try_init()
-        .map_err(io::Error::other)?;
-    let usual = panic::take_hook();
-    panic::set_hook(Box::new(move |details| {
-        error!("{details}");
-        usual(details);
-    }));
-    Ok(())
+        .map_err(io::Error::other)
 }
 
 /// A file that starts anew before it gets too large.

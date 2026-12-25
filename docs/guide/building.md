@@ -1,6 +1,6 @@
 # Building from source
 
-There is no release yet. Transom can run in a window of your present session, where it arranges windows, shows panels and wallpapers, and follows the keyboard and the mouse. Copying, pasting and dragging things from one window to another works. Build it only if you want to work on it.
+There is no release yet. Transom can run on your monitors or in a window of your present session. It arranges windows, shows panels and wallpapers, and follows the keyboard and the mouse. Copying, pasting and dragging things from one window to another works. Build it only if you want to work on it.
 
 ## The compositor
 
@@ -25,7 +25,7 @@ cargo build --release
 target/release/transom -- weston-simple-egl
 ```
 
-This opens a window and starts the program inside it. The windows of programs are arranged by the layout of your configuration, with a line around each. Close the window to end the session. Without a program after `--`, only the programs of the configuration start.
+In a graphical session, this opens a window and starts the program inside it. The windows of programs are arranged by the layout of your configuration, with a line around each. Close the window to end the session. Without a program after `--`, only the programs of the configuration start.
 
 - The configuration is read from `~/.config/transom/transom.stav`, or from another file with `--config FILE`. So far, a session uses its workspaces, `layout`, `keyboard`, `cursor`, `clipboard`, `dragging`, `focus_follows_pointer`, `binds`, `modes`, `rules`, `programs`, `startup` and `env`. There are no binds without a configuration. A file with a mistake is not used at all, and the log says what is wrong.
 - The session around the window keeps the Super key for itself. Inside of the window, Alt and Super therefore change places for binds, and `Mod+Return` is Alt and Return.
@@ -44,6 +44,31 @@ This opens a window and starts the program inside it. The windows of programs ar
 - The log is in `~/.local/state/transom/`, in a file with the name of the session's socket. `TRANSOM_LOG=debug` writes more.
 - With `--headless`, there is no window and nothing is shown. That is meant for tests.
 
+## Run it on your monitors
+
+Without a graphical session, Transom uses the monitors itself. This is new, so give your first tries a time limit. Log in on a second terminal, for example with `Ctrl+Alt+F2`, and start it there.
+
+```sh
+target/release/transom --timeout 60 -- foot
+```
+
+- You need `elogind`, `systemd-logind` or `seatd`, which hand out the graphics card and the input devices.
+- `Ctrl+Alt+F1` to `Ctrl+Alt+F12` switch to another terminal and back. The windows stay open.
+- After the time limit the session ends. When it does not react within five more seconds, it is killed, and you get your terminal back.
+- The graphics card is the one with a monitor. When several have one, it is the one that the firmware used. `gpu.render` chooses another one, and cards in `gpu.ignored` are never opened. Use the names in `/dev/dri/by-path`, because the numbers in `/dev/dri` can change.
+- Each monitor shows the size that it prefers, as often as it can. An `output` in the configuration chooses something else.
+- Only the monitors of one graphics card are used, and only those that are connected at the start. They stand beside each other from the left to the right, at a scale of 1. The settings of keyboards, mice and touchpads beyond those listed above are not there yet.
+- When Transom crashes, a report is written next to the log, with `.panic` at the end of its name.
+
+```stav
+gpu { ignored = ["/dev/dri/by-path/pci-0000:01:00.0-card"] }
+
+output desk {
+  connector = "DP-1"
+  mode = { width = 2560, height = 1440, refresh = 144 }
+}
+```
+
 ## The checks
 
 One script runs the formatter, the linter, the tests, the API documentation and this site.
@@ -53,6 +78,15 @@ tests/gates.sh
 ```
 
 It prints `GATES_OK` when everything passes. The log of each step is in `target/gates/`.
+
+Another script runs Transom on the monitors of a virtual machine, with two graphics cards, a switch between terminals and a crash. Your own monitors and session are not touched. It needs QEMU, `virtme-ng`, `strace`, `openvt`, `foot`, `seatd` and a kernel image that you can read, whose modules are installed.
+
+```sh
+cargo build
+tests/displays/run.py /boot/vmlinuz
+```
+
+It prints `DISPLAYS_OK` when everything passes.
 
 ## This site
 

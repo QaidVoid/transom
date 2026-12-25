@@ -357,6 +357,12 @@ impl State {
                     is_cancelled = true;
                     return Answer::Take;
                 }
+                let terminal = terminal(key.modified_sym()).filter(|_| is_pressed && !is_nested);
+                if terminal.is_some() {
+                    state.keyboard.matcher.take(Held::Key(code.raw()));
+                    state.terminal = terminal;
+                    return Answer::Take;
+                }
                 let modifiers = [&before, after].map(|it| modifiers(it, is_nested));
                 state.keyboard.decide(is_pressed, modifiers, &key, now)
             },
@@ -684,6 +690,16 @@ fn send_keymap(keymap: &KeymapFile, keyboard: &WlKeyboard) {
 /// The time as clients learn it.
 pub(crate) fn input_time(now: Duration) -> InputTime {
     InputTime::from_micros(u64::try_from(now.as_micros()).unwrap_or(0))
+}
+
+/// The number of the terminal that a key switches to, as `Ctrl+Alt+F2` does.
+fn terminal(symbol: Keysym) -> Option<i32> {
+    let first = Keysym::XF86_Switch_VT_1.raw();
+    let index = symbol
+        .raw()
+        .checked_sub(first)
+        .filter(|index| *index < 12)?;
+    i32::try_from(index + 1).ok()
 }
 
 /// The modifiers as binds see them. In a window of another session, Super
