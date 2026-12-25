@@ -571,6 +571,8 @@ struct Floating {
   ## the opposite while you hold it. A floating window that you drop with Ctrl
   ## becomes a tiled one.
   drag_out: Bool = false
+  ## Whether pinned windows stay above a fullscreen one.
+  pins_over_fullscreen: Bool = true
 }
 
 ## Where a floating window opens. `free` is where it covers the least, and
@@ -716,6 +718,8 @@ type Action =
   ## Shows the window on more than its own workspace.
   | pin(to: PinTo)
   | unpin
+  ## Pins the window, or unpins it when it is pinned there already.
+  | toggle_pin(to: PinTo = output)
   ## Moves the window by one step, alone or with its whole group.
   | move(direction: Direction, whole_group: Bool = false)
   ## Moves the group of the window to the end of the layout, or the start.

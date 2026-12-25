@@ -86,6 +86,8 @@ pub struct FloatingSettings {
     pub snap: i32,
     /// Whether a tile floats after it was moved by hand.
     pub drag_out: bool,
+    /// Whether pinned windows stay above a fullscreen one.
+    pub pins_over_fullscreen: bool,
 }
 
 impl Default for FloatingSettings {
@@ -96,6 +98,7 @@ impl Default for FloatingSettings {
             raise: Raise::default(),
             snap: 12,
             drag_out: false,
+            pins_over_fullscreen: true,
         }
     }
 }

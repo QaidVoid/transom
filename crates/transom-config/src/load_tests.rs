@@ -94,7 +94,7 @@ fn every_setting_reaches_the_model() {
             center_single = true
           }
           tile { side = up, share = 0.6, masters = 2, new_is_master = true }
-          floating { place = pointer, remember = false, raise = on_focus, snap = 20, drag_out = true }
+          floating { place = pointer, remember = false, raise = on_focus, snap = 20, drag_out = true, pins_over_fullscreen = false }
         }
 
         gpu { render = "/dev/dri/card7", ignored = ["/dev/dri/card8"] }
@@ -195,6 +195,7 @@ fn every_setting_reaches_the_model() {
                 raise: Raise::OnFocus,
                 snap: 20,
                 drag_out: true,
+                pins_over_fullscreen: false,
             },
         },
         border: 3,
@@ -555,6 +556,13 @@ fn actions() -> Vec<(&'static str, Action)> {
                 direction: Right,
                 whole_group: true,
             }),
+        ),
+        (
+            "toggle_pin()",
+            Action::TogglePin {
+                window: None,
+                to: PinTo::Output,
+            },
         ),
         (
             "move_to_edge(forward)",

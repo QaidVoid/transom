@@ -6,7 +6,7 @@ use transom_config::Config;
 use transom_core::{
     Action, FloatCommand, LayoutKind, PinTo, Settings, Switch, WindowState, WorkspaceRef,
 };
-use transom_test::{ClientId, Configure, Harness, Picture, VirtualOutput, Window};
+use transom_test::{ClientId, Configure, Harness, Picture, Sighting, VirtualOutput, Window};
 
 const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
@@ -514,4 +514,80 @@ fn a_pinned_window_keeps_the_focus_and_draws_on_every_workspace() {
     fill(&mut harness, client, window, BLUE);
     assert_ne!(area(&harness.picture(), BLUE), None);
     assert_eq!(harness[client].frames(window).len(), frames + 1);
+}
+
+/// Lets a client draw a hundred pictures into a floating window, and returns
+/// what it noticed: the configures, how often it was asked to draw, and how
+/// many of its pictures were seen.
+fn play(name: &str, switches: bool) -> (usize, usize, usize) {
+    let mut harness = configured(name, "layout.usual = floating\nlayout.border = 4");
+    for number in [2, 3] {
+        harness.act(Action::ShowWorkspace(WorkspaceRef::Number(number)));
+        let other = harness.connect();
+        let window = harness[other].open_window();
+        harness.settle();
+        harness[other].acknowledge(window);
+        harness[other].draw(window, 250, 150, BLUE);
+        harness.settle();
+    }
+    let client = harness.connect();
+    let window = harness[client].open_window();
+    harness.settle();
+    harness[client].acknowledge(window);
+    harness[client].draw(window, 80, 60, RED);
+    harness.settle();
+    harness.act(Action::TogglePin {
+        window: None,
+        to: PinTo::Output,
+    });
+    harness.show();
+    let place = area(&harness.picture(), RED);
+    let before = harness[client].configures(window).len();
+    let frames = harness[client].frames(window).len();
+    for frame in 0..100_u8 {
+        if switches {
+            let number = 1 + u32::from(frame % 3);
+            harness.act(Action::ShowWorkspace(WorkspaceRef::Number(number)));
+        }
+        let color = [255, frame, 0];
+        harness[client].draw(window, 80, 60, color);
+        harness.settle();
+        harness.show();
+        assert_eq!(area(&harness.picture(), color), place, "{frame}");
+    }
+    let client = &harness[client];
+    let seen = client.sightings(window).iter().flatten();
+    let seen = seen.filter(|sighting| matches!(sighting, Sighting::Seen { .. }));
+    (
+        client.configures(window).len() - before,
+        client.frames(window).len() - frames,
+        seen.count(),
+    )
+}
+
+#[test]
+fn a_pinned_window_does_not_notice_that_the_workspace_changes() {
+    let quiet = play("pin-quiet", false);
+    let busy = play("pin-busy", true);
+    assert_eq!(busy, quiet);
+    assert!(quiet.1 >= 99);
+}
+
+#[test]
+fn a_pinned_window_has_a_border_of_its_own_color() {
+    let mut harness = configured("pin-border", HALVES);
+    let client = harness.connect();
+    open_and_fill(&mut harness, client, RED);
+    let mut borders = Vec::new();
+    for _ in 0..3 {
+        harness.show();
+        borders.push(harness.picture().pixel(150, 0));
+        harness.act(Action::TogglePin {
+            window: None,
+            to: PinTo::Output,
+        });
+        harness.settle();
+    }
+    assert_ne!(borders[0], borders[1]);
+    assert_eq!(borders[0], borders[2]);
 }

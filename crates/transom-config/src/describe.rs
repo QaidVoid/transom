@@ -207,6 +207,7 @@ fn action_text(action: &Action, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             Some(PinTo::Workspaces(_)) => f.write_str("Pin the window to some workspaces"),
             None => f.write_str("Unpin the window"),
         },
+        Action::TogglePin { .. } => f.write_str("Pin or unpin the window"),
         Action::ChangeWindow { command, .. } => window_text(command, f),
         Action::MoveView { change, .. } => match change {
             ViewChange::By(pixels) if *pixels < 0 => f.write_str("Move the view to the left"),

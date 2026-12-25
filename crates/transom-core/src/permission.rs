@@ -72,7 +72,7 @@ pub enum ActionKind {
     SetState,
     /// [`Action::FocusWindow`]
     FocusWindow,
-    /// [`Action::Pin`]
+    /// [`Action::Pin`] and [`Action::TogglePin`]
     Pin,
     /// [`Action::ShowScratchpad`]
     ShowScratchpad,
@@ -116,6 +116,7 @@ impl Action {
             | Self::Float { window, .. }
             | Self::SetState { window, .. }
             | Self::Pin { window, .. }
+            | Self::TogglePin { window, .. }
             | Self::PutInScratchpad { window, .. } => *window = Some(id),
             _ => return None,
         }
@@ -134,7 +135,7 @@ impl Action {
             Self::CloseWindow(_) => ActionKind::CloseWindow,
             Self::Focus { .. } => ActionKind::Focus,
             Self::FocusWindow(_) => ActionKind::FocusWindow,
-            Self::Pin { .. } => ActionKind::Pin,
+            Self::Pin { .. } | Self::TogglePin { .. } => ActionKind::Pin,
             Self::ShowScratchpad { .. } => ActionKind::ShowScratchpad,
             Self::PutInScratchpad { .. } => ActionKind::PutInScratchpad,
             Self::ChangeWindow { .. } => ActionKind::ChangeWindow,

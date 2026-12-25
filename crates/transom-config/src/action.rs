@@ -129,6 +129,10 @@ impl From<ipc::Action> for Command {
                 window: None,
                 to: Some(to.in_model()),
             },
+            ipc::Action::TogglePin { to } => Action::TogglePin {
+                window: None,
+                to: to.in_model(),
+            },
             ipc::Action::Unpin => Action::Pin {
                 window: None,
                 to: None,

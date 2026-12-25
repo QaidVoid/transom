@@ -720,6 +720,7 @@ fn settings(bytes: Bytes) -> Result<Settings> {
             raise: *bytes.choose(&[Raise::Never, Raise::OnClick, Raise::OnFocus])?,
             snap: *bytes.choose(&[0, 12, 12, 100, i32::MAX, -1])?,
             drag_out: bytes.ratio(1, 4)?,
+            pins_over_fullscreen: bytes.ratio(2, 3)?,
         },
     })
 }

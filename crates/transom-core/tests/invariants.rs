@@ -17,7 +17,7 @@ fn no_input_breaks_the_model() {
 #[test]
 fn every_pair_of_opposite_actions_restores_the_geometry() {
     let mut undone = BTreeMap::new();
-    for seed in 1..=20_u64 {
+    for seed in 1..=60_u64 {
         let mut last = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let next = || {
             last ^= last << 13;
@@ -31,5 +31,5 @@ fn every_pair_of_opposite_actions_restores_the_geometry() {
             *undone.entry(name).or_insert(0) += count;
         }
     }
-    assert_eq!(undone.len(), 16, "{undone:?}");
+    assert_eq!(undone.len(), 17, "{undone:?}");
 }

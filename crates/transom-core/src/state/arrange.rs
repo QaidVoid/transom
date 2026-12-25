@@ -121,9 +121,9 @@ impl State {
         }
     }
 
-    /// Puts the fullscreen window above everything except its dialogs and the
-    /// floating windows that were used after it. The tiles that the layout
-    /// hides stay hidden.
+    /// Puts the fullscreen window above everything except its dialogs, the
+    /// floating windows that were used after it and, if the settings say so,
+    /// the pinned ones. The tiles that the layout hides stay hidden.
     fn make_fullscreen(&self, id: WorkspaceId, hidden: &BTreeSet<WindowId>, plan: &mut Plan) {
         let output = self.workspaces[&id].output;
         let Some(area) = output.map(|output| self.outputs[&output].area) else {
@@ -143,7 +143,8 @@ impl State {
         above.insert(window);
         let is_above = |placement: &Placement| {
             let mut line = self.ancestors(placement.window);
-            placement.window != window && line.any(|other| above.contains(&other))
+            let was_used = line.any(|other| above.contains(&other));
+            placement.window != window && (was_used || self.stays_above(placement.window))
         };
         let mut above: Vec<_> = plan.placements.iter().copied().filter(is_above).collect();
         plan.placements.retain(|placement| !is_above(placement));
@@ -185,16 +186,37 @@ impl State {
     }
 
     /// The floating windows of a workspace from the lowest to the highest.
+    /// Pinned ones lie above all others, unless they cover everything.
     pub(super) fn stacked(&self, id: WorkspaceId) -> Vec<WindowId> {
         let stack = self.workspaces[&id].stack.iter().copied();
         let is_here = |window: &WindowId| self.windows[window].at == id && self.is_present(*window);
         let stack: Vec<_> = stack.filter(is_here).collect();
-        in_order(&stack, |window| {
+        let mut order = in_order(&stack, |window| {
             let parents = self.ancestors(window);
             parents
                 .skip(1)
                 .find(|parent| self.windows[parent].is_floating)
-        })
+        });
+        order.sort_by_key(|window| self.is_on_top(*window));
+        order
+    }
+
+    /// Whether a window lies above all that are not pinned. One that covers
+    /// everything does not, and neither do those that belong with it.
+    fn is_on_top(&self, id: WindowId) -> bool {
+        let is_large = |window: &WindowId| {
+            let window = &self.windows[window];
+            window.is_maximized || window.is_fullscreen
+        };
+        self.pin(id).is_some() && !self.family(&[self.root(id)]).iter().any(is_large)
+    }
+
+    /// Whether a window stays above a fullscreen one that it does not belong to,
+    /// because it is pinned.
+    fn stays_above(&self, id: WindowId) -> bool {
+        self.settings.floating.pins_over_fullscreen
+            && self.windows[&id].is_floating
+            && self.is_on_top(id)
     }
 
     pub(super) fn floating_rect(&self, id: WindowId, area: Rect) -> Rect {

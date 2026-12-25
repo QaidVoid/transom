@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use arbtest::arbitrary::{Result, Unstructured};
 use transom_config::Config;
-use transom_ipc::{Action, OtherWindow, Step, Switch, WorkspaceRef};
+use transom_ipc::{Action, OtherWindow, PinTo, Step, Switch, WorkspaceRef};
 use transom_test::{ClientId, Harness, PointerEvent, VirtualOutput, Window, any};
 
 const LEFT: u32 = 0x110;
@@ -169,6 +169,22 @@ fn programs_can_do_the_same_as_binds() {
         Ok(())
     })
     .budget_ms(3_000);
+}
+
+#[test]
+fn a_window_cannot_be_pinned_to_an_empty_list_of_workspaces() {
+    let mut harness = Harness::new(OUTPUT);
+    open(&mut harness, "one");
+    let nowhere = || PinTo::Workspaces {
+        workspaces: Vec::new(),
+    };
+    for action in [
+        Action::Pin { to: nowhere() },
+        Action::TogglePin { to: nowhere() },
+    ] {
+        assert!(action.check().is_err(), "{action:?}");
+        assert!(harness.ask(action, None).is_err());
+    }
 }
 
 #[test]

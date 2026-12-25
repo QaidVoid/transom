@@ -63,6 +63,10 @@ const FOCUSED: [f32; 4] = [0.37, 0.64, 0.98, 1.0];
 /// The color of the line around the other windows.
 const UNFOCUSED: [f32; 4] = [0.24, 0.26, 0.30, 1.0];
 
+/// The same two for windows that are pinned.
+const FOCUSED_PIN: [f32; 4] = [0.98, 0.72, 0.35, 1.0];
+const UNFOCUSED_PIN: [f32; 4] = [0.52, 0.40, 0.22, 1.0];
+
 /// The color of the line around the windows of a client that does not answer.
 const STUCK: [f32; 4] = [0.92, 0.34, 0.30, 1.0];
 
@@ -188,6 +192,7 @@ struct Wish {
     border: i32,
     bounds: transom_core::Size,
     has_focus: bool,
+    is_pinned: bool,
     is_stuck: bool,
     is_maximized: bool,
     is_fullscreen: bool,
@@ -621,6 +626,7 @@ impl Windows {
             border: self.border,
             bounds: transom_core::Size::default(),
             has_focus: false,
+            is_pinned: false,
             is_stuck: false,
             is_maximized: false,
             is_fullscreen: false,
@@ -960,6 +966,7 @@ impl Windows {
             border,
             bounds: content(output.usable, self.border).size(),
             has_focus,
+            is_pinned: window.pin.is_some(),
             is_stuck: self.is_stuck(&client.toplevel.client()),
             is_maximized: window.is_maximized,
             is_fullscreen: window.is_fullscreen,
@@ -1614,6 +1621,11 @@ impl Window {
             Wish { is_stuck: true, .. } => STUCK,
             Wish { border: 0, .. } => UNFOCUSED,
             Wish {
+                has_focus,
+                is_pinned: true,
+                ..
+            } => [UNFOCUSED_PIN, FOCUSED_PIN][usize::from(has_focus)],
+            Wish {
                 has_focus: true, ..
             } => FOCUSED,
             _ => UNFOCUSED,
@@ -1682,6 +1694,7 @@ fn subject(action: &Action, focused: Option<WindowId>) -> Option<WindowId> {
         Action::SendToWorkspace { window, .. }
         | Action::PutInScratchpad { window, .. }
         | Action::Pin { window, .. }
+        | Action::TogglePin { window, .. }
         | Action::ChangeWindow { window, .. }
         | Action::Float { window, .. }
         | Action::SetState { window, .. } => window.or(focused),

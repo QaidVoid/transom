@@ -257,6 +257,13 @@ pub enum Action {
         /// Where it is shown, or none to unpin it.
         to: Option<PinTo>,
     },
+    /// Pins a window, or unpins it when it has this pin already.
+    TogglePin {
+        /// The window, or none for the focused one.
+        window: Option<WindowId>,
+        /// Where it is shown.
+        to: PinTo,
+    },
     /// Changes a window in the layout of its workspace. One that floats knows
     /// only the commands for its size, for the center and for one step.
     ChangeWindow {

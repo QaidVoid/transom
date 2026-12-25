@@ -440,6 +440,12 @@ impl State {
                 let pin = to.map(|to| self.find_pin(to, allowed)).transpose()?;
                 self.set_pin(window, pin, changes);
             }
+            Action::TogglePin { window, to } => {
+                let window = self.find_window(window, allowed)?;
+                let pin = self.find_pin(to, allowed)?;
+                let has_it = self.pin(window) == Some(&pin);
+                self.set_pin(window, (!has_it).then_some(pin), changes);
+            }
             Action::FocusWindow(window) => {
                 let window = self.find_used(window)?;
                 let window = self.find_window(Some(window), allowed)?;

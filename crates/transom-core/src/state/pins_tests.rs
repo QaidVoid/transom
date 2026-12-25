@@ -405,3 +405,80 @@ fn a_focused_pin_returns_with_its_workspace_when_the_output_comes_back() {
     let shown = desk.state.window(film).unwrap().at;
     assert_eq!(desk.plan(shown).fullscreen, Some(film));
 }
+
+#[test]
+fn a_pinned_window_lies_above_the_others_with_its_dialogs() {
+    let (mut desk, _) = desk_with_panel();
+    let [pinned, other] = [(); 2].map(|()| desk.open_as(floating()));
+    let dialog = desk.open_as(NewWindow {
+        parent: Some(pinned),
+        ..NewWindow::default()
+    });
+    pin(&mut desk, pinned, Some(PinTo::Output));
+    desk.act(Action::Float {
+        window: Some(other),
+        command: FloatCommand::Raise,
+    });
+    let order = |desk: &Desk| -> Vec<_> {
+        let plan = desk.plan(desk.state.current_workspace());
+        plan.placements.iter().map(|it| it.window).collect()
+    };
+    assert_eq!(order(&desk), [other, pinned, dialog]);
+    pin(&mut desk, pinned, None);
+    assert_eq!(order(&desk), [pinned, dialog, other]);
+}
+
+#[test]
+fn a_pinned_window_stays_above_a_fullscreen_one_unless_the_user_wants_that_less() {
+    for is_above in [true, false] {
+        let (mut desk, _) = desk_with_panel();
+        let mut settings = Settings::default();
+        settings.floating.pins_over_fullscreen = is_above;
+        desk.apply(Input::Configured(settings));
+        let pinned = desk.open_as(floating());
+        pin(&mut desk, pinned, Some(PinTo::Output));
+        let usual = desk.open_as(floating());
+        let game = desk.open();
+        desk.set(game, WindowState::Fullscreen, Switch::On);
+        assert_eq!(desk.is_visible(pinned), is_above);
+        assert!(!desk.is_visible(usual));
+        assert!(desk.is_visible(game));
+        desk.set(pinned, WindowState::Maximized, Switch::On);
+        desk.act(Action::FocusWindow(WindowRef::Id(game)));
+        assert!(!desk.is_visible(pinned));
+    }
+}
+
+#[test]
+fn the_same_command_pins_and_unpins() {
+    let (mut desk, _) = two_outputs();
+    let window = desk.open_as(floating());
+    let toggle = |desk: &mut Desk, to| {
+        desk.act(Action::TogglePin { window: None, to });
+        desk.state.window(window).unwrap().pin.is_some()
+    };
+    assert!(toggle(&mut desk, PinTo::Output));
+    assert!(toggle(&mut desk, PinTo::Everywhere));
+    assert!(!toggle(&mut desk, PinTo::Everywhere));
+}
+
+#[test]
+fn a_maximized_pin_does_not_cover_the_window_that_is_used() {
+    let (mut desk, _) = desk_with_panel();
+    let pinned = desk.open_as(floating());
+    pin(&mut desk, pinned, Some(PinTo::Output));
+    desk.set(pinned, WindowState::Maximized, Switch::On);
+    let window = desk.open_as(floating());
+    assert_eq!(desk.state.focused_window(), Some(window));
+    assert!(desk.is_visible(window));
+}
+
+#[test]
+fn a_fullscreen_window_covers_a_pinned_tile() {
+    let (mut desk, _) = desk_with_panel();
+    let pinned = desk.open();
+    pin(&mut desk, pinned, Some(PinTo::Output));
+    let game = desk.open();
+    desk.set(game, WindowState::Fullscreen, Switch::On);
+    assert!(!desk.is_visible(pinned));
+}

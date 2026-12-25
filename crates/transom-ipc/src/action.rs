@@ -113,6 +113,12 @@ pub enum Action {
         /// Which ones.
         to: PinTo,
     },
+    /// Pins the window, or ends the pin when it has this one already.
+    TogglePin {
+        /// Which ones.
+        #[serde(default)]
+        to: PinTo,
+    },
     /// Ends a pin.
     Unpin,
     /// Moves the window by one step.
@@ -465,10 +471,11 @@ pub enum LayoutName {
 }
 
 /// Where a pinned window is shown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum PinTo {
     /// On every workspace of its output.
+    #[default]
     Output,
     /// On every workspace.
     Everywhere,
@@ -655,6 +662,9 @@ impl Action {
                 workspace.check()
             }
             Self::Pin {
+                to: PinTo::Workspaces { workspaces },
+            }
+            | Self::TogglePin {
                 to: PinTo::Workspaces { workspaces },
             } => {
                 not_empty("the list of workspaces", workspaces)?;

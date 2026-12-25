@@ -124,6 +124,7 @@ struct SourceFloating {
     raise: SourceRaise,
     snap: i32,
     drag_out: bool,
+    pins_over_fullscreen: bool,
 }
 
 #[derive(Deserialize)]
@@ -287,6 +288,7 @@ impl From<SourceFloating> for FloatingSettings {
             },
             snap: source.snap,
             drag_out: source.drag_out,
+            pins_over_fullscreen: source.pins_over_fullscreen,
         }
     }
 }
