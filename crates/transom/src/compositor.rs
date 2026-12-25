@@ -1413,6 +1413,7 @@ impl CompositorHandler for State {
         let host = host.unwrap_or_else(|| root.clone());
         self.greet(&root, &host);
         if root == *surface {
+            self.windows.pointer = self.cursor.location().map(drag::pixel);
             self.windows.commit(surface);
             self.layers.commit(surface);
             self.commit_popup(surface);

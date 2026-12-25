@@ -512,6 +512,7 @@ struct Layout {
   border:   Int where 0..=100 = 2
   scroller: Scroller = {}
   tile:     Tile = {}
+  floating: Floating = {}
 }
 
 ## A layout.
@@ -548,6 +549,26 @@ struct Scroller {
 ## When the focused column goes to the center. With `on_overflow` it does when
 ## it does not fit beside the one that had the focus before.
 type Centering = never | always | on_overflow
+
+## The settings of floating windows.
+struct Floating {
+  ## Where a window opens for which nobody chose a place. A dialog always opens
+  ## above its parent.
+  place:    FloatingPlace = free
+  ## Whether a window returns to where you put the last one of the same program
+  ## on the same output, as long as the session runs.
+  remember: Bool = true
+  ## When a window comes to the front.
+  raise:    Raising = on_click
+}
+
+## Where a floating window opens. `free` is where it covers the least, and
+## `pointer` is around the pointer.
+type FloatingPlace = free | center | pointer
+
+## When a floating window comes to the front by itself. `on_focus` counts every
+## way to give it the focus.
+type Raising = never | on_click | on_focus
 
 ## The settings of the tile layout.
 struct Tile {

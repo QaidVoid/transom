@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use arbitrary::{Result, Unstructured};
 use transom_core::{
     Action, Anchor, Axis, Centering, Change, Direction, DragKind, FixedWorkspace, FloatCommand,
-    Gaps, Grip, Input, LayoutKind, Length, Limits, NewOutput, NewWindow, Origin, OutputId,
-    OutputIdentity, OutputRef, Permissions, Pin, PinTo, Placement, Plan, Point, Rect,
-    ScrollerSettings, Settings, Size, Spot, State, Step, Switch, TileSettings, ViewChange, Window,
-    WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId, WorkspaceRef,
+    FloatingPlace, FloatingSettings, Gaps, Grip, Input, LayoutKind, Length, Limits, NewOutput,
+    NewWindow, Origin, OutputId, OutputIdentity, OutputRef, Permissions, Pin, PinTo, Placement,
+    Plan, Point, Raise, Rect, ScrollerSettings, Settings, Size, Spot, State, Step, Switch,
+    TileSettings, ViewChange, Window, WindowCommand, WindowId, WindowRef, WindowState, WorkspaceId,
+    WorkspaceRef,
 };
 
 /// The furthest that a window can be from the middle.
@@ -702,6 +703,15 @@ fn settings(bytes: Bytes) -> Result<Settings> {
             masters: bytes.int_in_range(0..=3)?,
             new_is_master: bytes.arbitrary()?,
         },
+        floating: FloatingSettings {
+            place: *bytes.choose(&[
+                FloatingPlace::Free,
+                FloatingPlace::Center,
+                FloatingPlace::Pointer,
+            ])?,
+            remember: bytes.ratio(3, 4)?,
+            raise: *bytes.choose(&[Raise::Never, Raise::OnClick, Raise::OnFocus])?,
+        },
     })
 }
 
@@ -837,6 +847,8 @@ impl Desk {
                 accepts_focus: bytes.ratio(5, 6)?,
                 limits: limits(bytes)?,
                 size: maybe(bytes, size)?,
+                app: maybe(bytes, |bytes| Ok(bytes.choose(&["a", "b"])?.to_string()))?,
+                pointer: maybe(bytes, point)?,
                 floating: maybe(bytes, |bytes| bytes.arbitrary())?,
                 spot: maybe(bytes, spot)?,
                 is_maximized: bytes.ratio(1, 20)?,

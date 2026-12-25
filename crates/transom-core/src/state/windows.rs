@@ -53,6 +53,7 @@ impl State {
             at,
             pin: None,
             scratchpad: None,
+            app: new.app,
             placed_by: new.origin,
             limits: new.limits,
             parent,
@@ -70,12 +71,15 @@ impl State {
             has_own_placement: new.floating.is_some(),
             was_tiled: false,
             opened_fixed: new.limits.is_fixed(),
+            pointer: new.pointer,
             found_spot: None,
+            first_spot: new.spot,
             grips: Default::default(),
         };
         self.windows.insert(id, window);
         self.set_floating(id, new.floating.unwrap_or(self.floats_by_default(id)));
         self.workspace_mut(at).windows.insert(0, id);
+        self.place_early(id, new.lengths);
         if new.select && new.accepts_focus {
             self.select(id, changes);
         }
@@ -92,6 +96,7 @@ impl State {
         if !self.windows.contains_key(&id) {
             return Err(Refusal::NoSuchWindow);
         }
+        self.remember_place(id);
         let heir = self.heir(&[id].into());
         let window = self.windows.remove(&id).ok_or(Refusal::NoSuchWindow)?;
         self.forget_places(id, &[]);
@@ -103,6 +108,7 @@ impl State {
             if child.parent == Some(id) {
                 child.parent = window.parent;
                 child.has_own_placement |= window.parent.is_none();
+                child.first_spot = child.spot;
                 orphans.extend(window.parent.is_none().then_some(*other));
             }
         }

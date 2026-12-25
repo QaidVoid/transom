@@ -18,7 +18,9 @@ mod tile;
 mod workspace;
 
 pub use builtin::LayoutKind;
-pub use floating::{Anchor, FloatCommand, Grip, Limits, Spot};
+pub use floating::{
+    Anchor, FloatCommand, FloatingPlace, FloatingSettings, Grip, Limits, Raise, Spot,
+};
 pub use geometry::{Axis, Direction, Point, Rect, Share, Size, Split};
 pub use id::{OutputId, WindowId, WorkspaceId};
 pub use input::{

@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 
 use crate::{
     builtin::LayoutKind,
-    floating::{FloatCommand, Limits, Spot},
+    floating::{FloatCommand, FloatingSettings, Limits, Spot},
     geometry::{Direction, Point, Rect, Size},
     id::{OutputId, WindowId, WorkspaceId},
-    layout::{Gaps, Step, ViewChange, WindowCommand},
+    layout::{Gaps, Length, Step, ViewChange, WindowCommand},
     permission::{ActionKind, Permissions},
     scroller::ScrollerSettings,
     state::DragKind,
@@ -125,6 +125,10 @@ pub struct NewWindow {
     pub select: bool,
     /// Who chose the workspace.
     pub origin: Origin,
+    /// The program that it is from, if that has a name.
+    pub app: Option<String>,
+    /// Where the pointer is among the outputs.
+    pub pointer: Option<Point>,
     /// The window it belongs to, as a dialog does.
     pub parent: Option<WindowId>,
     /// Whether its parent waits for it and gives it the focus.
@@ -135,11 +139,14 @@ pub struct NewWindow {
     pub limits: Limits,
     /// The size that its program would like, if it is known.
     pub size: Option<Size>,
+    /// The width and the height that it gets when it floats. Without them it
+    /// has the size that its program would like.
+    pub lengths: [Option<Length>; 2],
     /// Whether it floats. Without a choice, a window with a parent or with
     /// one fixed size does, and one on a floating workspace too.
     pub floating: Option<bool>,
     /// Where it floats. Without a choice, a dialog is centered above its
-    /// parent, and others cover as little as possible.
+    /// parent, and the settings say what happens to others.
     pub spot: Option<Spot>,
     /// Whether it is maximized.
     pub is_maximized: bool,
@@ -153,11 +160,14 @@ impl Default for NewWindow {
             workspace: WorkspaceRef::Current,
             select: true,
             origin: Origin::Default,
+            app: None,
+            pointer: None,
             parent: None,
             is_modal: false,
             accepts_focus: true,
             limits: Limits::default(),
             size: None,
+            lengths: [None; 2],
             floating: None,
             spot: None,
             is_maximized: false,
@@ -477,6 +487,8 @@ pub struct Settings {
     pub scroller: ScrollerSettings,
     /// The settings of the tile layout.
     pub tile: TileSettings,
+    /// The settings of floating windows.
+    pub floating: FloatingSettings,
 }
 
 impl Default for Settings {
@@ -490,6 +502,7 @@ impl Default for Settings {
             layout: LayoutKind::default(),
             scroller: ScrollerSettings::default(),
             tile: TileSettings::default(),
+            floating: FloatingSettings::default(),
         }
     }
 }

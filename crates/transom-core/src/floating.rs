@@ -69,6 +69,53 @@ impl Anchor {
     }
 }
 
+/// The settings of floating windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloatingSettings {
+    /// Where a window opens for which nobody chose a place.
+    pub place: FloatingPlace,
+    /// Whether a window returns to where the user put the last one of the same
+    /// program on the same output.
+    pub remember: bool,
+    /// When a window comes to the front.
+    pub raise: Raise,
+}
+
+impl Default for FloatingSettings {
+    fn default() -> Self {
+        Self {
+            place: FloatingPlace::default(),
+            remember: true,
+            raise: Raise::default(),
+        }
+    }
+}
+
+/// Where a floating window opens. A dialog always opens above its parent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FloatingPlace {
+    /// Where it covers the least.
+    #[default]
+    Free,
+    /// In the center.
+    Center,
+    /// Around the pointer, or where it covers the least when the pointer is on
+    /// another output.
+    Pointer,
+}
+
+/// When a floating window comes to the front by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Raise {
+    /// Never.
+    Never,
+    /// When the user clicks on it.
+    #[default]
+    OnClick,
+    /// When it gets the focus in any way.
+    OnFocus,
+}
+
 /// The sizes that the program of a window accepts. Zero means that it did not
 /// say.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -149,6 +196,13 @@ const NEIGHBORS: usize = 16;
 const CASCADE: i32 = 32;
 
 impl Spot {
+    pub(crate) fn centered(size: (Length, Length)) -> Self {
+        Self {
+            size: Some(size),
+            ..Self::default()
+        }
+    }
+
     /// The rectangle on an area. Some of it is always inside.
     pub(crate) fn resolve(self, area: Rect, natural: Option<Size>, limits: Limits) -> Rect {
         let size = match (self.size, natural) {
@@ -267,10 +321,14 @@ pub(crate) fn free_place(size: Size, area: Rect, others: &[Rect]) -> Rect {
                 .map(move |y| Rect::new(x, *y, size.width, size.height))
         })
         .min_by_key(rank);
-    let best = best.unwrap_or(area);
+    beside(best.unwrap_or(area), area, others)
+}
+
+/// Moves a rectangle a little when it would hide another one exactly.
+pub(crate) fn beside(rect: Rect, area: Rect, others: &[Rect]) -> Rect {
     let mut at = Point {
-        x: best.left(),
-        y: best.top(),
+        x: rect.left(),
+        y: rect.top(),
     };
     let hides = |at: Point| {
         let mut corners = others.iter().map(|other| (other.left(), other.top()));
@@ -284,7 +342,24 @@ pub(crate) fn free_place(size: Size, area: Rect, others: &[Rect]) -> Rect {
             };
         }
     }
-    within_reach(at, size, area)
+    within_reach(at, rect.size(), area)
+}
+
+/// The rectangle, moved and made smaller as far as it takes to have all of it in
+/// the area. The program may not accept a size that is small enough.
+pub(crate) fn inside(rect: Rect, area: Rect, limits: Limits) -> Rect {
+    let size = limits.apply(Size {
+        width: rect.width().min(area.width()),
+        height: rect.height().min(area.height()),
+    });
+    let place = |axis: Axis, at: i32, length: i32| {
+        let start = area.start(axis);
+        let last = start + (area.length(axis) - length).max(0);
+        at.clamp(start, last)
+    };
+    let x = place(Axis::Horizontal, rect.left(), size.width);
+    let y = place(Axis::Vertical, rect.top(), size.height);
+    Rect::new(x, y, size.width, size.height)
 }
 
 /// Sorts windows from the lowest to the highest, with each one directly below

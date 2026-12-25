@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
-    Action, Change, Changes, Direction, Gaps, Input, LayoutKind, NewWindow, OutputId, Refusal,
-    Settings, Step, Switch, WindowCommand, WindowRef, WindowState, WorkspaceRef,
-    state::tests::{Desk, focus, number},
+    Action, Change, Changes, Direction, Gaps, Input, LayoutKind, NewWindow, OutputId, OutputRef,
+    Refusal, Settings, Step, Switch, WindowCommand, WindowRef, WindowState, WorkspaceRef,
+    state::tests::{Desk, focus, number, settings},
 };
 
 impl Desk {
@@ -55,6 +55,31 @@ impl Desk {
         let plan = self.plan(self.state.current_workspace());
         plan.placements.iter().map(|other| other.window).collect()
     }
+}
+
+fn app(name: &str) -> NewWindow {
+    NewWindow {
+        app: Some(name.to_owned()),
+        size: Some(SMALL),
+        floating: Some(true),
+        ..NewWindow::default()
+    }
+}
+
+fn app_on(output: OutputId) -> NewWindow {
+    NewWindow {
+        workspace: WorkspaceRef::On(OutputRef::Id(output)),
+        ..app("mail")
+    }
+}
+
+fn desk_with(floating: FloatingSettings) -> (Desk, OutputId) {
+    let (mut desk, output) = desk();
+    desk.apply(Input::Configured(Settings {
+        floating,
+        ..settings(&[1, 2])
+    }));
+    (desk, output)
 }
 
 const SMALL: Size = Size {
@@ -481,4 +506,252 @@ fn a_tiled_dialog_that_the_layout_hides_stays_hidden_above_its_fullscreen_parent
     assert_eq!(seen(&desk), [true, false, false]);
     desk.set(parent, WindowState::Fullscreen, Switch::On);
     assert_eq!(seen(&desk), [true, false, false]);
+}
+
+/// Moves the lower right corner of a window and then all of it.
+fn put(desk: &mut Desk, window: WindowId, grow: (i32, i32), by: (i32, i32)) -> Rect {
+    desk.float(
+        window,
+        FloatCommand::ResizeBy {
+            x: Grip::End,
+            y: Grip::End,
+            by: Point {
+                x: grow.0,
+                y: grow.1,
+            },
+        },
+    );
+    desk.float(window, FloatCommand::MoveBy(Point { x: by.0, y: by.1 }));
+    desk.rect(window)
+}
+
+#[test]
+fn a_window_returns_to_its_size_and_place_on_each_output() {
+    let (mut desk, left) = desk();
+    let right = desk.plug("B");
+    let mut rects = Vec::new();
+    for (output, grow, by) in [(left, (90, 60), (400, 90)), (right, (-50, 20), (-300, -70))] {
+        let window = desk.open_as(app_on(output));
+        rects.push((output, put(&mut desk, window, grow, by)));
+        desk.apply(Input::WindowClosed(window));
+    }
+    assert_ne!(rects[0].1, rects[1].1);
+    for (output, rect) in rects {
+        let other = desk.open_as(NewWindow {
+            app: Some("other".into()),
+            ..app_on(output)
+        });
+        assert_ne!(desk.rect(other), rect);
+        let window = desk.open_as(app_on(output));
+        assert_eq!(desk.rect(window), rect);
+    }
+}
+
+#[test]
+fn a_window_that_returns_is_inside_an_output_that_became_smaller() {
+    let (mut desk, output) = desk();
+    let window = desk.open_as(app("mail"));
+    put(&mut desk, window, (900, 500), (1500, 800));
+    desk.apply(Input::WindowClosed(window));
+    desk.resize_output(output, 1000, 600);
+    let window = desk.open_as(app("mail"));
+    assert_eq!(desk.rect(window), Rect::new(0, 0, 1000, 600));
+}
+
+#[test]
+fn a_place_of_another_size_still_counts() {
+    let (mut desk, _) = desk();
+    let window = desk.open_as(app("mail"));
+    let rect = put(&mut desk, window, (0, 0), (-500, 200));
+    desk.apply(Input::WindowClosed(window));
+    let window = desk.open_as(NewWindow {
+        size: Some(Size {
+            width: 500,
+            height: 100,
+        }),
+        ..app("mail")
+    });
+    assert_eq!(desk.rect(window).size().width, 500);
+    assert_eq!(desk.rect(window).left(), rect.left());
+}
+
+#[test]
+fn a_window_that_returns_does_not_hide_another_one_of_its_program() {
+    let (mut desk, _) = desk();
+    let window = desk.open_as(app("mail"));
+    let rect = put(&mut desk, window, (40, 40), (300, 100));
+    desk.apply(Input::WindowClosed(window));
+    let rects = [(); 3].map(|()| {
+        let window = desk.open_as(app("mail"));
+        desk.rect(window)
+    });
+    assert_eq!(rects[0], rect);
+    for (rect, other) in [(0, 1), (0, 2), (1, 2)] {
+        assert_ne!(rects[rect], rects[other]);
+        assert_eq!(rects[rect].size(), rects[other].size());
+    }
+}
+
+#[test]
+fn only_a_place_that_the_user_chose_is_remembered() {
+    let (mut desk, _) = desk();
+    let blocker = desk.open_as(app("other"));
+    let window = desk.open_as(app("mail"));
+    let beside = desk.rect(window);
+    desk.apply(Input::WindowClosed(window));
+    desk.apply(Input::WindowClosed(blocker));
+    let window = desk.open_as(app("mail"));
+    assert_ne!(desk.rect(window), beside);
+    assert_eq!(desk.rect(window).center(), Point { x: 960, y: 540 });
+
+    let rect = put(&mut desk, window, (40, 40), (300, 100));
+    let dialog = desk.open_as(NewWindow {
+        parent: Some(window),
+        ..app("mail")
+    });
+    put(&mut desk, dialog, (0, 0), (-600, 0));
+    desk.apply(Input::WindowClosed(window));
+    desk.apply(Input::WindowClosed(dialog));
+    let window = desk.open_as(app("mail"));
+    assert_eq!(desk.rect(window), rect);
+}
+
+#[test]
+fn a_rule_wins_over_the_place_that_is_remembered() {
+    let (mut desk, _) = desk();
+    let window = desk.open_as(app("mail"));
+    let rect = put(&mut desk, window, (100, 100), (300, 100));
+    desk.apply(Input::WindowClosed(window));
+
+    let corner = Spot {
+        x: Anchor::End(10),
+        y: Anchor::End(10),
+        size: None,
+    };
+    let window = desk.open_as(NewWindow {
+        spot: Some(corner),
+        ..app("mail")
+    });
+    let found = desk.rect(window);
+    assert_eq!((found.right(), found.bottom()), (1910, 1070));
+    assert_eq!(found.size(), rect.size());
+    desk.apply(Input::WindowClosed(window));
+
+    let window = desk.open_as(NewWindow {
+        lengths: [Some(Length::Pixels(600)), None],
+        ..app("mail")
+    });
+    let found = desk.rect(window);
+    assert_eq!((found.width(), found.height()), (600, rect.height()));
+    assert_eq!(found.top(), rect.top());
+}
+
+#[test]
+fn windows_with_a_size_from_a_rule_do_not_cover_each_other() {
+    let (mut desk, _) = desk();
+    let sized = NewWindow {
+        size: None,
+        lengths: [Some(Length::Pixels(500)), Some(Length::Pixels(400))],
+        ..app("mail")
+    };
+    let rects = [(); 3].map(|()| {
+        let window = desk.open_as(sized.clone());
+        desk.rect(window)
+    });
+    for (index, rect) in rects.iter().enumerate() {
+        assert_eq!((rect.width(), rect.height()), (500, 400));
+        assert!(
+            rects[index + 1..]
+                .iter()
+                .all(|other| !rect.overlaps(*other))
+        );
+    }
+}
+
+#[test]
+fn nothing_is_remembered_when_the_user_does_not_want_that() {
+    let (mut desk, _) = desk_with(FloatingSettings {
+        remember: false,
+        ..FloatingSettings::default()
+    });
+    let window = desk.open_as(app("mail"));
+    let rect = desk.rect(window);
+    put(&mut desk, window, (100, 100), (300, 100));
+    desk.apply(Input::WindowClosed(window));
+    let window = desk.open_as(app("mail"));
+    assert_eq!(desk.rect(window), rect);
+}
+
+#[test]
+fn windows_open_around_the_pointer_when_the_user_wants_that() {
+    let (mut desk, _) = desk_with(FloatingSettings {
+        place: FloatingPlace::Pointer,
+        ..FloatingSettings::default()
+    });
+    let mut open_at = |x, y| {
+        let window = desk.open_as(NewWindow {
+            pointer: Some(Point { x, y }),
+            ..app("mail")
+        });
+        desk.rect(window)
+    };
+    assert_eq!(open_at(500, 700).center(), Point { x: 500, y: 700 });
+    assert_eq!(open_at(1900, 5), Rect::new(1620, 0, 300, 200));
+    assert_eq!(open_at(4000, 500).center(), Point { x: 960, y: 540 });
+}
+
+#[test]
+fn windows_open_in_the_center_when_the_user_wants_that() {
+    let (mut desk, _) = desk_with(FloatingSettings {
+        place: FloatingPlace::Center,
+        ..FloatingSettings::default()
+    });
+    let first = desk.open_as(app("mail"));
+    let second = desk.open_as(app("other"));
+    assert_eq!(desk.rect(first).center(), Point { x: 960, y: 540 });
+    assert!(desk.rect(second).overlaps(desk.rect(first)));
+    assert_ne!(desk.rect(second), desk.rect(first));
+}
+
+#[test]
+fn a_window_comes_to_the_front_when_the_user_wants_that() {
+    for (raise, by_click, by_key) in [
+        (Raise::Never, false, false),
+        (Raise::OnClick, true, false),
+        (Raise::OnFocus, true, true),
+    ] {
+        let (mut desk, output) = desk_with(FloatingSettings {
+            raise,
+            ..FloatingSettings::default()
+        });
+        let lower = desk.open_as(app("mail"));
+        let upper = desk.open_as(app("other"));
+        desk.act(Action::FocusWindow(WindowRef::Id(lower)));
+        assert_eq!(desk.order().last() == Some(&lower), by_key, "{raise:?}");
+        desk.float(upper, FloatCommand::Raise);
+        desk.apply(Input::Pointer {
+            output,
+            window: Some(lower),
+            is_pressed: true,
+        });
+        assert_eq!(desk.order().last() == Some(&lower), by_click, "{raise:?}");
+    }
+}
+
+#[test]
+fn a_dialog_does_not_change_where_its_program_opens() {
+    let (mut desk, _) = desk();
+    let window = desk.open_as(app("mail"));
+    let rect = put(&mut desk, window, (40, 40), (300, 100));
+    desk.apply(Input::WindowClosed(window));
+    let window = desk.open_as(app("mail"));
+    let dialog = desk.open_as(NewWindow {
+        parent: Some(window),
+        ..app("mail")
+    });
+    put(&mut desk, dialog, (0, 0), (-600, 0));
+    desk.apply(Input::WindowClosed(dialog));
+    desk.apply(Input::WindowClosed(window));
+    let window = desk.open_as(app("mail"));
+    assert_eq!(desk.rect(window), rect);
 }

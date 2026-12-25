@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use stav::{Diagnostics, Evaluated};
 use transom_core::{
-    Centering, FixedWorkspace, Gaps, OutputIdentity, ScrollerSettings, Settings, TileSettings,
+    Centering, FixedWorkspace, FloatingPlace, FloatingSettings, Gaps, OutputIdentity, Raise,
+    ScrollerSettings, Settings, TileSettings,
 };
 
 use transom_ipc as ipc;
@@ -77,6 +78,7 @@ struct SourceLayout {
     border: i32,
     scroller: SourceScroller,
     tile: SourceTile,
+    floating: SourceFloating,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +114,30 @@ struct SourceTile {
     share: f64,
     masters: u32,
     new_is_master: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceFloating {
+    place: SourcePlace,
+    remember: bool,
+    raise: SourceRaise,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SourcePlace {
+    Free,
+    Center,
+    Pointer,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SourceRaise {
+    Never,
+    OnClick,
+    OnFocus,
 }
 
 impl Source {
@@ -154,6 +180,7 @@ impl Source {
             border,
             scroller,
             tile,
+            floating,
         } = source.layout;
         Ok(Config {
             settings: Settings {
@@ -165,6 +192,7 @@ impl Source {
                 layout: usual.in_model(),
                 scroller: scroller.into(),
                 tile: tile.into(),
+                floating: floating.into(),
             },
             border,
             gpu: source.gpu,
@@ -237,6 +265,24 @@ impl From<SourceTile> for TileSettings {
             share: millionths(source.share).unsigned_abs(),
             masters: source.masters,
             new_is_master: source.new_is_master,
+        }
+    }
+}
+
+impl From<SourceFloating> for FloatingSettings {
+    fn from(source: SourceFloating) -> Self {
+        Self {
+            place: match source.place {
+                SourcePlace::Free => FloatingPlace::Free,
+                SourcePlace::Center => FloatingPlace::Center,
+                SourcePlace::Pointer => FloatingPlace::Pointer,
+            },
+            remember: source.remember,
+            raise: match source.raise {
+                SourceRaise::Never => Raise::Never,
+                SourceRaise::OnClick => Raise::OnClick,
+                SourceRaise::OnFocus => Raise::OnFocus,
+            },
         }
     }
 }

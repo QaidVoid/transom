@@ -107,6 +107,8 @@ pub(crate) struct Windows {
     /// The place that a dragged tile would take, and what shows it.
     landing: Option<Landing>,
     landing_frame: Frame,
+    /// Where the pointer is among the outputs.
+    pub(crate) pointer: Option<transom_core::Point>,
     /// The numbers of the fixed workspaces that were shown.
     used: BTreeSet<u32>,
     /// Whether the windows may have to be told something.
@@ -214,6 +216,7 @@ impl Windows {
             list: Vec::new(),
             questions: Vec::new(),
             unresponsive: Vec::new(),
+            pointer: None,
             used: BTreeSet::new(),
             landing: None,
             landing_frame: Frame::new(FOCUSED),
@@ -739,19 +742,20 @@ impl Windows {
 
     fn identify(&mut self, index: usize) {
         let matching = self.matching(index);
-        if self.list[index].matching == matching {
-            return;
-        }
-        let opening = self.rules.opening(&matching);
         let window = &mut self.list[index];
-        window.matching = matching;
-        self.is_stale = true;
         let Some(id) = window.id else {
+            window.matching = matching;
             if window.toplevel.is_initial_configure_sent() {
                 self.prepare(index);
             }
             return;
         };
+        if window.matching == matching {
+            return;
+        }
+        let opening = self.rules.opening(&matching);
+        window.matching = matching;
+        self.is_stale = true;
         if window.is_settled || window.opening == opening {
             return;
         }
@@ -887,13 +891,17 @@ impl Windows {
             (None, None, Some(output)) => (WorkspaceRef::On(OutputRef::Id(output)), Origin::Client),
             (None, None, None) => (WorkspaceRef::Current, Origin::Default),
         };
+        let app = with_texts(&window.toplevel, |[app_id, ..]| app_id.to_owned());
         NewWindow {
             workspace,
             select: opening.focus.unwrap_or(!self.is_unexpected(window)),
             origin,
+            app: Some(app).filter(|app| !app.is_empty()),
+            pointer: self.pointer,
             parent,
             is_modal: is_modal(&window.toplevel),
             limits: limits(&window.toplevel, self.border),
+            lengths: [opening.width, opening.height],
             floating: opening.is_floating,
             spot: opening.position.map(|(x, y)| spot(x, y, &opening)),
             is_maximized: opening.is_maximized.unwrap_or(window.request.is_maximized),
@@ -908,7 +916,12 @@ impl Windows {
         let opened = model.apply(Input::WindowOpened(new));
         let id = opened.ok()?.new_window?;
         let opening = self.rules.opening(&self.list[index].matching);
-        let mut actions = sizes(id, &opening);
+        let is_floating = model.window(id).is_some_and(|window| window.is_floating);
+        let mut actions = if is_floating {
+            Vec::new()
+        } else {
+            sizes(id, &opening)
+        };
         if opening.pin.is_some() {
             actions.push(Action::Pin {
                 window: Some(id),

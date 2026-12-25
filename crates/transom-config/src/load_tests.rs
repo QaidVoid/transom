@@ -6,9 +6,9 @@ use std::{
 
 use transom_core::{
     Action, ActionKind, Anchor, Centering, Change, Direction, DragKind, FixedWorkspace,
-    FloatCommand, Gaps, LayoutKind, Length, MAX_WORKSPACE_NUMBER, OutputIdentity, OutputRef, PinTo,
-    Point, ScrollerSettings, Settings, Spot, Step, Switch, TileSettings, ViewChange, WindowCommand,
-    WindowRef, WindowState, WorkspaceRef,
+    FloatCommand, FloatingPlace, FloatingSettings, Gaps, LayoutKind, Length, MAX_WORKSPACE_NUMBER,
+    OutputIdentity, OutputRef, PinTo, Point, Raise, ScrollerSettings, Settings, Spot, Step, Switch,
+    TileSettings, ViewChange, WindowCommand, WindowRef, WindowState, WorkspaceRef,
 };
 
 use super::*;
@@ -93,6 +93,7 @@ fn every_setting_reaches_the_model() {
             center_single = true
           }
           tile { side = up, share = 0.6, masters = 2, new_is_master = true }
+          floating { place = pointer, remember = false, raise = on_focus }
         }
 
         gpu { render = "/dev/dri/card7", ignored = ["/dev/dri/card8"] }
@@ -186,6 +187,11 @@ fn every_setting_reaches_the_model() {
                 share: 600_000,
                 masters: 2,
                 new_is_master: true,
+            },
+            floating: FloatingSettings {
+                place: FloatingPlace::Pointer,
+                remember: false,
+                raise: Raise::OnFocus,
             },
         },
         border: 3,

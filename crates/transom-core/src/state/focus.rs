@@ -7,6 +7,7 @@ use std::{
 
 use super::{State, Window};
 use crate::{
+    floating::{FloatCommand, Raise},
     geometry::{Direction, nearest_center},
     id::{OutputId, WindowId, WorkspaceId},
     input::{Changes, Refusal, Switch, WindowRef, WindowState},
@@ -78,6 +79,9 @@ impl State {
             workspace.windows.retain(|window| !line.contains(window));
             workspace.windows.extend(line);
             changes.windows = true;
+        }
+        if self.settings.floating.raise == Raise::OnFocus {
+            self.float(id, FloatCommand::Raise, changes);
         }
     }
 
@@ -178,6 +182,10 @@ impl State {
             })
         };
         let window = window.filter(is_here);
+        let is_raised = is_pressed && self.settings.floating.raise != Raise::Never;
+        if let Some(window) = window.filter(|_| is_raised) {
+            self.float(window, FloatCommand::Raise, changes);
+        }
         let Some(window) = window.filter(|id| self.focused_window() != Some(*id)) else {
             return Ok(());
         };

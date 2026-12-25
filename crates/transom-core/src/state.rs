@@ -15,7 +15,7 @@ pub use self::drag::{Drag, DragKind, Landing};
 
 use crate::{
     floating::{Grip, Limits, Spot},
-    geometry::{Rect, Size},
+    geometry::{Point, Rect, Size},
     id::{Ids, OutputId, WindowId, WorkspaceId},
     input::{
         Action, Changes, Input, Origin, OutputIdentity, OutputRef, Refusal, Settings, WorkspaceRef,
@@ -42,6 +42,9 @@ pub struct State {
     active: Option<OutputId>,
     chosen: Option<OutputId>,
     drag: Option<Drag>,
+    /// Where the user put floating windows that closed, by their program and
+    /// their output.
+    places: BTreeMap<(String, OutputIdentity), Spot>,
     /// The scratchpads that have a window or wait for one, by name.
     scratchpads: BTreeMap<String, Scratchpad>,
     /// How many programs were started for scratchpads.
@@ -103,6 +106,8 @@ pub struct Window {
     /// The name of the scratchpad it is in. Dialogs follow their parent
     /// instead.
     pub scratchpad: Option<String>,
+    /// The program that it is from, if that has a name.
+    pub app: Option<String>,
     /// Who chose the workspace.
     pub placed_by: Origin,
     /// The sizes that its program accepts.
@@ -138,8 +143,12 @@ pub struct Window {
     /// Whether it opened with a fixed size, so that it floats by default.
     /// Later limits do not make it float or tile it.
     opened_fixed: bool,
+    /// Where the pointer was when it opened.
+    pointer: Option<Point>,
     /// The spot that was found for it because nobody gave it one.
     found_spot: Option<Spot>,
+    /// Its first spot, no matter who chose it.
+    first_spot: Option<Spot>,
     /// The edges that were dragged last.
     grips: [Grip; 2],
 }
@@ -175,6 +184,7 @@ impl State {
             active: None,
             chosen: None,
             drag: None,
+            places: BTreeMap::new(),
             scratchpads: BTreeMap::new(),
             starts: 0,
             moments: 0,

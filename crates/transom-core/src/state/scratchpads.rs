@@ -5,6 +5,7 @@
 
 use super::State;
 use crate::{
+    floating::Spot,
     id::{WindowId, WorkspaceId},
     input::{Changes, Refusal, Start, Switch},
     permission::Allowed,
@@ -229,7 +230,8 @@ impl State {
             let root = self.root(window);
             let window = self.window_mut(root);
             if window.spot == window.found_spot {
-                window.spot = None;
+                let size = window.spot.and_then(|spot| spot.size);
+                window.spot = size.map(Spot::centered);
             }
             if is_wanted {
                 let is_there = self.workspaces.contains_key(&on);

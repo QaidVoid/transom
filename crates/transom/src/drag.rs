@@ -101,7 +101,7 @@ impl State {
     clippy::cast_possible_truncation,
     reason = "the pointer is always on an output"
 )]
-fn pixel(location: Point<f64, Logical>) -> transom_core::Point {
+pub(crate) fn pixel(location: Point<f64, Logical>) -> transom_core::Point {
     transom_core::Point {
         x: location.x.floor() as i32,
         y: location.y.floor() as i32,

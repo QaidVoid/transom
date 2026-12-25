@@ -4,11 +4,14 @@ use std::collections::BTreeSet;
 
 use super::{State, Window};
 use crate::{
-    floating::{FloatCommand, Spot, free_place, in_order, sized, within_reach},
+    floating::{
+        FloatCommand, FloatingPlace, Spot, beside, free_place, in_order, inside, sized,
+        within_reach,
+    },
     geometry::{Point, Rect, Size},
     id::{WindowId, WorkspaceId},
-    input::Changes,
-    layout::{Arrangement, Layout, LayoutCommand, Placement, Plan, WindowInfo},
+    input::{Changes, OutputIdentity},
+    layout::{Arrangement, Layout, LayoutCommand, Length, Placement, Plan, WindowInfo},
 };
 
 /// What a layout is told about its workspace.
@@ -214,39 +217,129 @@ impl State {
             if area.is_empty() {
                 continue;
             }
-            let mut plan = Plan::default();
-            self.arrange(home, &mut plan);
-            let rect = self.floating_rect(id, area);
-            let size = rect.size();
-            let parent = self.windows[&id].parent;
-            let parent = parent.and_then(|parent| plan.placement(parent));
-            let is_scratchpad = self.windows[&id].scratchpad.is_some();
-            let rect = match parent {
-                _ if is_scratchpad => rect,
-                Some(parent) => {
-                    let taken = self.windows[&parent.window].size;
-                    let covered = taken.map_or(parent.rect, |taken| self.covered(parent, taken));
-                    let middle = covered.center();
-                    let at = Point {
-                        x: middle.x - size.width / 2,
-                        y: middle.y - size.height / 2,
-                    };
-                    within_reach(at, size, area)
-                }
-                None => {
-                    let others = plan.placements.iter().filter(|other| {
-                        let window = &self.windows[&other.window];
-                        window.is_floating && window.spot.is_some()
-                    });
-                    let others: Vec<_> = others.map(|other| other.rect).collect();
-                    free_place(size, area, &others)
-                }
-            };
-            let spot = Some(Spot::default().moved_to(rect, area));
-            let window = self.window_mut(id);
-            (window.spot, window.found_spot) = (spot, spot);
+            self.find_spot(id, area);
             changes.windows = true;
             self.touch(home, changes);
+        }
+    }
+
+    fn find_spot(&mut self, id: WindowId, area: Rect) {
+        let size = self.floating_rect(id, area).size();
+        let rect = self.place_for(id, area);
+        let mut spot = self.windows[&id].spot.unwrap_or_default();
+        if rect.size() != size {
+            spot.size = Some(in_pixels(rect.size()));
+        }
+        let spot = Some(spot.moved_to(rect, area));
+        let window = self.window_mut(id);
+        (window.spot, window.found_spot, window.first_spot) = (spot, spot, spot);
+    }
+
+    /// Where a window of a known size opens.
+    fn place_for(&self, id: WindowId, area: Rect) -> Rect {
+        let window = &self.windows[&id];
+        let rect = self.floating_rect(id, area);
+        if window.scratchpad.is_some() {
+            return rect;
+        }
+        let size = rect.size();
+        let around = |middle: Point| Point {
+            x: middle.x.saturating_sub(size.width / 2),
+            y: middle.y.saturating_sub(size.height / 2),
+        };
+        let mut plan = Plan::default();
+        self.arrange(window.at, &mut plan);
+        let parent = window.parent;
+        if let Some(parent) = parent.and_then(|parent| plan.placement(parent)) {
+            let taken = self.windows[&parent.window].size;
+            let covered = taken.map_or(parent.rect, |taken| self.covered(parent, taken));
+            return within_reach(around(covered.center()), size, area);
+        }
+        let others = self.others(id, &plan);
+        if let Some(mut spot) = self.remembered(id) {
+            spot.size = window.spot.map_or(spot.size, |own| own.size);
+            let rect = spot.resolve(area, window.natural, window.limits);
+            return beside(inside(rect, area, window.limits), area, &others);
+        }
+        let pointer = window.pointer.filter(|at| area.contains(*at));
+        match (self.settings.floating.place, pointer) {
+            (FloatingPlace::Center, _) => beside(rect, area, &others),
+            (FloatingPlace::Pointer, Some(pointer)) => {
+                let at = around(pointer);
+                let rect = Rect::new(at.x, at.y, size.width, size.height);
+                beside(inside(rect, area, window.limits), area, &others)
+            }
+            _ => free_place(size, area, &others),
+        }
+    }
+
+    /// The rectangles of the other floating windows in a plan that have a spot.
+    fn others(&self, id: WindowId, plan: &Plan) -> Vec<Rect> {
+        let others = plan.placements.iter().filter(|other| {
+            let window = &self.windows[&other.window];
+            other.window != id && window.is_floating && window.spot.is_some()
+        });
+        others.map(|other| other.rect).collect()
+    }
+
+    /// Where the user put the last window of the same program on the same
+    /// output, if that counts for this one.
+    fn remembered(&self, id: WindowId) -> Option<Spot> {
+        let window = &self.windows[&id];
+        let is_free = window.parent.is_none() && window.scratchpad.is_none();
+        if !is_free || !self.settings.floating.remember {
+            return None;
+        }
+        self.places.get(&self.place_key(id)?).copied()
+    }
+
+    fn place_key(&self, id: WindowId) -> Option<(String, OutputIdentity)> {
+        let window = &self.windows[&id];
+        let output = self.workspaces[&window.at].output?;
+        Some((window.app.clone()?, self.outputs[&output].identity.clone()))
+    }
+
+    /// Gives a new floating window its place when its size is known before its
+    /// program draws it, because of a rule or of the last window of that
+    /// program.
+    pub(super) fn place_early(&mut self, id: WindowId, [width, height]: [Option<Length>; 2]) {
+        let window = &self.windows[&id];
+        let chosen = window.spot;
+        let area = self.usable(window.at);
+        if !window.is_floating || chosen.is_some_and(|spot| spot.size.is_some()) {
+            return;
+        }
+        if area.is_empty() {
+            let size = width.zip(height).map(Spot::centered);
+            self.window_mut(id).spot = chosen.or(size);
+            return;
+        }
+        let last = self.remembered(id).and_then(|spot| spot.size);
+        if width.or(height).is_none() && last.is_none() {
+            return;
+        }
+        let other = last.unwrap_or(in_pixels(self.floating_rect(id, area).size()));
+        let size = (width.unwrap_or(other.0), height.unwrap_or(other.1));
+        let mut spot = chosen.unwrap_or_default();
+        spot.size = Some(size);
+        let window = self.window_mut(id);
+        (window.spot, window.first_spot) = (Some(spot), Some(spot));
+        if chosen.is_none() {
+            self.find_spot(id, area);
+        }
+    }
+
+    /// Remembers where the user put a window that closes now.
+    pub(super) fn remember_place(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        let is_free = window.parent.is_none() && window.scratchpad.is_none();
+        if !window.is_floating || !is_free || window.spot == window.first_spot {
+            return;
+        }
+        if let Some((key, spot)) = self.place_key(id).zip(window.spot) {
+            self.places.insert(key, spot);
         }
     }
 
@@ -314,4 +407,8 @@ impl State {
             }
         }
     }
+}
+
+fn in_pixels(size: Size) -> (Length, Length) {
+    (Length::Pixels(size.width), Length::Pixels(size.height))
 }
