@@ -12,6 +12,7 @@ use transom::{
 };
 use transom_config::{Config, Invalid, Start};
 use transom_core::{Action, Origin, OutputId};
+use transom_ipc::State;
 
 use crate::{Client, Hostile};
 
@@ -30,6 +31,8 @@ pub struct Harness {
     clients: Vec<Client>,
     output: OutputId,
     now: Duration,
+    /// What a program knows that follows every event.
+    known: State,
 }
 
 impl Harness {
@@ -56,6 +59,7 @@ impl Harness {
             compositor,
             clients: Vec::new(),
             now: Duration::ZERO,
+            known: State::default(),
         }
     }
 
@@ -81,6 +85,7 @@ impl Harness {
             compositor,
             clients: Vec::new(),
             now: Duration::ZERO,
+            known: State::default(),
         }
     }
 
@@ -382,9 +387,37 @@ impl Harness {
                 .expect("the compositor handles requests");
             let events: usize = self.clients.iter_mut().map(Client::exchange).sum();
             if requests == 0 && events == 0 {
-                return;
+                break;
             }
         }
+        if let Some(state) = self.compositor.news(Some(&self.known)) {
+            for event in self.known.changes(&state) {
+                self.known.apply(event);
+            }
+        }
+        assert_eq!(
+            self.known,
+            self.compositor.describe(),
+            "a program that follows the events misses something"
+        );
+    }
+
+    /// What a program knows about the session that follows every event.
+    pub fn known(&self) -> &State {
+        &self.known
+    }
+
+    /// Does what another program asks for, with this window or with the focused
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when this is not possible.
+    pub fn ask(&mut self, action: transom_ipc::Action, window: Option<u64>) -> Result<(), String> {
+        self.settle();
+        let result = self.compositor.act_for_program(action, window, self.now);
+        self.settle();
+        result
     }
 
     /// Moves the clock forward and lets everything happen in its time.

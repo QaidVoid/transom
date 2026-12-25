@@ -208,12 +208,12 @@ impl State {
 
     fn move_view(&mut self, workspace: WorkspaceRef, change: ViewChange) {
         let action = Action::MoveView { workspace, change };
-        self.windows.act(action, Origin::User);
+        let _ = self.windows.act(action, Origin::User);
     }
 
     fn show_workspace(&mut self, workspace: WorkspaceRef) {
         let action = Action::ShowWorkspace(workspace);
-        self.windows.act(action, Origin::User);
+        let _ = self.windows.act(action, Origin::User);
     }
 
     fn push_edge(&mut self, location: Point<f64, Logical>, now: Duration) {
@@ -346,7 +346,7 @@ impl State {
             && self.windows.model.focused_window() != Some(window)
         {
             let action = Action::FocusWindow(WindowRef::Id(window));
-            self.windows.act(action, Origin::User);
+            let _ = self.windows.act(action, Origin::User);
         }
     }
 }

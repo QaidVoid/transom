@@ -40,6 +40,7 @@ impl State {
             return false;
         };
         self.monitors.is_stale = false;
+        self.has_news = true;
         self.monitors.connect(heads);
         let wishes = self.monitors.wishes();
         let outcome = self.switch(&wishes, now, |switching, wanted| switching.follow(wanted));
@@ -68,6 +69,7 @@ impl State {
         let head = head.or_else(|| self.monitors.find(output));
         let head = head.ok_or(Refusal::NoSuchMonitor)?;
         let undo = self.monitors.change(head, change, confirm, now)?;
+        self.has_news = true;
         let wishes = self.monitors.wishes_for(head);
         let mut result = Ok(());
         let outcome = self.switch(&wishes, now, |switching, wanted| {

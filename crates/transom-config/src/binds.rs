@@ -8,8 +8,9 @@ use transom_core::{
     Action, Change, DragKind, FloatCommand, OutputRef, Switch, WindowCommand, WorkspaceRef,
 };
 
+use transom_ipc as ipc;
+
 use crate::{
-    action,
     keyboard::LayoutChoice,
     keys::{self, Modifiers, Stroke},
     outputs::OutputChange,
@@ -157,7 +158,7 @@ impl Command {
 /// The settings about binds in the shape of the prelude.
 pub(crate) struct Source {
     pub chord_timeout_ms: u64,
-    pub binds: BTreeMap<String, action::Source>,
+    pub binds: BTreeMap<String, ipc::Action>,
     pub detailed_binds: BTreeMap<String, SourceBind>,
     pub modes: BTreeMap<String, SourceMode>,
 }
@@ -172,7 +173,7 @@ pub(crate) enum SourceModKey {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceBind {
-    run: Vec<action::Source>,
+    run: Vec<ipc::Action>,
     repeat: Option<bool>,
     cooldown_ms: u64,
     when_locked: bool,
@@ -183,13 +184,13 @@ pub(crate) struct SourceBind {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceMode {
-    binds: BTreeMap<String, action::Source>,
+    binds: BTreeMap<String, ipc::Action>,
     detailed_binds: BTreeMap<String, SourceBind>,
     timeout_ms: Option<u64>,
 }
 
-impl From<action::Source> for SourceBind {
-    fn from(action: action::Source) -> Self {
+impl From<ipc::Action> for SourceBind {
+    fn from(action: ipc::Action) -> Self {
         Self {
             run: vec![action],
             repeat: None,
@@ -263,7 +264,7 @@ impl Reader<'_> {
     fn read_binds(
         &mut self,
         path: &[&str],
-        short: BTreeMap<String, action::Source>,
+        short: BTreeMap<String, ipc::Action>,
         detailed: BTreeMap<String, SourceBind>,
         check: &mut impl FnMut(&mut Self, &[&str], &[Command]),
     ) -> Vec<Bind> {

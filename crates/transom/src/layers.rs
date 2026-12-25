@@ -46,6 +46,8 @@ struct Panel {
     wish: Wish,
     /// Where it begins on its output.
     place: Point<i32, Logical>,
+    /// What its program calls it.
+    name: String,
 }
 
 /// The panel to which the user gave the keyboard.
@@ -265,6 +267,12 @@ impl Layers {
         Some((panel.output, panel.place))
     }
 
+    /// The name, the output and the layer of every panel that is shown.
+    pub(crate) fn describe(&self) -> impl Iterator<Item = (&str, OutputId, Layer)> {
+        let open = self.list.iter().filter(|panel| panel.is_open);
+        open.map(|panel| (panel.name.as_str(), panel.output, panel.wish.layer))
+    }
+
     /// The surfaces of all panels.
     pub(crate) fn all(&self) -> impl Iterator<Item = &WlSurface> {
         self.list.iter().map(|panel| panel.surface.wl_surface())
@@ -455,7 +463,7 @@ impl WlrLayerShellHandler for State {
         surface: LayerSurface,
         output: Option<WlOutput>,
         layer: Layer,
-        _: String,
+        name: String,
     ) {
         let output = match output {
             None => self.windows.model.active_output(),
@@ -473,6 +481,7 @@ impl WlrLayerShellHandler for State {
                 is_open: false,
                 wish: Wish::new(layer),
                 place: Point::default(),
+                name,
             }),
             None => surface.send_close(),
         }

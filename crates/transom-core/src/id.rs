@@ -37,3 +37,17 @@ impl Ids {
         self.last
     }
 }
+
+impl WorkspaceId {
+    /// The number behind this name, for those who cannot hold the name itself.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl WindowId {
+    /// The number behind this name, for those who cannot hold the name itself.
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}

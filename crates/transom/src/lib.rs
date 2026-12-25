@@ -2,10 +2,12 @@
 
 mod activation;
 mod backend;
+mod bell;
 mod carry;
 mod clipboard;
 pub mod compositor;
 mod constraints;
+mod control;
 mod cursor;
 mod cursor_theme;
 mod devices;
@@ -30,6 +32,7 @@ mod modes;
 mod monitors;
 mod nested;
 mod offers;
+mod office;
 mod outputs;
 mod pace;
 mod pointer;
@@ -45,6 +48,7 @@ mod report;
 mod scene;
 mod schedule;
 mod screen;
+mod server;
 pub mod session;
 mod socket;
 mod starter;

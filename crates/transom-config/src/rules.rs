@@ -7,10 +7,9 @@ use serde::Deserialize;
 use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan, Span};
 use transom_core::{Anchor, Length, OutputIdentity, PinTo, WorkspaceRef};
 
-use crate::{
-    action::{SourceAnchor, SourcePinTo, Workspace},
-    schema::SourceLength,
-};
+use transom_ipc as ipc;
+
+use crate::action::InModel;
 
 /// How much memory the compiled patterns for one kind of text may take, in
 /// bytes. Hundreds of ordinary ones need a few percent of it.
@@ -264,22 +263,22 @@ struct SourceMatch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceOpening {
-    workspace: Option<Workspace>,
+    workspace: Option<ipc::WorkspaceRef>,
     floating: Option<bool>,
     position: Option<SourcePosition>,
-    width: Option<SourceLength>,
-    height: Option<SourceLength>,
+    width: Option<ipc::Length>,
+    height: Option<ipc::Length>,
     maximized: Option<bool>,
     fullscreen: Option<bool>,
     focus: Option<bool>,
-    pin: Option<SourcePinTo>,
+    pin: Option<ipc::PinTo>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourcePosition {
-    x: SourceAnchor,
-    y: SourceAnchor,
+    x: ipc::Anchor,
+    y: ipc::Anchor,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -428,17 +427,17 @@ pub(crate) fn read(
 impl SourceOpening {
     fn into_opening(self, rule: usize) -> Opening {
         Opening {
-            workspace: self.workspace.map(|workspace| (workspace.into(), rule)),
+            workspace: self.workspace.map(|workspace| (workspace.in_model(), rule)),
             is_floating: self.floating,
             position: self
                 .position
-                .map(|position| (position.x.into(), position.y.into())),
-            width: self.width.map(Into::into),
-            height: self.height.map(Into::into),
+                .map(|position| (position.x.in_model(), position.y.in_model())),
+            width: self.width.map(InModel::in_model),
+            height: self.height.map(InModel::in_model),
             is_maximized: self.maximized,
             is_fullscreen: self.fullscreen,
             focus: self.focus,
-            pin: self.pin.map(Into::into),
+            pin: self.pin.map(InModel::in_model),
         }
     }
 }

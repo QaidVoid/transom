@@ -14,7 +14,9 @@ cargo-fuzz = true
 [dependencies]
 arbitrary = { version = "1.5", default-features = false }
 libfuzzer-sys = "0.4"
+serde_json = "1.0"
 transom-core = { path = "../crates/transom-core" }
+transom-ipc = { path = "../crates/transom-ipc" }
 
 [[bin]]
 name = "edid"
@@ -26,6 +28,13 @@ bench = false
 [[bin]]
 name = "inputs"
 path = "fuzz_targets/inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "requests"
+path = "fuzz_targets/requests.rs"
 test = false
 doc = false
 bench = false

@@ -140,8 +140,10 @@ pub struct Compositor {
     display: Display<State>,
     lines: Lines,
     /// The configuration in use.
-    config: Option<Config>,
-    state: State,
+    pub(crate) config: Option<Config>,
+    /// What is wrong in the files of the configuration as they are now.
+    pub(crate) mistakes: Option<String>,
+    pub(crate) state: State,
 }
 
 impl Compositor {
@@ -221,12 +223,14 @@ impl Compositor {
             terminal: None,
             ui: Ui::default(),
             devices: Devices::default(),
+            has_news: true,
             is_over: false,
         };
         Ok(Self {
             display,
             lines: Lines::default(),
             config: None,
+            mistakes: None,
             state,
         })
     }
@@ -310,6 +314,7 @@ impl Compositor {
     /// disconnected.
     pub fn configure(&mut self, config: &Config, now: Duration) {
         let old = self.config.replace(config.clone());
+        self.state.has_news = true;
         let old = old.as_ref();
         let is_new =
             |is_same: fn(&Config, &Config) -> bool| old.is_none_or(|old| !is_same(old, config));
@@ -420,6 +425,7 @@ impl Compositor {
 
     /// The input devices of this machine.
     pub(crate) fn devices(&mut self) -> &mut Devices {
+        self.state.has_news = true;
         &mut self.state.devices
     }
 
@@ -446,7 +452,7 @@ impl Compositor {
     /// Does what somebody asked for. Something that cannot be done changes
     /// nothing.
     pub fn act(&mut self, action: Action, origin: Origin) {
-        self.state.windows.act(action, origin);
+        let _ = self.state.windows.act(action, origin);
     }
 
     /// Handles a key that goes down or up. `code` is that of XKB, which is the
@@ -479,6 +485,8 @@ impl Compositor {
     /// mistakes, it shows the monitors that are not as the settings say, if
     /// there are any. The settings do not change by this.
     pub fn show_mistakes(&mut self, error: Option<&Invalid>, now: Duration) {
+        self.mistakes = error.map(ToString::to_string);
+        self.state.has_news = true;
         match error.filter(|_| self.shows_mistakes()) {
             Some(error) => self.state.show_mistakes(error, self.config.is_none(), now),
             None => self.show_refused(now),
@@ -696,6 +704,7 @@ impl Compositor {
             }
             screen.fit(transform);
         }
+        state.has_news = true;
         state.layers.disturb();
         state.arrange_layers();
         state.keep_pointer();
@@ -873,6 +882,8 @@ pub(crate) struct State {
     pub(crate) terminal: Option<i32>,
     pub(crate) ui: Ui,
     pub(crate) devices: Devices,
+    /// Whether other programs may learn something new, apart from windows.
+    pub(crate) has_news: bool,
     /// Whether the user wants to end the session.
     pub(crate) is_over: bool,
 }
@@ -1310,7 +1321,9 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.windows.add(surface);
+        let client = surface.wl_surface().client();
+        let process = client.and_then(|it| it.get_credentials(&self.display).ok());
+        self.windows.add(surface, process.map(|it| it.pid));
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

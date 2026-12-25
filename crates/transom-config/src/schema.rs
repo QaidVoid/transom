@@ -8,12 +8,13 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use stav::{Diagnostics, Evaluated};
 use transom_core::{
-    Centering, Direction, FixedWorkspace, Gaps, LayoutKind, Length, OutputIdentity,
-    ScrollerSettings, Settings, TileSettings,
+    Centering, FixedWorkspace, Gaps, OutputIdentity, ScrollerSettings, Settings, TileSettings,
 };
 
+use transom_ipc as ipc;
+
 use crate::{
-    action,
+    action::InModel,
     binds::{self, SourceBind, SourceModKey, SourceMode},
     clipboard::Clipboard,
     config::{Config, Program, SandboxGrant},
@@ -44,7 +45,7 @@ pub(crate) struct Source {
     notices: Notices,
     mod_key: SourceModKey,
     chord_timeout_ms: u64,
-    binds: BTreeMap<String, action::Source>,
+    pub(crate) binds: BTreeMap<String, ipc::Action>,
     detailed_binds: BTreeMap<String, SourceBind>,
     modes: BTreeMap<String, SourceMode>,
     rules: Vec<rules::Source>,
@@ -60,26 +61,17 @@ pub(crate) struct Source {
 struct SourceWorkspace {
     number: u32,
     output: Option<String>,
-    layout: Option<SourceLayoutName>,
+    layout: Option<ipc::LayoutName>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceLayout {
-    usual: SourceLayoutName,
+    usual: ipc::LayoutName,
     gaps: SourceGaps,
     border: i32,
     scroller: SourceScroller,
     tile: SourceTile,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SourceLayoutName {
-    Scroller,
-    Tile,
-    Monocle,
-    Floating,
 }
 
 #[derive(Deserialize)]
@@ -93,9 +85,9 @@ struct SourceGaps {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceScroller {
-    default_width: SourceLength,
-    preset_widths: Vec<SourceLength>,
-    preset_heights: Vec<SourceLength>,
+    default_width: ipc::Length,
+    preset_widths: Vec<ipc::Length>,
+    preset_heights: Vec<ipc::Length>,
     centering: SourceCentering,
     center_single: bool,
 }
@@ -111,26 +103,10 @@ enum SourceCentering {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceTile {
-    side: SourceDirection,
+    side: ipc::Direction,
     share: f64,
     masters: u32,
     new_is_master: bool,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SourceDirection {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum SourceLength {
-    Share { fraction: f64 },
-    Px { pixels: i32 },
 }
 
 impl Source {
@@ -176,7 +152,7 @@ impl Source {
                 dynamic: source.dynamic_workspaces,
                 focus_follows_pointer: source.focus_follows_pointer,
                 gaps: gaps.into(),
-                layout: usual.into(),
+                layout: usual.in_model(),
                 scroller: scroller.into(),
                 tile: tile.into(),
             },
@@ -208,18 +184,7 @@ fn fixed_workspace((name, source): (String, SourceWorkspace)) -> FixedWorkspace 
         number: source.number,
         name: Some(name),
         output: source.output.map(OutputIdentity),
-        layout: source.layout.map(Into::into),
-    }
-}
-
-impl From<SourceLayoutName> for LayoutKind {
-    fn from(source: SourceLayoutName) -> Self {
-        match source {
-            SourceLayoutName::Scroller => Self::Scroller,
-            SourceLayoutName::Tile => Self::Tile,
-            SourceLayoutName::Monocle => Self::Monocle,
-            SourceLayoutName::Floating => Self::Floating,
-        }
+        layout: source.layout.map(InModel::in_model),
     }
 }
 
@@ -235,9 +200,10 @@ impl From<SourceGaps> for Gaps {
 
 impl From<SourceScroller> for ScrollerSettings {
     fn from(source: SourceScroller) -> Self {
-        let lengths = |source: Vec<SourceLength>| source.into_iter().map(Into::into).collect();
+        let lengths =
+            |source: Vec<ipc::Length>| source.into_iter().map(InModel::in_model).collect();
         Self {
-            default_width: source.default_width.into(),
+            default_width: source.default_width.in_model(),
             preset_widths: lengths(source.preset_widths),
             preset_heights: lengths(source.preset_heights),
             centering: match source.centering {
@@ -253,30 +219,10 @@ impl From<SourceScroller> for ScrollerSettings {
 impl From<SourceTile> for TileSettings {
     fn from(source: SourceTile) -> Self {
         Self {
-            side: source.side.into(),
+            side: source.side.in_model(),
             share: millionths(source.share).unsigned_abs(),
             masters: source.masters,
             new_is_master: source.new_is_master,
-        }
-    }
-}
-
-impl From<SourceDirection> for Direction {
-    fn from(source: SourceDirection) -> Self {
-        match source {
-            SourceDirection::Left => Self::Left,
-            SourceDirection::Right => Self::Right,
-            SourceDirection::Up => Self::Up,
-            SourceDirection::Down => Self::Down,
-        }
-    }
-}
-
-impl From<SourceLength> for Length {
-    fn from(source: SourceLength) -> Self {
-        match source {
-            SourceLength::Share { fraction } => Self::Share(millionths(fraction)),
-            SourceLength::Px { pixels } => Self::Pixels(pixels),
         }
     }
 }

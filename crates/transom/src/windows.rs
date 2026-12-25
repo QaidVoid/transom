@@ -36,9 +36,11 @@ use transom_config::{
 };
 use transom_core::{
     Action, Anchor, Change, Changes, Definition, FloatCommand, Input, Landing, Limits, NewWindow,
-    Origin, OutputId, OutputRef, Permissions, Placement, Plan, Rect, Spot, State as Model, Switch,
-    WindowCommand, WindowId, WindowRef, WindowState, WorkspaceRef,
+    Origin, OutputId, OutputRef, Permissions, Pin, Placement, Plan, Rect, Refusal, Spot,
+    State as Model, Switch, WindowCommand, WindowId, WindowRef, WindowState, WorkspaceRef,
 };
+
+use transom_ipc as ipc;
 
 use crate::{
     compositor::attention,
@@ -104,12 +106,16 @@ pub(crate) struct Windows {
     landing_frame: Frame,
     /// Whether the windows may have to be told something.
     is_stale: bool,
+    /// Whether [`describe`](Self::describe) may say something else than before.
+    pub(crate) has_news: bool,
 }
 
 /// A window of a client, whether or not it can be seen already.
 #[derive(Debug)]
 struct Window {
     toplevel: ToplevelSurface,
+    /// The process that connected its client to the compositor.
+    process: Option<i32>,
     /// Its name in the model, from its first picture to its last.
     id: Option<WindowId>,
     created: Duration,
@@ -199,6 +205,7 @@ impl Windows {
             landing: None,
             landing_frame: Frame::new(FOCUSED),
             is_stale: false,
+            has_news: true,
         }
     }
 
@@ -220,29 +227,40 @@ impl Windows {
     /// Changes the model and does what follows from that. Something that the
     /// model refuses changes nothing.
     pub(crate) fn tell(&mut self, input: Input) -> Changes {
-        let changes = match self.model.apply(input) {
-            Ok(changes) => changes,
-            Err(refusal) => {
-                debug!(%refusal, "nothing was changed");
-                return Changes::default();
-            }
-        };
+        self.try_to(input).unwrap_or_else(|refusal| {
+            debug!(%refusal, "nothing was changed");
+            Changes::default()
+        })
+    }
+
+    /// Changes the model like [`tell`](Self::tell).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the model refuses it. Nothing changes then.
+    fn try_to(&mut self, input: Input) -> Result<Changes, Refusal> {
+        let changes = self.model.apply(input)?;
+        self.has_news = true;
         self.is_stale |= changes.windows || changes.focus || !changes.arrange.is_empty();
         for id in &changes.close {
             self.close(*id);
         }
-        changes
+        Ok(changes)
     }
 
     /// Does what somebody asked for.
-    pub(crate) fn act(&mut self, action: Action, origin: Origin) {
-        if origin == Origin::User
+    ///
+    /// # Errors
+    ///
+    /// Fails when the model refuses it. Nothing changes then.
+    pub(crate) fn act(&mut self, action: Action, origin: Origin) -> Result<(), Refusal> {
+        if matches!(origin, Origin::User | Origin::Program)
             && let Some(id) = subject(&action, self.model.focused_window())
             && let Some(window) = self.list.iter_mut().find(|it| it.id == Some(id))
         {
             window.is_settled = true;
         }
-        self.tell(self::action(action, origin));
+        self.try_to(self::action(action, origin)).map(drop)
     }
 
     /// Lets the user take hold of a window. Returns whether that is possible.
@@ -256,9 +274,10 @@ impl Windows {
         has_started
     }
 
-    pub(crate) fn add(&mut self, toplevel: ToplevelSurface) {
+    pub(crate) fn add(&mut self, toplevel: ToplevelSurface, process: Option<i32>) {
         self.list.push(Window {
             toplevel,
+            process,
             id: None,
             created: self.now,
             matching: Matching::default(),
@@ -342,6 +361,62 @@ impl Windows {
     /// Whether a fullscreen window covers an output.
     pub(crate) fn covers(&self, output: OutputId) -> bool {
         self.scene.is_covered(output)
+    }
+
+    /// How many configurations were loaded.
+    pub(crate) fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// What other programs may know about the open windows.
+    pub(crate) fn describe(&self) -> Vec<ipc::Window> {
+        let focused = self.model.focused_window();
+        let mut windows: Vec<_> = self
+            .list
+            .iter()
+            .filter_map(|window| {
+                let id = window.id?;
+                let model = self.model.window(id)?;
+                let area = self.scene.find(id).and_then(|(output, shown)| {
+                    let inside = content(shown.placement.rect, shown.border);
+                    let output = self.model.output(output)?;
+                    Some(ipc::Area {
+                        x: inside.left() + output.area.left(),
+                        y: inside.top() + output.area.top(),
+                        width: inside.width(),
+                        height: inside.height(),
+                    })
+                });
+                let (app_id, title) = with_texts(&window.toplevel, |[app_id, title, _]| {
+                    (app_id.to_owned(), title.to_owned())
+                });
+                Some(ipc::Window {
+                    id: id.number(),
+                    title,
+                    app_id,
+                    pid: window.process,
+                    workspace: model.at.number(),
+                    parent: model.parent.map(WindowId::number),
+                    area,
+                    is_focused: focused == Some(id),
+                    is_urgent: model.urgent.is_some(),
+                    is_floating: model.is_floating,
+                    is_maximized: model.is_maximized,
+                    is_fullscreen: model.is_fullscreen,
+                    is_minimized: model.is_minimized,
+                    scratchpad: model.scratchpad.clone(),
+                    pin: model.pin.as_ref().map(|pin| match pin {
+                        Pin::Output => ipc::Pin::Output,
+                        Pin::Everywhere => ipc::Pin::Everywhere,
+                        Pin::Workspaces(ids) => {
+                            ipc::Pin::Workspaces(ids.iter().map(|id| id.number()).collect())
+                        }
+                    }),
+                })
+            })
+            .collect();
+        windows.sort_unstable_by_key(|window| window.id);
+        windows
     }
 
     /// The surfaces of all windows that belong to an output.
@@ -518,6 +593,7 @@ impl Windows {
     /// that is open already follows them once, and only until the user did
     /// something with it.
     pub(crate) fn renamed(&mut self, toplevel: &ToplevelSurface) {
+        self.has_news = true;
         if let Some(index) = self.position(toplevel.wl_surface()) {
             self.identify(index);
         }
@@ -743,6 +819,7 @@ impl Windows {
             window.is_late |= window.id.is_some_and(|id| late.contains(&id));
         }
         self.show(scene);
+        self.has_news = true;
         true
     }
 
@@ -850,6 +927,7 @@ impl Windows {
         if !std::mem::take(&mut self.is_stale) {
             return false;
         }
+        self.has_news = true;
         let mut plan = Plan::default();
         let mut is_told = vec![false; self.list.len()];
         let outputs = self.model.outputs().map(|(_, output)| output);

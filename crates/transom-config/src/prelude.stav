@@ -601,7 +601,7 @@ type Action =
   ## Gives the focus to the window one step away.
   | focus(step: Step, across_outputs: Bool = false)
   ## Gives the focus to another window wherever it is.
-  | focus_window(window: OtherWindow)
+  | focus_window(window: OtherWindow = last)
   ## Goes from the tiled windows to the floating ones, or back.
   | focus_other_layer
   ## Shows or hides the window of a scratchpad.

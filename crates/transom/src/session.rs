@@ -30,15 +30,19 @@ use transom_config::Config;
 
 use crate::{
     backend::Backend,
+    bell::Bell,
     compositor::Compositor,
     gl::{CreateError, Device},
     headless::VirtualOutput,
     input, log,
     memory::Memory,
     nested::Nested,
+    office::Office,
     programs::{self, Programs},
     render::DrawError,
-    report, socket, starter,
+    report,
+    server::Server,
+    socket, starter,
     terminal::{self, OpenError},
     trust::Source,
     watch::{self, Reading},
@@ -158,9 +162,17 @@ pub fn run(options: Options) -> Result<(), Error> {
     let (sender, readings) = channel::channel();
     let path = options.config;
     let is_new = options.create_config && starter::write(&path);
-    thread::Builder::new()
-        .name("config".into())
-        .spawn(move || watch::follow(&path, |reading| sender.send(reading).is_ok()))?;
+    let bell = Bell::new().map_err(io::Error::from)?;
+    let reader = thread::Builder::new().name("config".into()).spawn({
+        let bell = bell.clone();
+        move || watch::follow(&path, bell, |reading| sender.send(reading).is_ok())
+    })?;
+    let path = options.runtime.join(format!("transom-{name}.sock"));
+    let (server, calls) = Server::start(path)
+        .inspect_err(|error| error!(%error, "programs cannot ask for anything"))
+        .ok()
+        .unzip();
+    let control = server.as_ref().map(|server| server.path().to_owned());
     let mut first = None;
     let mut seat = None;
     let mut compositor = match options.show {
@@ -198,7 +210,12 @@ pub fn run(options: Options) -> Result<(), Error> {
         compositor.dispatch(now())?;
         Ok(PostAction::Continue)
     })?;
-    let programs = Rc::new(RefCell::new(Programs::new(name, files, handle.clone())));
+    let programs = Rc::new(RefCell::new(Programs::new(
+        name,
+        control,
+        files,
+        handle.clone(),
+    )));
     let mut settings = Settings {
         programs: Rc::downgrade(&programs),
         command: Some(options.command),
@@ -206,13 +223,26 @@ pub fn run(options: Options) -> Result<(), Error> {
         is_new,
     };
     if let Some(reading) = first {
-        settings.apply(&mut compositor, reading);
+        let _ = settings.apply(&mut compositor, reading);
     }
-    insert(&handle, readings, move |event, (), compositor| {
-        if let Event::Msg(reading) = event {
-            settings.apply(compositor, reading);
+    let office = Rc::new(RefCell::new(Office::new(server, bell, reader)));
+    insert(&handle, readings, {
+        let office = office.clone();
+        move |event, (), compositor| {
+            if let Event::Msg(reading) = event {
+                let result = settings.apply(compositor, reading);
+                office.borrow_mut().has_read(&result);
+            }
         }
     })?;
+    if let Some(calls) = calls {
+        let office = office.clone();
+        insert(&handle, calls, move |event, (), compositor| {
+            if let Event::Msg(call) = event {
+                office.borrow_mut().take(call, compositor, now());
+            }
+        })?;
+    }
 
     let mut alarm = Alarm { handle, set: None };
     let mut result = Ok(());
@@ -225,6 +255,7 @@ pub fn run(options: Options) -> Result<(), Error> {
             result = Err(error);
             stop.stop();
         }
+        office.borrow_mut().publish(compositor);
     })?;
     info!("ended");
     result
@@ -362,9 +393,18 @@ impl Settings {
     ///
     /// The programs of the configuration start with the first one that has no
     /// mistakes.
-    fn apply(&mut self, compositor: &mut Compositor, reading: Reading) {
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when there is nothing new that can be used.
+    fn apply(&mut self, compositor: &mut Compositor, reading: Reading) -> Result<(), String> {
         let Some(programs) = self.programs.upgrade() else {
-            return;
+            return Ok(());
+        };
+        let result = match &reading {
+            Reading::Good(_) => Ok(()),
+            Reading::Bad(error) => Err(error.to_string()),
+            Reading::Missing => Err("there is no configuration".into()),
         };
         let is_first = self.command.is_some();
         let set = |compositor: &mut Compositor, config: &Config| {
@@ -405,6 +445,7 @@ impl Settings {
         if let Some(command) = self.command.take() {
             programs.borrow().start(compositor, &command);
         }
+        result
     }
 }
 

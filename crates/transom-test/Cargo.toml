@@ -10,9 +10,11 @@ publish.workspace = true
 [dependencies]
 arbitrary.workspace = true
 rustix.workspace = true
+serde.workspace = true
 transom.workspace = true
 transom-config.workspace = true
 transom-core.workspace = true
+transom-ipc.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-misc.workspace = true
@@ -21,6 +23,7 @@ xkbcommon.workspace = true
 
 [dev-dependencies]
 arbtest.workspace = true
+serde_json.workspace = true
 smithay.workspace = true
 
 [lints]

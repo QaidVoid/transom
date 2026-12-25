@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use transom_core::Switch;
+use transom_ipc::Turn;
 
 /// Which graphics card draws, and which ones are left alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -95,20 +96,6 @@ pub struct OutputPosition {
     pub x: i32,
     /// How far it is down.
     pub y: i32,
-}
-
-/// How a picture is turned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Turn {
-    /// It is not turned.
-    Upright,
-    /// A quarter clockwise.
-    Right,
-    /// Upside down.
-    Around,
-    /// A quarter counterclockwise.
-    Left,
 }
 
 /// The size of a picture and how often it changes.

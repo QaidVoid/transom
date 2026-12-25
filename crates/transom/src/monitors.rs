@@ -508,6 +508,16 @@ impl Monitors {
     }
 }
 
+/// How a picture is turned, see [`Wish::transform`].
+pub(crate) fn turn(transform: Transform) -> Turn {
+    match transform {
+        Transform::_90 | Transform::Flipped90 => Turn::Left,
+        Transform::_180 | Transform::Flipped180 => Turn::Around,
+        Transform::_270 | Transform::Flipped270 => Turn::Right,
+        Transform::Normal | Transform::Flipped => Turn::Upright,
+    }
+}
+
 /// What the settings by hand were before a change.
 #[derive(Debug)]
 pub(crate) struct Undo {

@@ -8,6 +8,7 @@ use std::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
+    path::PathBuf,
     process::{Child, Command, Stdio},
 };
 
@@ -19,6 +20,7 @@ use rustix::{
 };
 use tracing::{info, warn};
 use transom_config::{Config, Program, Start};
+use transom_ipc::SOCKET_VARIABLE;
 
 use crate::{compositor::Compositor, trust::Source};
 
@@ -26,6 +28,8 @@ use crate::{compositor::Compositor, trust::Source};
 #[derive(Debug)]
 pub(crate) struct Programs {
     socket: String,
+    /// The path of the socket for requests, if there is one.
+    control: Option<PathBuf>,
     environment: BTreeMap<String, String>,
     /// The programs of the configuration, by name.
     named: BTreeMap<String, Program>,
@@ -35,15 +39,18 @@ pub(crate) struct Programs {
 }
 
 impl Programs {
-    /// `socket` is the name of the compositor's socket, and `files` says how many
-    /// files each program may have open. There are no programs with a name yet.
+    /// `socket` is the name of the compositor's socket, `control` is the path of
+    /// the one for requests, and `files` says how many files each program may
+    /// have open. There are no programs with a name yet.
     pub(crate) fn new(
         socket: String,
+        control: Option<PathBuf>,
         files: Rlimit,
         event_loop: LoopHandle<'static, Compositor>,
     ) -> Self {
         Self {
             socket,
+            control,
             environment: BTreeMap::new(),
             named: BTreeMap::new(),
             files,
@@ -133,6 +140,8 @@ impl Programs {
             .env("DESKTOP_STARTUP_ID", &token)
             .env_remove("WAYLAND_SOCKET")
             .env_remove("DISPLAY")
+            .env_remove(SOCKET_VARIABLE)
+            .envs(self.control.iter().map(|path| (SOCKET_VARIABLE, path)))
             .stdin(Stdio::null())
             .process_group(0);
         if let Some(connection) = &connection {

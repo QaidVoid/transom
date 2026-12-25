@@ -30,13 +30,13 @@ use smithay::{
         },
     },
 };
-use tracing::warn;
+use tracing::{debug, warn};
 use transom_config::{
     Answer, Binds, Command, Config, Held, LayoutChoice, Matcher, Modifiers, Press,
 };
 use transom_core::{Action, Origin, Switch};
 
-use crate::{compositor::State, ui, virtual_input::Doer};
+use crate::{compositor::State, control::Impossible, ui, virtual_input::Doer};
 
 /// The distance between the codes of the kernel and those of XKB.
 pub(crate) const XKB_OFFSET: u32 = 8;
@@ -142,6 +142,17 @@ impl Keyboard {
             Some(foreign) => modifiers(&foreign.modifiers, false),
             None => modifiers(&self.handle.modifier_state(), is_nested),
         }
+    }
+
+    /// The number of the active layout, and the active mode of binds.
+    pub(crate) fn present(&self) -> (usize, Option<&str>) {
+        (self.layout(), self.matcher.mode())
+    }
+
+    /// The names of the layouts, as in the configuration.
+    pub(crate) fn names_of_layouts(&self) -> Vec<String> {
+        let layouts = self.settings.layouts.iter();
+        layouts.map(|layout| layout.name.clone()).collect()
     }
 
     /// The binds in use.
@@ -621,45 +632,71 @@ impl State {
     /// only a button can drag a window.
     pub(crate) fn run(&mut self, commands: &[Command]) {
         for command in commands {
-            match command {
-                Command::Model(action) => {
-                    if matches!(action, Action::Focus { .. } | Action::FocusWindow(_)) {
-                        self.layers.focus(None, &self.windows);
-                    }
-                    self.windows.act(action.clone(), Origin::User);
-                }
-                Command::Start(start) => self.starts.push(start.clone()),
-                Command::UseLayout(choice) => self.choose_layout(choice),
-                Command::ToggleInhibit => self.toggle_inhibit(),
-                Command::FreePointer => self.free_pointer(self.windows.now()),
-                Command::TurnMonitorsOff => self.turn_monitors_off(),
-                Command::ChangeOutput {
-                    output,
-                    change,
-                    confirm,
-                } => {
-                    let now = self.windows.now();
-                    if let Err(error) = self.change_output(output, *change, *confirm, now) {
-                        warn!(%error, "an output was not changed");
-                    }
-                }
-                Command::KeepOutputs => self.monitors.keep(),
-                Command::RestoreOutputs => self.monitors.restore(),
-                Command::ShowBinds(switch) => {
-                    let is_shown = match switch {
-                        Switch::On => Some(true),
-                        Switch::Off => Some(false),
-                        Switch::Toggle => None,
-                    };
-                    self.show_binds(is_shown, self.windows.now());
-                }
-                Command::Quit { ask } => self.quit(*ask, self.windows.now()),
-                Command::EnterMode(_) | Command::LeaveMode | Command::Drag(_) => {}
+            if matches!(
+                command,
+                Command::EnterMode(_) | Command::LeaveMode | Command::Drag(_)
+            ) {
+                continue;
+            }
+            if let Err(reason) = self.execute(command, Origin::User, self.windows.now()) {
+                debug!(%reason, ?command, "a bind did nothing");
             }
         }
     }
 
-    fn choose_layout(&mut self, choice: &LayoutChoice) {
+    /// Does one thing that somebody asked for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when it is not possible. Nothing happens then.
+    pub(crate) fn execute(
+        &mut self,
+        command: &Command,
+        origin: Origin,
+        now: Duration,
+    ) -> Result<(), Impossible> {
+        match command {
+            Command::Model(action) => {
+                if matches!(action, Action::Focus { .. } | Action::FocusWindow(_)) {
+                    self.layers.focus(None, &self.windows);
+                }
+                self.windows.act(action.clone(), origin)?;
+            }
+            Command::Start(start) => self.starts.push(start.clone()),
+            Command::UseLayout(choice) => self.choose_layout(choice)?,
+            Command::ToggleInhibit => self.toggle_inhibit(),
+            Command::FreePointer => self.free_pointer(now),
+            Command::TurnMonitorsOff => self.turn_monitors_off(),
+            Command::ChangeOutput {
+                output,
+                change,
+                confirm,
+            } => self.change_output(output, *change, *confirm, now)?,
+            Command::KeepOutputs => self.monitors.keep(),
+            Command::RestoreOutputs => self.monitors.restore(),
+            Command::ShowBinds(switch) => {
+                let is_shown = match switch {
+                    Switch::On => Some(true),
+                    Switch::Off => Some(false),
+                    Switch::Toggle => None,
+                };
+                self.show_binds(is_shown, now);
+            }
+            Command::Quit { ask } => self.quit(*ask, now),
+            Command::EnterMode(name) => {
+                if !self.keyboard.matcher.set_mode(Some(name), now) {
+                    return Err(Impossible::NoMode(name.clone()));
+                }
+            }
+            Command::LeaveMode => {
+                self.keyboard.matcher.set_mode(None, now);
+            }
+            Command::Drag(_) => return Err(Impossible::NeedsButton),
+        }
+        Ok(())
+    }
+
+    fn choose_layout(&mut self, choice: &LayoutChoice) -> Result<(), Impossible> {
         let layouts = &self.keyboard.settings.layouts;
         let active = self.keyboard.layout();
         let layout = match choice {
@@ -667,9 +704,8 @@ impl State {
             LayoutChoice::Previous => Some((active + layouts.len() - 1) % layouts.len()),
             LayoutChoice::Named(name) => layouts.iter().position(|it| it.name == *name),
         };
-        if let Some(layout) = layout {
-            self.use_layout(layout);
-        }
+        self.use_layout(layout.ok_or(Impossible::NoLayout)?);
+        Ok(())
     }
 
     /// Takes the keys of the binds back from the focused window, or lets it

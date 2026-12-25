@@ -20,8 +20,9 @@ arbitrary = { version = "1.5", default-features = false }
 arbtest = "0.3"
 calloop = { version = "0.14", features = ["signals"] }
 regex = { version = "1.13", default-features = false, features = ["perf", "std", "unicode"] }
-rustix = { version = "1.1", default-features = false, features = ["fs", "net", "pipe", "process", "rand", "std", "thread"] }
+rustix = { version = "1.1", default-features = false, features = ["event", "fs", "net", "pipe", "process", "rand", "std", "thread"] }
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 smithay = { git = "https://github.com/Smithay/smithay", rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12", default-features = false, features = [
   "backend_drm",
   "backend_egl",
@@ -45,6 +46,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 transom = { path = "crates/transom" }
 transom-config = { path = "crates/transom-config" }
 transom-core = { path = "crates/transom-core" }
+transom-ipc = { path = "crates/transom-ipc" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }

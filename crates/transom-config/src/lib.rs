@@ -34,10 +34,11 @@ pub use devices::{
 pub use dragging::Dragging;
 pub use keyboard::{Keyboard, KeyboardLayout, LayoutChoice};
 pub use keys::{Modifiers, Stroke, Trigger};
-pub use load::{Invalid, Mistake, interface, load, load_with};
+pub use load::{Invalid, Mistake, action, interface, load, load_with};
 pub use matcher::{Answer, Held, Matcher, Press, Repeat};
 pub use notices::Notices;
-pub use outputs::{Gpu, OutputChange, OutputMode, OutputPosition, OutputSettings, Turn};
+pub use outputs::{Gpu, OutputChange, OutputMode, OutputPosition, OutputSettings};
 pub use rules::{Decorations, FocusRequests, Identity, Live, Matching, Opening, Rules, Situation};
 pub use starter::starter;
+pub use transom_ipc::Turn;
 pub use xkbcommon::xkb::Keysym;

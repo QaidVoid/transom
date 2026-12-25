@@ -20,6 +20,8 @@ use rustix::{
 use tracing::{debug, warn};
 use transom_config::{Config, Invalid};
 
+use crate::bell::Bell;
+
 /// How long the files have to stay as they are. An editor makes several changes
 /// for one that the user sees.
 const QUIET: Duration = Duration::from_millis(50);
@@ -44,10 +46,11 @@ pub(crate) enum Reading {
 /// Reads the configuration at `path`, and again after every change of a file
 /// that it consists of. Each result goes to `tell`, until that returns `false`.
 /// A result that is out of date already is left out, except for the first one.
+/// When `bell` rings, the configuration is read again without a change.
 ///
 /// This blocks the thread that calls it.
-pub(crate) fn follow(path: &Path, mut tell: impl FnMut(Reading) -> bool) {
-    let watcher = Watcher::new()
+pub(crate) fn follow(path: &Path, bell: Bell, mut tell: impl FnMut(Reading) -> bool) {
+    let watcher = Watcher::new(bell)
         .inspect_err(|error| warn!(%error, "changes of the configuration will not be noticed"));
     let Ok(watcher) = watcher else {
         tell(read(path, |_| {}));
@@ -94,6 +97,7 @@ fn read(path: &Path, visit: impl Fn(&Path) + 'static) -> Reading {
 #[derive(Debug)]
 struct Watcher {
     inotify: OwnedFd,
+    bell: Bell,
     directories: HashMap<i32, Directory>,
     /// The directories, for as long as the files are collected.
     before: HashSet<i32>,
@@ -111,8 +115,9 @@ struct Directory {
 }
 
 impl Watcher {
-    fn new() -> io::Result<Self> {
+    fn new(bell: Bell) -> io::Result<Self> {
         Ok(Self {
+            bell,
             inotify: inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?,
             directories: HashMap::new(),
             before: HashSet::new(),
@@ -176,10 +181,14 @@ impl Watcher {
         self.changed.is_some()
     }
 
-    /// Waits until something has changed and everything is quiet again. A file
-    /// that is open for writing is not quiet, because it may be half finished.
+    /// Waits until something has changed and everything is quiet again, or until
+    /// the bell rings. A file that is open for writing is not quiet, because it
+    /// may be half finished.
     fn wait(&mut self) -> io::Result<()> {
         loop {
+            if self.bell.has_rung() {
+                return Ok(());
+            }
             self.look()?;
             let changed = self.changed.filter(|_| self.open.is_empty());
             let patience = changed.map(|changed| QUIET.saturating_sub(changed.elapsed()));
@@ -190,7 +199,10 @@ impl Watcher {
                 tv_sec: 0,
                 tv_nsec: time.as_nanos() as i64,
             });
-            let mut events = [PollFd::new(&self.inotify, PollFlags::IN)];
+            let mut events = [
+                PollFd::new(&self.inotify, PollFlags::IN),
+                PollFd::new(&self.bell, PollFlags::IN),
+            ];
             match poll(&mut events, patience.as_ref()) {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(error) => return Err(error.into()),

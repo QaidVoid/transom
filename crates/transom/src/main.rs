@@ -5,10 +5,13 @@ use std::{
     time::Duration,
 };
 
+mod msg;
+
 use transom::session::{self, Options, Show};
 
 const HELP: &str = "\
 Usage: transom [OPTIONS] [-- PROGRAM [ARGUMENTS]]
+       transom msg [--json] QUESTION
        transom check [FILE]
        transom interface
 
@@ -16,6 +19,7 @@ Runs a Wayland session, and PROGRAM in it. From a terminal it uses the monitors
 of this machine, and otherwise a window of the present session.
 
 Commands:
+  msg                Asks a running session for something, see `transom msg --help`
   check              Looks for mistakes in the configuration, or in FILE
   interface          Prints what an editor needs to know about the settings
 
@@ -53,6 +57,7 @@ fn start(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Er
     while let Some(argument) = arguments.next() {
         let is_command = std::mem::replace(&mut is_first, false);
         match argument.to_str() {
+            Some("msg") if is_command => return msg::run(arguments),
             Some("check") if is_command => return check(arguments),
             Some("interface") if is_command => {
                 no_more(arguments)?;

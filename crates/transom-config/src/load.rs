@@ -3,8 +3,8 @@
 use std::{borrow::Cow, fmt, fs, path::Path};
 
 use stav::{
-    AttrPath, Diagnostics, FileDiagnostic, Host, ImportRoot, Limits, LoadError, Loader, Marks,
-    MemoryLoader, RelPath, RootSpec, Severity,
+    AttrPath, Diagnostics, Evaluated, FileDiagnostic, Host, ImportRoot, Limits, LoadError, Loader,
+    Marks, MemoryLoader, RelPath, RootSpec, Severity,
 };
 use stav_caps::DiskLoader;
 
@@ -12,6 +12,9 @@ use crate::{config::Config, schema::Source};
 
 /// The name of the type of all settings.
 const ROOT: &str = "Config";
+
+/// The key that gets the action that somebody asks for.
+const ASKED: &str = "F1";
 
 const PRELUDE: &str = include_str!("prelude.stav");
 
@@ -171,6 +174,22 @@ impl<F: Fn(&Path)> Loader for Visiting<F> {
     }
 }
 
+/// Reads an action as it stands in a bind, such as `focus(left)`.
+///
+/// # Errors
+///
+/// Fails when the text is no action. The places in the message count from the
+/// second line on, because the text stands on a line of its own.
+pub fn action(text: &str) -> Result<transom_ipc::Action, Invalid> {
+    let bind = format!("binds.{ASKED} =\n{text}\n");
+    let entry = Path::new("action");
+    let loader = MemoryLoader::new().with_file("action", &bind);
+    let evaluated = run(loader, entry)?;
+    let mut source: Source = evaluated.get(&AttrPath::default()).map_err(Invalid)?;
+    let action = source.binds.remove(ASKED);
+    Ok(action.expect("the text gives this key an action"))
+}
+
 /// Describes the settings for tools that check Stav, such as its language
 /// server.
 ///
@@ -192,6 +211,14 @@ fn host(loader: impl Loader + 'static) -> Host {
 }
 
 pub(crate) fn evaluate(loader: impl Loader + 'static, entry: &Path) -> Result<Config, Invalid> {
+    let evaluated = run(loader, entry)?;
+    evaluated
+        .get::<Source>(&AttrPath::default())
+        .and_then(|source| source.into_config(&evaluated))
+        .map_err(Invalid)
+}
+
+fn run(loader: impl Loader + 'static, entry: &Path) -> Result<Evaluated, Invalid> {
     let host = host(loader);
     let directory = entry.parent().unwrap_or(Path::new(""));
     let root = RootSpec::new(
@@ -199,12 +226,8 @@ pub(crate) fn evaluate(loader: impl Loader + 'static, entry: &Path) -> Result<Co
         vec![entry.to_owned()],
         vec![ImportRoot::new(directory)],
     );
-    let evaluated = stav::check(&host, &root)
+    stav::check(&host, &root)
         .and_then(|checked| checked.eval(&limits()))
-        .map_err(Invalid)?;
-    evaluated
-        .get::<Source>(&AttrPath::default())
-        .and_then(|source| source.into_config(&evaluated))
         .map_err(Invalid)
 }
 

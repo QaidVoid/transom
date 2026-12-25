@@ -11,6 +11,7 @@ use smithay::{
 
 use transom_config::{Config, Invalid, Start};
 use transom_core::{Action, Origin, OutputId};
+use transom_ipc::State;
 
 use crate::{
     backend::Backend,
@@ -280,6 +281,32 @@ impl Headless {
     /// Does what somebody asked for.
     pub fn act(&mut self, action: Action, origin: Origin) {
         self.compositor.act(action, origin);
+    }
+
+    /// The state that other programs see, when it may be another one than
+    /// `last`.
+    pub fn news(&mut self, last: Option<&State>) -> Option<State> {
+        self.compositor.news(last)
+    }
+
+    /// The state that other programs would see if they looked now.
+    pub fn describe(&self) -> State {
+        self.compositor.describe()
+    }
+
+    /// Does what another program asks for, with this window or with the focused
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when this is not possible. Nothing happens then.
+    pub fn act_for_program(
+        &mut self,
+        action: transom_ipc::Action,
+        window: Option<u64>,
+        now: Duration,
+    ) -> Result<(), String> {
+        self.compositor.act_for_program(action, window, now)
     }
 
     /// Does everything there is to do at the time `now`. Returns the number of

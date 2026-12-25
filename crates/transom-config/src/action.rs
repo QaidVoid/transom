@@ -1,259 +1,29 @@
-//! The actions in the shape of the prelude, and their way into the model.
+//! The way of an action into the model.
 
-use serde::Deserialize;
 use transom_core::{
-    Action, Anchor, Change, Direction, DragKind, FloatCommand, Length, OutputIdentity, OutputRef,
-    PinTo, Point, Spot, Step, Switch, ViewChange, WindowCommand, WindowRef, WindowState,
+    Action, Anchor, Change, Direction, DragKind, FloatCommand, LayoutKind, Length, OutputIdentity,
+    OutputRef, PinTo, Point, Spot, Step, Switch, ViewChange, WindowCommand, WindowRef, WindowState,
     WorkspaceRef,
 };
+use transom_ipc as ipc;
 
 use crate::{
     binds::{Command, Start},
     keyboard::LayoutChoice,
-    outputs::{OutputChange, OutputMode, OutputPosition, Turn},
-    schema::{SourceDirection, SourceLayoutName, SourceLength, millionths},
+    outputs::{OutputChange, OutputMode, OutputPosition},
+    schema::millionths,
 };
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Source {
-    ShowWorkspace {
-        workspace: Workspace,
-    },
-    SendToWorkspace {
-        workspace: Workspace,
-        whole_group: bool,
-        follow: bool,
-    },
-    MoveWorkspace {
-        way: Way,
-        workspace: Workspace,
-    },
-    SendWorkspaceToOutput {
-        output: Output,
-        workspace: Workspace,
-    },
-    RenameWorkspace {
-        name: Option<String>,
-        workspace: Workspace,
-    },
-    ToggleKeepWorkspace {
-        workspace: Workspace,
-    },
-    SetLayout {
-        layout: SourceLayoutName,
-        workspace: Workspace,
-    },
-    MoveView {
-        pixels: i32,
-        workspace: Workspace,
-    },
-    CloseWindow,
-    Focus {
-        step: SourceStep,
-        across_outputs: bool,
-    },
-    FocusWindow {
-        window: OtherWindow,
-    },
-    FocusOtherLayer,
-    Scratchpad {
-        name: String,
-        switch: SourceSwitch,
-    },
-    PutInScratchpad {
-        name: String,
-    },
-    TakeFromScratchpad,
-    Pin {
-        to: SourcePinTo,
-    },
-    Unpin,
-    Move {
-        direction: SourceDirection,
-        whole_group: bool,
-    },
-    MoveToEdge {
-        way: Way,
-    },
-    TakeNextIn,
-    PutLastOut,
-    Width {
-        change: Resize,
-    },
-    Height {
-        change: Resize,
-    },
-    CycleWidth {
-        way: Way,
-    },
-    CycleHeight {
-        way: Way,
-    },
-    ResetHeight,
-    ToggleFullWidth,
-    FillWidth,
-    ToggleTabbed,
-    Promote,
-    AddMasters {
-        count: i32,
-    },
-    Center,
-    CenterVisible,
-    Float {
-        switch: SourceSwitch,
-    },
-    Place {
-        x: SourceAnchor,
-        y: SourceAnchor,
-        size: Option<FloatSize>,
-    },
-    MoveBy {
-        right: i32,
-        down: i32,
-    },
-    Raise,
-    Lower,
-    Maximize {
-        switch: SourceSwitch,
-    },
-    Fullscreen {
-        switch: SourceSwitch,
-    },
-    Minimize {
-        switch: SourceSwitch,
-    },
-    Spawn {
-        command: Vec<String>,
-    },
-    SpawnShell {
-        line: String,
-    },
-    StartProgram {
-        name: String,
-    },
-    EnterMode {
-        name: String,
-    },
-    LeaveMode,
-    UseKeyboardLayout {
-        layout: Layout,
-    },
-    ToggleInhibit,
-    FreePointer,
-    TurnMonitorsOff,
-    ChangeOutput {
-        output: Output,
-        change: SourceOutputChange,
-        confirm: bool,
-    },
-    KeepOutputs,
-    RestoreOutputs,
-    ShowBinds {
-        switch: SourceSwitch,
-    },
-    Quit {
-        ask: bool,
-    },
-    DragToMove,
-    DragToResize,
+/// Something that has another type in the model.
+pub(crate) trait InModel {
+    /// That type.
+    type Model;
+
+    fn in_model(self) -> Self::Model;
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Layout {
-    Next,
-    Previous,
-    Named { name: String },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Workspace {
-    Current,
-    Next,
-    Previous,
-    Last,
-    Number { number: u32 },
-    Named { name: String },
-    On { output: Output },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Output {
-    Current,
-    Next,
-    Toward { direction: SourceDirection },
-    Named { name: String },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Way {
-    Forward,
-    Backward,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SourceStep {
-    Left,
-    Right,
-    Up,
-    Down,
-    First,
-    Last,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum OtherWindow {
-    Last,
-    Urgent,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SourceSwitch {
-    On,
-    Off,
-    Toggle,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum SourcePinTo {
-    Output,
-    Everywhere,
-    Workspaces { workspaces: Vec<Workspace> },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Resize {
-    To { length: SourceLength },
-    ByShare { fraction: f64 },
-    ByPx { pixels: i32 },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum SourceAnchor {
-    Start { pixels: i32 },
-    Center { pixels: i32 },
-    End { pixels: i32 },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FloatSize {
-    width: SourceLength,
-    height: SourceLength,
-}
-
-impl From<Source> for Command {
-    fn from(source: Source) -> Self {
+impl From<ipc::Action> for Command {
+    fn from(source: ipc::Action) -> Self {
         let change = |command| Action::ChangeWindow {
             window: None,
             command,
@@ -262,287 +32,328 @@ impl From<Source> for Command {
             window: None,
             command,
         };
-        let state = |state, switch: SourceSwitch| Action::SetState {
+        let state = |state, switch: ipc::Switch| Action::SetState {
             window: None,
             state,
-            switch: switch.into(),
+            switch: switch.in_model(),
         };
         let action = match source {
-            Source::Spawn { command } => return Self::Start(Start::Command(command)),
-            Source::SpawnShell { line } => return Self::Start(Start::Line(line)),
-            Source::StartProgram { name } => return Self::Start(Start::Program(name)),
-            Source::EnterMode { name } => return Self::EnterMode(name),
-            Source::LeaveMode => return Self::LeaveMode,
-            Source::UseKeyboardLayout { layout } => return Self::UseLayout(layout.into()),
-            Source::ToggleInhibit => return Self::ToggleInhibit,
-            Source::FreePointer => return Self::FreePointer,
-            Source::TurnMonitorsOff => return Self::TurnMonitorsOff,
-            Source::ChangeOutput {
+            ipc::Action::Spawn { command } => return Self::Start(Start::Command(command)),
+            ipc::Action::SpawnShell { line } => return Self::Start(Start::Line(line)),
+            ipc::Action::StartProgram { name } => return Self::Start(Start::Program(name)),
+            ipc::Action::EnterMode { name } => return Self::EnterMode(name),
+            ipc::Action::LeaveMode => return Self::LeaveMode,
+            ipc::Action::UseKeyboardLayout { layout } => return Self::UseLayout(layout.in_model()),
+            ipc::Action::ToggleInhibit => return Self::ToggleInhibit,
+            ipc::Action::FreePointer => return Self::FreePointer,
+            ipc::Action::TurnMonitorsOff => return Self::TurnMonitorsOff,
+            ipc::Action::ChangeOutput {
                 output,
                 change,
                 confirm,
             } => {
                 return Self::ChangeOutput {
-                    output: output.into(),
-                    change: change.into(),
+                    output: output.in_model(),
+                    change: change.in_model(),
                     confirm,
                 };
             }
-            Source::KeepOutputs => return Self::KeepOutputs,
-            Source::RestoreOutputs => return Self::RestoreOutputs,
-            Source::ShowBinds { switch } => return Self::ShowBinds(switch.into()),
-            Source::Quit { ask } => return Self::Quit { ask },
-            Source::DragToMove => return Self::Drag(DragKind::Move),
-            Source::DragToResize => return Self::Drag(DragKind::Resize(None)),
-            Source::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.into()),
-            Source::SendToWorkspace {
+            ipc::Action::KeepOutputs => return Self::KeepOutputs,
+            ipc::Action::RestoreOutputs => return Self::RestoreOutputs,
+            ipc::Action::ShowBinds { switch } => return Self::ShowBinds(switch.in_model()),
+            ipc::Action::Quit { ask } => return Self::Quit { ask },
+            ipc::Action::DragToMove => return Self::Drag(DragKind::Move),
+            ipc::Action::DragToResize => return Self::Drag(DragKind::Resize(None)),
+            ipc::Action::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.in_model()),
+            ipc::Action::SendToWorkspace {
                 workspace,
                 whole_group,
                 follow,
             } => Action::SendToWorkspace {
                 window: None,
                 whole_group,
-                workspace: workspace.into(),
+                workspace: workspace.in_model(),
                 follow,
             },
-            Source::MoveWorkspace { way, workspace } => Action::ReorderWorkspace {
-                workspace: workspace.into(),
-                forward: way.is_forward(),
+            ipc::Action::MoveWorkspace { way, workspace } => Action::ReorderWorkspace {
+                workspace: workspace.in_model(),
+                forward: is_forward(way),
             },
-            Source::SendWorkspaceToOutput { output, workspace } => Action::SendWorkspaceToOutput {
-                workspace: workspace.into(),
-                output: output.into(),
-            },
-            Source::RenameWorkspace { name, workspace } => Action::RenameWorkspace {
-                workspace: workspace.into(),
+            ipc::Action::SendWorkspaceToOutput { output, workspace } => {
+                Action::SendWorkspaceToOutput {
+                    workspace: workspace.in_model(),
+                    output: output.in_model(),
+                }
+            }
+            ipc::Action::RenameWorkspace { name, workspace } => Action::RenameWorkspace {
+                workspace: workspace.in_model(),
                 name,
             },
-            Source::ToggleKeepWorkspace { workspace } => {
-                Action::ToggleKeepWorkspace(workspace.into())
+            ipc::Action::ToggleKeepWorkspace { workspace } => {
+                Action::ToggleKeepWorkspace(workspace.in_model())
             }
-            Source::SetLayout { layout, workspace } => Action::SetLayout {
-                workspace: workspace.into(),
-                layout: layout.into(),
+            ipc::Action::SetLayout { layout, workspace } => Action::SetLayout {
+                workspace: workspace.in_model(),
+                layout: layout.in_model(),
             },
-            Source::MoveView { pixels, workspace } => Action::MoveView {
-                workspace: workspace.into(),
+            ipc::Action::MoveView { pixels, workspace } => Action::MoveView {
+                workspace: workspace.in_model(),
                 change: ViewChange::By(pixels),
             },
-            Source::CloseWindow => Action::CloseWindow(None),
-            Source::Focus {
+            ipc::Action::CloseWindow => Action::CloseWindow(None),
+            ipc::Action::Focus {
                 step,
                 across_outputs,
             } => Action::Focus {
-                step: step.into(),
+                step: step.in_model(),
                 across_outputs,
             },
-            Source::FocusWindow { window } => Action::FocusWindow(match window {
-                OtherWindow::Last => WindowRef::Last,
-                OtherWindow::Urgent => WindowRef::Urgent,
+            ipc::Action::FocusWindow { window } => Action::FocusWindow(match window {
+                ipc::OtherWindow::Last => WindowRef::Last,
+                ipc::OtherWindow::Urgent => WindowRef::Urgent,
             }),
-            Source::FocusOtherLayer => Action::FocusOtherLayer,
-            Source::Scratchpad { name, switch } => Action::ShowScratchpad {
+            ipc::Action::FocusOtherLayer => Action::FocusOtherLayer,
+            ipc::Action::Scratchpad { name, switch } => Action::ShowScratchpad {
                 name,
-                switch: switch.into(),
+                switch: switch.in_model(),
             },
-            Source::PutInScratchpad { name } => Action::PutInScratchpad {
+            ipc::Action::PutInScratchpad { name } => Action::PutInScratchpad {
                 window: None,
                 name: Some(name),
             },
-            Source::TakeFromScratchpad => Action::PutInScratchpad {
+            ipc::Action::TakeFromScratchpad => Action::PutInScratchpad {
                 window: None,
                 name: None,
             },
-            Source::Pin { to } => Action::Pin {
+            ipc::Action::Pin { to } => Action::Pin {
                 window: None,
-                to: Some(to.into()),
+                to: Some(to.in_model()),
             },
-            Source::Unpin => Action::Pin {
+            ipc::Action::Unpin => Action::Pin {
                 window: None,
                 to: None,
             },
-            Source::Move {
+            ipc::Action::Move {
                 direction,
                 whole_group,
             } => change(WindowCommand::Move {
-                direction: direction.into(),
+                direction: direction.in_model(),
                 whole_group,
             }),
-            Source::MoveToEdge { way } => change(WindowCommand::MoveToEdge {
-                last: way.is_forward(),
+            ipc::Action::MoveToEdge { way } => change(WindowCommand::MoveToEdge {
+                last: is_forward(way),
             }),
-            Source::TakeNextIn => change(WindowCommand::Join),
-            Source::PutLastOut => change(WindowCommand::Expel),
-            Source::Width { change: by } => change(WindowCommand::Width(by.into())),
-            Source::Height { change: by } => change(WindowCommand::Height(by.into())),
-            Source::CycleWidth { way } => change(WindowCommand::CycleWidth {
-                forward: way.is_forward(),
+            ipc::Action::TakeNextIn => change(WindowCommand::Join),
+            ipc::Action::PutLastOut => change(WindowCommand::Expel),
+            ipc::Action::Width { change: by } => change(WindowCommand::Width(by.in_model())),
+            ipc::Action::Height { change: by } => change(WindowCommand::Height(by.in_model())),
+            ipc::Action::CycleWidth { way } => change(WindowCommand::CycleWidth {
+                forward: is_forward(way),
             }),
-            Source::CycleHeight { way } => change(WindowCommand::CycleHeight {
-                forward: way.is_forward(),
+            ipc::Action::CycleHeight { way } => change(WindowCommand::CycleHeight {
+                forward: is_forward(way),
             }),
-            Source::ResetHeight => change(WindowCommand::ResetHeight),
-            Source::ToggleFullWidth => change(WindowCommand::ToggleFullWidth),
-            Source::FillWidth => change(WindowCommand::FillWidth),
-            Source::ToggleTabbed => change(WindowCommand::ToggleTabbed),
-            Source::Promote => change(WindowCommand::Promote),
-            Source::AddMasters { count } => change(WindowCommand::MasterCount(count)),
-            Source::Center => change(WindowCommand::Center),
-            Source::CenterVisible => change(WindowCommand::CenterVisible),
-            Source::Float { switch } => float(FloatCommand::Set(switch.into())),
-            Source::Place { x, y, size } => float(FloatCommand::Place(Spot {
-                x: x.into(),
-                y: y.into(),
-                size: size.map(|size| (size.width.into(), size.height.into())),
+            ipc::Action::ResetHeight => change(WindowCommand::ResetHeight),
+            ipc::Action::ToggleFullWidth => change(WindowCommand::ToggleFullWidth),
+            ipc::Action::FillWidth => change(WindowCommand::FillWidth),
+            ipc::Action::ToggleTabbed => change(WindowCommand::ToggleTabbed),
+            ipc::Action::Promote => change(WindowCommand::Promote),
+            ipc::Action::AddMasters { count } => change(WindowCommand::MasterCount(count)),
+            ipc::Action::Center => change(WindowCommand::Center),
+            ipc::Action::CenterVisible => change(WindowCommand::CenterVisible),
+            ipc::Action::Float { switch } => float(FloatCommand::Set(switch.in_model())),
+            ipc::Action::Place { x, y, size } => float(FloatCommand::Place(Spot {
+                x: x.in_model(),
+                y: y.in_model(),
+                size: size.map(|size| (size.width.in_model(), size.height.in_model())),
             })),
-            Source::MoveBy { right, down } => {
+            ipc::Action::MoveBy { right, down } => {
                 float(FloatCommand::MoveBy(Point { x: right, y: down }))
             }
-            Source::Raise => float(FloatCommand::Raise),
-            Source::Lower => float(FloatCommand::Lower),
-            Source::Maximize { switch } => state(WindowState::Maximized, switch),
-            Source::Fullscreen { switch } => state(WindowState::Fullscreen, switch),
-            Source::Minimize { switch } => state(WindowState::Minimized, switch),
+            ipc::Action::Raise => float(FloatCommand::Raise),
+            ipc::Action::Lower => float(FloatCommand::Lower),
+            ipc::Action::Maximize { switch } => state(WindowState::Maximized, switch),
+            ipc::Action::Fullscreen { switch } => state(WindowState::Fullscreen, switch),
+            ipc::Action::Minimize { switch } => state(WindowState::Minimized, switch),
         };
         Self::Model(action)
     }
 }
 
-impl From<Layout> for LayoutChoice {
-    fn from(source: Layout) -> Self {
+impl InModel for ipc::OtherLayout {
+    type Model = LayoutChoice;
+
+    fn in_model(self) -> LayoutChoice {
+        let source = self;
         match source {
-            Layout::Next => Self::Next,
-            Layout::Previous => Self::Previous,
-            Layout::Named { name } => Self::Named(name),
+            ipc::OtherLayout::Next => LayoutChoice::Next,
+            ipc::OtherLayout::Previous => LayoutChoice::Previous,
+            ipc::OtherLayout::Named { name } => LayoutChoice::Named(name),
         }
     }
 }
 
-impl From<Workspace> for WorkspaceRef {
-    fn from(source: Workspace) -> Self {
+impl InModel for ipc::WorkspaceRef {
+    type Model = WorkspaceRef;
+
+    fn in_model(self) -> WorkspaceRef {
+        let source = self;
         match source {
-            Workspace::Current => Self::Current,
-            Workspace::Next => Self::Next,
-            Workspace::Previous => Self::Previous,
-            Workspace::Last => Self::Last,
-            Workspace::Number { number } => Self::Number(number),
-            Workspace::Named { name } => Self::Name(name),
-            Workspace::On { output } => Self::On(output.into()),
+            ipc::WorkspaceRef::Current => WorkspaceRef::Current,
+            ipc::WorkspaceRef::Next => WorkspaceRef::Next,
+            ipc::WorkspaceRef::Previous => WorkspaceRef::Previous,
+            ipc::WorkspaceRef::Last => WorkspaceRef::Last,
+            ipc::WorkspaceRef::Number { number } => WorkspaceRef::Number(number),
+            ipc::WorkspaceRef::Named { name } => WorkspaceRef::Name(name),
+            ipc::WorkspaceRef::On { output } => WorkspaceRef::On(output.in_model()),
         }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum SourceOutputChange {
-    Enabled {
-        switch: SourceSwitch,
-    },
-    Mode {
-        width: u16,
-        height: u16,
-        refresh: Option<f64>,
-    },
-    Scale {
-        factor: f64,
-    },
-    Turn {
-        turn: Turn,
-    },
-    Position {
-        x: i32,
-        y: i32,
-    },
-}
+impl InModel for ipc::OutputChange {
+    type Model = OutputChange;
 
-impl From<SourceOutputChange> for OutputChange {
-    fn from(source: SourceOutputChange) -> Self {
+    fn in_model(self) -> OutputChange {
+        let source = self;
         match source {
-            SourceOutputChange::Enabled { switch } => Self::Enabled(switch.into()),
-            SourceOutputChange::Mode {
+            ipc::OutputChange::Enabled { switch } => OutputChange::Enabled(switch.in_model()),
+            ipc::OutputChange::Mode {
                 width,
                 height,
                 refresh,
-            } => Self::Mode(OutputMode {
+            } => OutputChange::Mode(OutputMode {
                 width,
                 height,
                 refresh,
             }),
-            SourceOutputChange::Scale { factor } => Self::Scale(factor),
-            SourceOutputChange::Turn { turn } => Self::Turn(turn),
-            SourceOutputChange::Position { x, y } => Self::Position(OutputPosition { x, y }),
+            ipc::OutputChange::Scale { factor } => OutputChange::Scale(factor),
+            ipc::OutputChange::Turn { turn } => OutputChange::Turn(turn),
+            ipc::OutputChange::Position { x, y } => OutputChange::Position(OutputPosition { x, y }),
         }
     }
 }
 
-impl From<Output> for OutputRef {
-    fn from(source: Output) -> Self {
+impl InModel for ipc::OutputRef {
+    type Model = OutputRef;
+
+    fn in_model(self) -> OutputRef {
+        let source = self;
         match source {
-            Output::Current => Self::Active,
-            Output::Next => Self::Next,
-            Output::Toward { direction } => Self::Toward(direction.into()),
-            Output::Named { name } => Self::Identity(OutputIdentity(name)),
+            ipc::OutputRef::Current => OutputRef::Active,
+            ipc::OutputRef::Next => OutputRef::Next,
+            ipc::OutputRef::Toward { direction } => OutputRef::Toward(direction.in_model()),
+            ipc::OutputRef::Named { name } => OutputRef::Identity(OutputIdentity(name)),
         }
     }
 }
 
-impl Way {
-    fn is_forward(self) -> bool {
-        self == Self::Forward
-    }
+fn is_forward(way: ipc::Way) -> bool {
+    way == ipc::Way::Forward
 }
 
-impl From<SourceStep> for Step {
-    fn from(source: SourceStep) -> Self {
+impl InModel for ipc::Step {
+    type Model = Step;
+
+    fn in_model(self) -> Step {
+        let source = self;
         match source {
-            SourceStep::Left => Self::Toward(Direction::Left),
-            SourceStep::Right => Self::Toward(Direction::Right),
-            SourceStep::Up => Self::Toward(Direction::Up),
-            SourceStep::Down => Self::Toward(Direction::Down),
-            SourceStep::First => Self::First,
-            SourceStep::Last => Self::Last,
+            ipc::Step::Left => Step::Toward(Direction::Left),
+            ipc::Step::Right => Step::Toward(Direction::Right),
+            ipc::Step::Up => Step::Toward(Direction::Up),
+            ipc::Step::Down => Step::Toward(Direction::Down),
+            ipc::Step::First => Step::First,
+            ipc::Step::Last => Step::Last,
         }
     }
 }
 
-impl From<SourceSwitch> for Switch {
-    fn from(source: SourceSwitch) -> Self {
+impl InModel for ipc::Switch {
+    type Model = Switch;
+
+    fn in_model(self) -> Switch {
+        let source = self;
         match source {
-            SourceSwitch::On => Self::On,
-            SourceSwitch::Off => Self::Off,
-            SourceSwitch::Toggle => Self::Toggle,
+            ipc::Switch::On => Switch::On,
+            ipc::Switch::Off => Switch::Off,
+            ipc::Switch::Toggle => Switch::Toggle,
         }
     }
 }
 
-impl From<SourcePinTo> for PinTo {
-    fn from(source: SourcePinTo) -> Self {
+impl InModel for ipc::PinTo {
+    type Model = PinTo;
+
+    fn in_model(self) -> PinTo {
+        let source = self;
         match source {
-            SourcePinTo::Output => Self::Output,
-            SourcePinTo::Everywhere => Self::Everywhere,
-            SourcePinTo::Workspaces { workspaces } => {
-                Self::Workspaces(workspaces.into_iter().map(Into::into).collect())
+            ipc::PinTo::Output => PinTo::Output,
+            ipc::PinTo::Everywhere => PinTo::Everywhere,
+            ipc::PinTo::Workspaces { workspaces } => {
+                PinTo::Workspaces(workspaces.into_iter().map(InModel::in_model).collect())
             }
         }
     }
 }
 
-impl From<Resize> for Change {
-    fn from(source: Resize) -> Self {
+impl InModel for ipc::Resize {
+    type Model = Change;
+
+    fn in_model(self) -> Change {
+        let source = self;
         match source {
-            Resize::To { length } => Self::To(length.into()),
-            Resize::ByShare { fraction } => Self::By(Length::Share(millionths(fraction))),
-            Resize::ByPx { pixels } => Self::By(Length::Pixels(pixels)),
+            ipc::Resize::To { length } => Change::To(length.in_model()),
+            ipc::Resize::ByShare { fraction } => Change::By(Length::Share(millionths(fraction))),
+            ipc::Resize::ByPx { pixels } => Change::By(Length::Pixels(pixels)),
         }
     }
 }
 
-impl From<SourceAnchor> for Anchor {
-    fn from(source: SourceAnchor) -> Self {
+impl InModel for ipc::Anchor {
+    type Model = Anchor;
+
+    fn in_model(self) -> Anchor {
+        let source = self;
         match source {
-            SourceAnchor::Start { pixels } => Self::Start(pixels),
-            SourceAnchor::Center { pixels } => Self::Center(pixels),
-            SourceAnchor::End { pixels } => Self::End(pixels),
+            ipc::Anchor::Start { pixels } => Anchor::Start(pixels),
+            ipc::Anchor::Center { pixels } => Anchor::Center(pixels),
+            ipc::Anchor::End { pixels } => Anchor::End(pixels),
+        }
+    }
+}
+
+impl InModel for ipc::LayoutName {
+    type Model = LayoutKind;
+
+    fn in_model(self) -> LayoutKind {
+        match self {
+            Self::Scroller => LayoutKind::Scroller,
+            Self::Tile => LayoutKind::Tile,
+            Self::Monocle => LayoutKind::Monocle,
+            Self::Floating => LayoutKind::Floating,
+        }
+    }
+}
+
+impl InModel for ipc::Direction {
+    type Model = Direction;
+
+    fn in_model(self) -> Direction {
+        match self {
+            Self::Left => Direction::Left,
+            Self::Right => Direction::Right,
+            Self::Up => Direction::Up,
+            Self::Down => Direction::Down,
+        }
+    }
+}
+
+impl InModel for ipc::Length {
+    type Model = Length;
+
+    fn in_model(self) -> Length {
+        match self {
+            Self::Share { fraction } => Length::Share(millionths(fraction)),
+            Self::Px { pixels } => Length::Pixels(pixels),
         }
     }
 }

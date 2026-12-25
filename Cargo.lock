@@ -2843,6 +2843,7 @@ dependencies = [
  "arbtest",
  "calloop 0.14.5",
  "rustix 1.1.7",
+ "serde_json",
  "smithay",
  "smudge",
  "thiserror 2.0.21",
@@ -2850,6 +2851,7 @@ dependencies = [
  "tracing-subscriber",
  "transom-config",
  "transom-core",
+ "transom-ipc",
  "wayland-client",
  "wayland-server",
 ]
@@ -2864,6 +2866,7 @@ dependencies = [
  "stav",
  "stav-caps",
  "transom-core",
+ "transom-ipc",
  "xkbcommon",
 ]
 
@@ -2879,6 +2882,11 @@ dependencies = [
 [[package]]
 name = "transom-ipc"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "transom-test"
@@ -2887,10 +2895,13 @@ dependencies = [
  "arbitrary",
  "arbtest",
  "rustix 1.1.7",
+ "serde",
+ "serde_json",
  "smithay",
  "transom",
  "transom-config",
  "transom-core",
+ "transom-ipc",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",

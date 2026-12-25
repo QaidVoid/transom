@@ -10,6 +10,7 @@ use std::{
 };
 
 use super::{QUIET, Reading, follow};
+use crate::bell::Bell;
 
 /// How long a reading may take before a test gives up.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -30,7 +31,8 @@ impl Followed {
         prepare(&directory);
         let (sender, readings) = channel();
         let path = directory.join(main);
-        thread::spawn(move || follow(&path, |reading| sender.send(reading).is_ok()));
+        let bell = Bell::new().expect("there can be a bell");
+        thread::spawn(move || follow(&path, bell, |reading| sender.send(reading).is_ok()));
         Self {
             directory,
             readings,

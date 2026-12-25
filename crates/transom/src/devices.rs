@@ -20,6 +20,9 @@ use transom_config::{
     TapButtons,
 };
 use transom_core::{OutputIdentity, OutputRef};
+use transom_ipc as ipc;
+
+use crate::control::name_of;
 
 /// The input devices that are connected.
 #[derive(Default)]
@@ -71,6 +74,20 @@ impl Devices {
         };
         known.apply();
         self.known.push(known);
+    }
+
+    /// What other programs may know about the devices.
+    pub(crate) fn describe(&self) -> Vec<ipc::Device> {
+        let mut devices: Vec<_> = self
+            .known
+            .iter()
+            .map(|known| ipc::Device {
+                name: known.device.name().into_owned(),
+                kind: known.kind.map(|kind| name_of(kind).to_owned()),
+            })
+            .collect();
+        devices.sort_by(|a, b| a.name.cmp(&b.name));
+        devices
     }
 
     /// Forgets a device that is gone.

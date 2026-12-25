@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::{id::WorkspaceId, input::Action};
+use crate::{
+    id::{WindowId, WorkspaceId},
+    input::Action,
+};
 
 /// What the origin of an action may do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -103,6 +106,22 @@ impl ActionKind {
 }
 
 impl Action {
+    /// The same action with another window than the focused one. Returns nothing
+    /// for an action that is not about one window.
+    pub fn about(mut self, id: WindowId) -> Option<Self> {
+        match &mut self {
+            Self::SendToWorkspace { window, .. }
+            | Self::CloseWindow(window)
+            | Self::ChangeWindow { window, .. }
+            | Self::Float { window, .. }
+            | Self::SetState { window, .. }
+            | Self::Pin { window, .. }
+            | Self::PutInScratchpad { window, .. } => *window = Some(id),
+            _ => return None,
+        }
+        Some(self)
+    }
+
     /// The kind of this action.
     pub fn kind(&self) -> ActionKind {
         match self {

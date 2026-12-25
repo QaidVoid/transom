@@ -7,10 +7,12 @@ use transom_core::{
     Switch, ViewChange, WindowCommand, WindowRef, WindowState, WorkspaceRef,
 };
 
+use transom_ipc::Turn;
+
 use crate::{
     binds::{Bind, Command, Start},
     keyboard::LayoutChoice,
-    outputs::{OutputChange, Turn},
+    outputs::OutputChange,
 };
 
 /// What a bind is about, in the order of a list of all binds.

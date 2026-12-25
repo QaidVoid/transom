@@ -25,6 +25,7 @@ export default defineConfig({
         items: [
           { text: 'Introduction', link: '/guide/introduction' },
           { text: 'Building from source', link: '/guide/building' },
+          { text: 'Asking from other programs', link: '/guide/programs' },
         ],
       },
     ],

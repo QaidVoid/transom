@@ -412,3 +412,21 @@ fn a_mode_that_the_monitor_does_not_offer_keeps_the_present_one() {
     harness.show();
     assert_ne!(harness.visible(harness.first_output()), plain);
 }
+
+#[test]
+fn programs_learn_of_a_monitor_that_stays_off() {
+    let settings = r#"output "lid" { connector = "DP-2", enabled = false }"#;
+    let mut harness = one("off_is_known", settings);
+    let known = |harness: &Harness| {
+        let outputs = harness.known().outputs.iter();
+        let outputs = outputs.map(|it| (it.connector.clone(), it.mode.is_some()));
+        outputs.collect::<Vec<_>>()
+    };
+    harness.plug(&monitor("DP-2", Some("2")));
+    assert_eq!(
+        known(&harness),
+        [("DP-1".into(), true), ("DP-2".into(), false)]
+    );
+    harness.unplug("DP-2");
+    assert_eq!(known(&harness), [("DP-1".into(), true)]);
+}
