@@ -308,7 +308,7 @@ impl Harness {
         self.compositor.use_cursor_themes(directory);
     }
 
-    /// What binds wanted to be started since the last call.
+    /// What binds and workspaces wanted to be started since the last call.
     pub fn take_starts(&mut self) -> Vec<Start> {
         self.compositor.take_starts()
     }
@@ -331,6 +331,20 @@ impl Harness {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
         self.compositor
             .connect(theirs, source)
+            .expect("the compositor accepts a client");
+        self.add(ours)
+    }
+
+    /// Connects a new client of a program that was started for the workspace with
+    /// this number.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the client cannot connect.
+    pub fn connect_for(&mut self, workspace: u32) -> ClientId {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair can be created");
+        self.compositor
+            .connect_for(theirs, workspace)
             .expect("the compositor accepts a client");
         self.add(ours)
     }

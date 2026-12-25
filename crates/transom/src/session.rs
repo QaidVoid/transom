@@ -283,8 +283,8 @@ fn turn(
         warn!(%error, number, "the terminal could not be shown");
     }
     compositor.run(now())?;
-    for start in compositor.take_starts() {
-        programs.run(compositor, &start);
+    for (start, workspace) in compositor.take_starts() {
+        programs.run(compositor, &start, workspace);
     }
     alarm.set(compositor.deadline())?;
     Ok(compositor.flush()?)
@@ -429,7 +429,7 @@ impl Settings {
                 if !std::mem::replace(&mut self.is_started, true) {
                     let programs = programs.borrow();
                     for name in &config.startup {
-                        programs.start_named(compositor, name);
+                        programs.start_named(compositor, name, None);
                     }
                 }
                 if std::mem::take(&mut self.is_new) {

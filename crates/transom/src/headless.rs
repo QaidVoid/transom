@@ -234,6 +234,19 @@ impl Headless {
         Ok(self.compositor.connect(stream, source)?)
     }
 
+    /// Adds a client like [`connect`](Self::connect), as one of a program that was
+    /// started for the workspace with this number.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the client cannot be registered.
+    pub fn connect_for(&mut self, stream: UnixStream, workspace: u32) -> Result<(), Error> {
+        let source = Source::Ordinary;
+        Ok(self
+            .compositor
+            .connect_for(stream, source, Some(workspace))?)
+    }
+
     /// Uses another configuration.
     pub fn configure(&mut self, config: &Config, now: Duration) {
         self.compositor.configure(config, now);
@@ -290,10 +303,11 @@ impl Headless {
         });
     }
 
-    /// What binds wanted to be started since the last call. Nothing starts by
-    /// itself.
+    /// What binds and workspaces wanted to be started since the last call. Nothing
+    /// starts by itself.
     pub fn take_starts(&mut self) -> Vec<Start> {
-        self.compositor.take_starts()
+        let starts = self.compositor.take_starts().into_iter();
+        starts.map(|(start, _)| start).collect()
     }
 
     /// Does what somebody asked for.

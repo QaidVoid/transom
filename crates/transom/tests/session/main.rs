@@ -14,6 +14,7 @@ mod socket;
 
 use home::{Home, wait_for};
 use rustix::process::{Resource, Rlimit, Signal, getrlimit, setrlimit};
+use transom_ipc::State;
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     globals::{GlobalListContents, registry_queue_init},
@@ -159,6 +160,54 @@ fn programs_get_the_x11_display_of_the_configuration() {
     let script = write_to(&home, "a", "$DISPLAY");
     let _session = home.start(&["--config", config, "--", "sh", "-c", &script]);
     assert_eq!(home.line("a"), ":7");
+}
+
+#[test]
+fn windows_open_on_the_workspace_that_their_programs_start_for() {
+    if Command::new("foot").arg("--version").output().is_err() {
+        eprintln!("NOT CHECKED: foot is not installed");
+        return;
+    }
+    let home = Home::new("workspaces");
+    let gate = home.0.join("gate");
+    let program = |name: &str, more: &str| {
+        format!(
+            "program {name} {{ command = [\"sh\", \"-c\", \"{}\"]{more} }}\n",
+            format_args!(
+                "while ! test -e {}; do sleep 0.05; done; exec foot -a {name}",
+                gate.display()
+            ),
+        )
+    };
+    let config = home.write(
+        "my.stav",
+        &[
+            "workspace one { number = 1 }\n",
+            "workspace two { number = 2, startup = [\"plain\", \"trusted\"] }\n",
+            &program("plain", ""),
+            &program("trusted", ", protocols = [layer_shell]"),
+        ]
+        .concat(),
+    );
+    let script = format!(
+        "msg='{} msg'; $msg do 'show_workspace(number(2))'; sleep 0.5; \
+         $msg do 'show_workspace(number(1))'; touch {}; \
+         while $msg --json state > {2}.new; do mv {2}.new {2}; sleep 0.1; done",
+        env!("CARGO_BIN_EXE_transom"),
+        gate.display(),
+        home.0.join("state.json").display(),
+    );
+    let config = config.to_str().expect("the path is text");
+    let _session = home.start(&["--config", config, "--", "sh", "-c", &script]);
+    let state = wait_for("two windows", || {
+        let text = fs::read_to_string(home.0.join("state.json")).ok()?;
+        let state: State = serde_json::from_str(&text).expect("it is a state");
+        (state.windows.len() == 2).then_some(state)
+    });
+    let two = state.workspaces.iter().find(|it| it.number == 2);
+    let two = two.expect("it always exists");
+    assert!(!two.is_shown);
+    assert!(state.windows.iter().all(|it| it.workspace == two.id));
 }
 
 #[test]

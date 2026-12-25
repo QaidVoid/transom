@@ -512,6 +512,40 @@ fn going_back_returns_to_the_workspace_shown_before() {
 }
 
 #[test]
+fn showing_the_same_workspace_again_goes_back_when_the_user_wants_that() {
+    let mut desk = Desk::default();
+    desk.apply(Input::Configured(Settings {
+        show_again_goes_back: true,
+        ..settings(&[1, 2, 3])
+    }));
+    desk.plug("A");
+    desk.show(1);
+    assert_eq!(desk.current(), 1);
+    desk.show(3);
+    desk.show(3);
+    assert_eq!(desk.current(), 1);
+    desk.show(1);
+    assert_eq!(desk.current(), 3);
+
+    let by_program = |action| Input::Action {
+        action,
+        origin: Origin::Program,
+        permissions: Permissions::default(),
+    };
+    desk.apply(by_program(Action::ShowWorkspace(number(3))));
+    assert_eq!(desk.current(), 3);
+    desk.act(Action::ShowWorkspace(WorkspaceRef::Current));
+    desk.act(Action::ShowWorkspace(WorkspaceRef::Next));
+    desk.act(Action::ShowWorkspace(WorkspaceRef::Next));
+    assert_ne!(desk.current(), 1);
+
+    desk.fix(&[1, 2, 3]);
+    desk.show(1);
+    desk.show(1);
+    assert_eq!(desk.current(), 1);
+}
+
+#[test]
 fn a_kept_workspace_stays_when_it_is_empty() {
     let mut desk = Desk::with_fixed(&[1]);
     let output = desk.plug("A");

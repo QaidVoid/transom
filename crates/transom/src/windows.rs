@@ -107,6 +107,8 @@ pub(crate) struct Windows {
     /// The place that a dragged tile would take, and what shows it.
     landing: Option<Landing>,
     landing_frame: Frame,
+    /// The numbers of the fixed workspaces that were shown.
+    used: BTreeSet<u32>,
     /// Whether the windows may have to be told something.
     is_stale: bool,
     /// Whether [`describe`](Self::describe) may say something else than before.
@@ -212,6 +214,7 @@ impl Windows {
             list: Vec::new(),
             questions: Vec::new(),
             unresponsive: Vec::new(),
+            used: BTreeSet::new(),
             landing: None,
             landing_frame: Frame::new(FOCUSED),
             is_stale: false,
@@ -831,15 +834,43 @@ impl Windows {
     }
 
     /// Whether the user went on typing into another program after dealing with
-    /// that of a window. A dialog counts as one of the program that it is for,
-    /// even if another one shows it.
+    /// that of a window, or went away from the workspace that it was started for.
+    /// A dialog counts as one of the program that it is for, even if another one
+    /// shows it.
     fn is_unexpected(&self, window: &Window) -> bool {
         let focused = self.focused().and_then(Resource::client);
         let parent = window.toplevel.parent();
         let parent = parent.and_then(|parent| parent.client());
         let client = parent.or_else(|| window.toplevel.wl_surface().client());
+        let workspace = client.as_ref();
+        let workspace = workspace.and_then(|client| attention(client).workspace());
+        if workspace
+            .is_some_and(|number| !self.shown_workspaces().any(|(shown, _)| shown == number))
+        {
+            return true;
+        }
         let clients = focused.zip(client);
         clients.is_some_and(|(focused, client)| attention(&focused).is_newer(attention(&client)))
+    }
+
+    /// The numbers of the workspaces that the outputs show, and whether they are
+    /// fixed.
+    fn shown_workspaces(&self) -> impl Iterator<Item = (u32, bool)> {
+        let shown = self
+            .model
+            .outputs()
+            .filter_map(|(_, output)| output.shown());
+        let shown = shown.filter_map(|id| self.model.workspace(id));
+        shown.map(|workspace| (workspace.number, workspace.fixed))
+    }
+
+    /// The numbers of the fixed workspaces that are shown for the first time.
+    pub(crate) fn first_uses(&mut self) -> Vec<u32> {
+        let shown = self.shown_workspaces();
+        let new = shown.filter(|(number, is_fixed)| *is_fixed && !self.used.contains(number));
+        let new: Vec<_> = new.map(|(number, _)| number).collect();
+        self.used.extend(&new);
+        new
     }
 
     /// Everything that is known about a window before it opens.
@@ -848,10 +879,13 @@ impl Windows {
         let opening = self.rules.opening(&window.matching);
         let parent = window.toplevel.parent();
         let parent = parent.and_then(|parent| self.list[self.position(&parent)?].id);
-        let (workspace, origin) = match (&opening.workspace, window.request.output) {
-            (Some((workspace, rule)), _) => (workspace.clone(), self.rule(*rule)),
-            (None, Some(output)) => (WorkspaceRef::On(OutputRef::Id(output)), Origin::Client),
-            (None, None) => (WorkspaceRef::Current, Origin::Default),
+        let client = window.toplevel.wl_surface().client();
+        let started_for = client.and_then(|client| attention(&client).workspace());
+        let (workspace, origin) = match (&opening.workspace, started_for, window.request.output) {
+            (Some((workspace, rule)), ..) => (workspace.clone(), self.rule(*rule)),
+            (None, Some(number), _) => (WorkspaceRef::Number(number), Origin::Default),
+            (None, None, Some(output)) => (WorkspaceRef::On(OutputRef::Id(output)), Origin::Client),
+            (None, None, None) => (WorkspaceRef::Current, Origin::Default),
         };
         NewWindow {
             workspace,

@@ -344,7 +344,11 @@ impl State {
         match action {
             Action::ShowWorkspace(workspace) => {
                 let target = self.find(&workspace, allowed)?;
-                let id = self.obtain(target, changes);
+                let mut id = self.obtain(target, changes);
+                let goes_back = self.settings.show_again_goes_back && origin == Origin::User;
+                if goes_back && id == self.current_workspace() && workspace.is_absolute() {
+                    id = self.strip(self.active).previous().unwrap_or(id);
+                }
                 self.show(id, changes);
             }
             Action::SendToWorkspace {

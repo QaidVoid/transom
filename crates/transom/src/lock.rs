@@ -196,7 +196,7 @@ impl State {
         if self.lock.deadline().is_some_and(|time| time <= now)
             && let Some(name) = &self.lock.program
         {
-            self.starts.push(Start::Program(name.clone()));
+            self.starts.push((Start::Program(name.clone()), None));
             self.lock.next_start = now + PAUSE;
         }
         let Self { lock, screens, .. } = self;

@@ -33,6 +33,7 @@ use crate::{
 pub(crate) struct Source {
     workspaces: BTreeMap<String, SourceWorkspace>,
     dynamic_workspaces: bool,
+    show_again_goes_back: bool,
     focus_follows_pointer: bool,
     layout: SourceLayout,
     gpu: Gpu,
@@ -65,6 +66,7 @@ struct SourceWorkspace {
     number: u32,
     output: Option<String>,
     layout: Option<ipc::LayoutName>,
+    startup: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +143,9 @@ impl Source {
         if !reader.errors.is_empty() {
             return Err(evaluated.diagnostics(reader.errors));
         }
+        let startups = source.workspaces.values();
+        let startups = startups.map(|source| (source.number, source.startup.clone()));
+        let workspace_startup = startups.collect();
         let mut fixed: Vec<_> = source.workspaces.into_iter().map(fixed_workspace).collect();
         fixed.sort_by_key(|workspace| workspace.number);
         let SourceLayout {
@@ -154,6 +159,7 @@ impl Source {
             settings: Settings {
                 fixed,
                 dynamic: source.dynamic_workspaces,
+                show_again_goes_back: source.show_again_goes_back,
                 focus_follows_pointer: source.focus_follows_pointer,
                 gaps: gaps.into(),
                 layout: usual.in_model(),
@@ -177,6 +183,7 @@ impl Source {
             panel_rules,
             programs: source.programs,
             startup: source.startup,
+            workspace_startup,
             locker: source.locker,
             env: source.env,
             strict_protocols: source.strict_protocols,

@@ -75,9 +75,10 @@ fn bind(command: Command) -> Bind {
 fn every_setting_reaches_the_model() {
     let config = valid(
         r#"
-        workspace web { number = 2, output = "DP-1", layout = tile }
+        workspace web { number = 2, output = "DP-1", layout = tile, startup = ["bar"] }
         workspace code { number = 1 }
         dynamic_workspaces = false
+        show_again_goes_back = true
         focus_follows_pointer = true
 
         layout {
@@ -165,6 +166,7 @@ fn every_setting_reaches_the_model() {
                 },
             ],
             dynamic: false,
+            show_again_goes_back: true,
             focus_follows_pointer: true,
             gaps: Gaps {
                 inner: 4,
@@ -312,6 +314,7 @@ fn every_setting_reaches_the_model() {
             ("sound".into(), program(&["sound"], None)),
         ]),
         startup: vec!["sound".into(), "bar".into()],
+        workspace_startup: [(1, Vec::new()), (2, vec!["bar".into()])].into(),
         locker: Some("bar".into()),
         env: BTreeMap::from([("EDITOR".into(), "vi".into())]),
         strict_protocols: true,
@@ -844,7 +847,11 @@ fn the_largest_number_of_a_workspace_is_that_of_the_model() {
 
 #[test]
 fn a_program_that_starts_by_itself_has_to_exist() {
-    for setting in ["startup = [\"bar\"]", "locker = \"bar\""] {
+    for setting in [
+        "startup = [\"bar\"]",
+        "locker = \"bar\"",
+        "workspace a { number = 1, startup = [\"bar\"] }",
+    ] {
         let text = error(setting);
         assert!(text.contains("a program that is not in"), "{text}");
     }

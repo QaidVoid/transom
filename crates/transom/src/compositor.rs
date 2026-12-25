@@ -306,8 +306,9 @@ impl Compositor {
     }
 
     /// Notes that a program was started, which leads a process group of its own.
-    pub(crate) fn started(&mut self, program: Pid) {
-        self.state.presses.started(program);
+    /// Its windows belong to the workspace with this number, if there is one.
+    pub(crate) fn started(&mut self, program: Pid, workspace: Option<u32>) {
+        self.state.presses.started(program, workspace);
     }
 
     /// Adds the client at the other end of `stream`, which comes from `source`.
@@ -316,6 +317,17 @@ impl Compositor {
     ///
     /// Fails when the client cannot be registered.
     pub fn connect(&mut self, stream: UnixStream, source: Source) -> io::Result<()> {
+        self.connect_for(stream, source, None)
+    }
+
+    /// Adds a client like [`connect`](Self::connect). Its windows belong to the
+    /// workspace with this number, if there is one.
+    pub(crate) fn connect_for(
+        &mut self,
+        stream: UnixStream,
+        source: Source,
+        workspace: Option<u32>,
+    ) -> io::Result<()> {
         let client = ClientState {
             compositor: CompositorClientState::default(),
             pass: self.state.trust.pass(source),
@@ -327,7 +339,7 @@ impl Compositor {
         let line = stream.try_clone()?;
         let client = handle.insert_client(stream, Arc::new(client))?;
         self.lines.add(&client, line);
-        self.state.presses.connected(&client, &handle);
+        self.state.presses.connected(&client, &handle, workspace);
         Ok(())
     }
 
@@ -495,9 +507,23 @@ impl Compositor {
         self.state.release_keys(now);
     }
 
-    /// What binds wanted to be started since the last call.
-    pub(crate) fn take_starts(&mut self) -> Vec<Start> {
+    /// What binds and workspaces wanted to be started since the last call. What
+    /// is for a workspace comes with the number of that.
+    pub(crate) fn take_starts(&mut self) -> Vec<(Start, Option<u32>)> {
         std::mem::take(&mut self.state.starts)
+    }
+
+    /// Starts the programs of the fixed workspaces that are shown for the first
+    /// time.
+    fn begin_workspaces(&mut self) {
+        let Some(config) = &self.config else {
+            return;
+        };
+        for number in self.state.windows.first_uses() {
+            let names = config.workspace_startup.get(&number).into_iter().flatten();
+            let starts = names.map(|name| (Start::Program(name.clone()), Some(number)));
+            self.state.starts.extend(starts);
+        }
     }
 
     /// The number of the terminal that the user asked for since the last call.
@@ -603,6 +629,7 @@ impl Compositor {
             self.state.tell_outputs();
             self.state.screens.iter_mut().for_each(Screen::change);
         }
+        self.begin_workspaces();
         self.state.follow_ui(now);
         self.state.check_drag();
         self.state.focus_keyboard();
@@ -977,7 +1004,7 @@ pub(crate) struct State {
     pub(crate) display: DisplayHandle,
     pub(crate) inhibitors: KeyboardShortcutsInhibitState,
     /// What binds want to be started.
-    pub(crate) starts: Vec<Start>,
+    pub(crate) starts: Vec<(Start, Option<u32>)>,
     /// The number of the terminal that the user wants to see.
     pub(crate) terminal: Option<i32>,
     pub(crate) ui: Ui,

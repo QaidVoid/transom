@@ -667,7 +667,7 @@ impl State {
                 }
                 self.windows.act(action.clone(), origin)?;
             }
-            Command::Start(start) => self.starts.push(start.clone()),
+            Command::Start(start) => self.starts.push((start.clone(), None)),
             Command::UseLayout(choice) => self.choose_layout(choice)?,
             Command::ToggleInhibit => self.toggle_inhibit(),
             Command::FreePointer => self.free_pointer(now),

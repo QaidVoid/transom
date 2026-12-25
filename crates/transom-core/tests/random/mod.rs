@@ -679,6 +679,7 @@ fn settings(bytes: Bytes) -> Result<Settings> {
     Ok(Settings {
         fixed,
         dynamic: bytes.ratio(3, 4)?,
+        show_again_goes_back: bytes.ratio(1, 4)?,
         focus_follows_pointer: bytes.arbitrary()?,
         gaps: Gaps {
             inner: bytes.int_in_range(0..=30)?,

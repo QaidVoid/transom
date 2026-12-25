@@ -2,7 +2,10 @@
 //! so that a new window does not get what the user types for another one.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -41,8 +44,16 @@ pub(crate) struct Presses {
     /// Counts everything that happens here, so that one can tell what was first.
     moment: u64,
     /// The last programs that the compositor started, by the number of their
-    /// process group, and when that was.
-    started: Vec<(Pid, u64)>,
+    /// process group.
+    started: Vec<(Pid, Beginning)>,
+}
+
+/// How a program began.
+#[derive(Debug, Clone, Copy)]
+struct Beginning {
+    moment: u64,
+    /// The number of the workspace that it was started for.
+    workspace: Option<u32>,
 }
 
 /// When the user dealt with a client.
@@ -53,6 +64,8 @@ pub(crate) struct Attention {
     used: AtomicU64,
     /// When it learned about a key that types something.
     typed: AtomicU64,
+    /// How it began, if it was started for a workspace.
+    beginning: OnceLock<Beginning>,
 }
 
 impl Attention {
@@ -60,6 +73,21 @@ impl Attention {
     /// one. That is never so for a client and itself.
     pub(crate) fn is_newer(&self, other: &Self) -> bool {
         self.typed.load(Ordering::Relaxed) > other.used.load(Ordering::Relaxed)
+    }
+
+    /// The number of the workspace that this client was started for, as long as
+    /// the user did not deal with it.
+    pub(crate) fn workspace(&self) -> Option<u32> {
+        let used = self.used.load(Ordering::Relaxed);
+        let beginning = self.beginning.get();
+        beginning.filter(|it| it.moment == used)?.workspace
+    }
+
+    fn begin(&self, beginning: Beginning) {
+        self.used.store(beginning.moment, Ordering::Relaxed);
+        if beginning.workspace.is_some() {
+            self.beginning.get_or_init(|| beginning);
+        }
     }
 
     /// Notes that the user wanted something from this client at a moment.
@@ -102,27 +130,36 @@ impl Presses {
     }
 
     /// Notes that the compositor started a program, which leads a process group
-    /// of its own.
-    pub(crate) fn started(&mut self, program: Pid) {
+    /// of its own, maybe for a workspace.
+    pub(crate) fn started(&mut self, program: Pid, workspace: Option<u32>) {
         let moment = self.tick();
         self.started.retain(|(known, _)| *known != program);
         if self.started.len() == STARTED {
             self.started.remove(0);
         }
-        self.started.push((program, moment));
+        self.started
+            .push((program, Beginning { moment, workspace }));
     }
 
     /// Notes that a client connected. When it belongs to a program that the
-    /// compositor started, the start is what counts.
-    pub(crate) fn connected(&mut self, client: &Client, handle: &DisplayHandle) {
+    /// compositor started, the start is what counts. One that the compositor
+    /// connected itself says for which `workspace` that was.
+    pub(crate) fn connected(
+        &mut self,
+        client: &Client,
+        handle: &DisplayHandle,
+        workspace: Option<u32>,
+    ) {
         let process = client.get_credentials(handle).ok();
         let process = process.and_then(|process| Pid::from_raw(process.pid));
         let group = process.and_then(|process| getpgid(Some(process)).ok());
         let mut started = self.started.iter();
         let start = started.find(|(program, _)| Some(*program) == group);
-        let start = start.map(|(_, moment)| *moment);
-        let moment = start.unwrap_or_else(|| self.tick());
-        attention(client).used.store(moment, Ordering::Relaxed);
+        let start = start.map(|(_, beginning)| *beginning);
+        attention(client).begin(start.unwrap_or_else(|| Beginning {
+            moment: self.tick(),
+            workspace,
+        }));
     }
 
     /// Notes that the user dropped something on a client. That has no number, so

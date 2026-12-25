@@ -53,6 +53,10 @@ pub struct Config {
     /// The names of the programs that start with the session, in their order.
     /// Each of them is in [`programs`](Self::programs).
     pub startup: Vec<String>,
+    /// The names of the programs that start when a fixed workspace is shown for
+    /// the first time, by the number of that. Each of them is in
+    /// [`programs`](Self::programs).
+    pub workspace_startup: BTreeMap<u32, Vec<String>>,
     /// The name of the program that is started when the one that locked the
     /// session died. It is in [`programs`](Self::programs).
     pub locker: Option<String>,

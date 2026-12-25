@@ -4,6 +4,9 @@ struct Config {
   workspaces:            Map<Str, FixedWorkspace> = {} block workspace
   ## Whether further workspaces come and go as they are used.
   dynamic_workspaces:    Bool = true
+  ## Whether you go back to the workspace before by showing the current one
+  ## again.
+  show_again_goes_back:  Bool = false
   ## Whether the window below the pointer gets the focus without a click.
   focus_follows_pointer: Bool = false
   ## How windows are arranged.
@@ -74,6 +77,9 @@ struct Config {
   check len(toSet(self.startup ++ keys(self.programs))) == len(
     self.programs,
   ) : "`startup` names a program that is not in `programs`"
+  check len(toSet(flatten(map(values(self.workspaces), fn(w: FixedWorkspace) = w.startup)) ++ keys(self.programs))) == len(
+    self.programs,
+  ) : "`startup` of a workspace names a program that is not in `programs`"
   check self.locker == none || contains(
     keys(self.programs),
     self.locker ?? "",
@@ -89,6 +95,9 @@ struct FixedWorkspace {
   output: Option<Str>
   ## Its layout, if it is not the usual one.
   layout: Option<LayoutName>
+  ## The names of the programs that start when it is shown for the first time.
+  ## Their windows open here, also when you went somewhere else meanwhile.
+  startup: List<Str> = []
 }
 
 type ModKey = super | alt

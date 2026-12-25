@@ -383,6 +383,13 @@ pub enum WorkspaceRef {
     On(OutputRef),
 }
 
+impl WorkspaceRef {
+    /// Whether this means the same workspace no matter which one is shown.
+    pub(crate) fn is_absolute(&self) -> bool {
+        matches!(self, Self::Id(_) | Self::Name(_) | Self::Number(_))
+    }
+}
+
 /// The start of the program of a scratchpad.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
@@ -457,6 +464,9 @@ pub struct Settings {
     pub fixed: Vec<FixedWorkspace>,
     /// Whether further workspaces come and go as they are used.
     pub dynamic: bool,
+    /// Whether the user goes back to the workspace before by showing the current
+    /// one again.
+    pub show_again_goes_back: bool,
     /// Whether the window below the pointer gets the focus without a click.
     pub focus_follows_pointer: bool,
     /// The space around windows.
@@ -474,6 +484,7 @@ impl Default for Settings {
         Self {
             fixed: Vec::new(),
             dynamic: true,
+            show_again_goes_back: false,
             focus_follows_pointer: false,
             gaps: Gaps::default(),
             layout: LayoutKind::default(),
