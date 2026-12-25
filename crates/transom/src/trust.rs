@@ -86,7 +86,7 @@ const PRIVILEGED: [(&str, Protocol); 15] = [
     ("zwlr_foreign_toplevel_", Protocol::ForeignWindows),
     ("zwlr_gamma_control_", Protocol::Gamma),
     ("zwlr_layer_", Protocol::LayerShell),
-    ("zwlr_output_power_", Protocol::OutputManagement),
+    ("zwlr_output_", Protocol::OutputManagement),
     ("zwlr_virtual_pointer_", Protocol::VirtualInput),
     ("zwp_input_method_", Protocol::InputMethod),
     ("zwp_input_popup_surface_", Protocol::InputMethod),

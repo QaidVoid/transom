@@ -577,7 +577,12 @@ pub enum Turn {
 pub struct NotPossible(String);
 
 const PIXELS: RangeInclusive<i32> = -65_535..=65_535;
-const PLACES: RangeInclusive<i32> = -100_000..=100_000;
+
+/// The places on one axis that an output can have, in logical pixels.
+pub const PLACES: RangeInclusive<i32> = -100_000..=100_000;
+
+/// The scales that an output can have.
+pub const SCALES: RangeInclusive<f64> = 0.5..=8.0;
 
 fn yes() -> bool {
     true
@@ -671,7 +676,7 @@ impl OutputChange {
                     within("the refresh rate", refresh, 1.0..=1_000.0)
                 })
             }
-            Self::Scale { factor } => within("the scale", *factor, 0.5..=8.0),
+            Self::Scale { factor } => within("the scale", *factor, SCALES),
             Self::Position { x, y } => {
                 within("the place", *x, PLACES)?;
                 within("the place", *y, PLACES)

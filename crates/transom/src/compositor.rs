@@ -82,6 +82,7 @@ use transom_config::{Config, Invalid, OutputSettings, Start};
 use transom_core::{Action, DragKind, Input, NewOutput, Origin, OutputId, WindowState};
 
 use crate::{
+    arrangements::Arrangements,
     backend::Backend,
     carry::Carried,
     clipboard::{self, Clipboard},
@@ -237,6 +238,7 @@ impl Compositor {
             idle: Idle::new(&handle),
             power: Power::new(&handle),
             colors: Colors::new(&handle),
+            arrangements: Arrangements::new(&handle),
             has_news: true,
             is_over: false,
         };
@@ -603,6 +605,7 @@ impl Compositor {
         self.state.follow_idle(now);
         self.state.power.tell(&self.state.screens);
         self.state.colors.follow(&self.state.screens);
+        self.state.tell_arrangements();
         self.state.overlooked.check(now);
         self.state.leaving.retain(|(until, global)| {
             let is_over = *until <= now;
@@ -937,6 +940,7 @@ pub(crate) struct State {
     pub(crate) idle: Idle,
     pub(crate) power: Power,
     pub(crate) colors: Colors,
+    pub(crate) arrangements: Arrangements,
     /// Whether other programs may learn something new, apart from windows.
     pub(crate) has_news: bool,
     /// Whether the user wants to end the session.

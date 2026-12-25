@@ -119,6 +119,9 @@ pub(crate) enum Refusal {
     /// The monitor cannot show pictures like this.
     #[error("the monitor does not offer this mode")]
     NoSuchMode,
+    /// No monitor can be like this.
+    #[error("no monitor can be like this")]
+    Impossible,
     /// The graphics card cannot do this.
     #[error("the graphics card cannot do this")]
     Driver,
@@ -246,43 +249,47 @@ impl Monitors {
         }
     }
 
-    /// Changes the settings of a monitor by hand. Returns what makes the change
-    /// undone, for the case that the graphics card refuses it.
+    /// Changes the settings of monitors by hand, each given by its place among
+    /// those that are connected. Returns what makes the changes undone, for the
+    /// case that the graphics card refuses them.
     pub(crate) fn change(
         &mut self,
-        head: usize,
-        change: OutputChange,
+        changes: &[(usize, OutputChange)],
         confirm: bool,
         now: Duration,
     ) -> Result<Undo, Refusal> {
-        let head = self.heads.get(head).ok_or(Refusal::NoSuchMonitor)?;
-        let is_on = self
-            .shown
-            .iter()
-            .any(|shown| head.is(&shown.lit.connector, &shown.lit.monitor));
-        let mut settings = self.settings_of(head).cloned().unwrap_or_default();
-        settings.enabled = is_on;
-        change.apply(&mut settings);
-        if let Some(mode) = settings.mode
-            && matches!(change, OutputChange::Mode(_))
-            && modes::wanted(&head.offers, mode).is_none()
-        {
-            return Err(Refusal::NoSuchMode);
+        let mut changed: Vec<ByHand> = Vec::new();
+        for (head, change) in changes {
+            let head = self.heads.get(*head).ok_or(Refusal::NoSuchMonitor)?;
+            if let OutputChange::Mode(mode) = change
+                && modes::wanted(&head.offers, *mode).is_none()
+            {
+                return Err(Refusal::NoSuchMode);
+            }
+            let is_same = |it: &ByHand| head.is(&it.connector, &it.monitor);
+            if let Some(known) = changed.iter_mut().find(|it| is_same(it)) {
+                change.apply(&mut known.settings);
+                continue;
+            }
+            let mut settings = self.settings_of(head).cloned().unwrap_or_default();
+            settings.enabled = self.shown_by(head).is_some();
+            change.apply(&mut settings);
+            changed.push(ByHand {
+                connector: head.connector.clone(),
+                monitor: head.monitor.clone(),
+                settings,
+            });
         }
-        let mine = ByHand {
-            connector: head.connector.clone(),
-            monitor: head.monitor.clone(),
-            settings,
-        };
         let undo = Undo {
             by_hand: self.by_hand.clone(),
             trial: self.trial.clone(),
             is_empty: self.is_empty,
         };
-        let (connector, monitor) = (&mine.connector, &mine.monitor);
-        self.by_hand
-            .retain(|other| other.connector != *connector || other.monitor != *monitor);
-        self.by_hand.push(mine);
+        self.by_hand.retain(|old| {
+            let mut changed = changed.iter();
+            !changed.any(|new| new.connector == old.connector && new.monitor == old.monitor)
+        });
+        self.by_hand.extend(changed);
         self.is_empty = self.enabled(false).is_empty();
         if confirm || self.is_empty {
             let before = self.trial.take().map(|trial| trial.before);
@@ -420,14 +427,17 @@ impl Monitors {
         }
     }
 
-    /// How the monitors should be when only one of them changes. The others stay
+    /// How the monitors should be when only some of them change. The others stay
     /// as they are, even when the settings want something from them that did not
     /// work.
-    pub(crate) fn wishes_for(&self, head: usize) -> Vec<Wish> {
-        let changed = self.heads.get(head);
+    pub(crate) fn wishes_for(&self, changes: &[(usize, OutputChange)]) -> Vec<Wish> {
+        let changed = |wish: &Wish| {
+            let mut changed = changes.iter().filter_map(|(head, _)| self.heads.get(*head));
+            changed.any(|head| head.is(&wish.lit.connector, &wish.lit.monitor))
+        };
         let mut wishes = self.wishes();
         wishes.retain_mut(|wish| {
-            if changed.is_some_and(|head| head.is(&wish.lit.connector, &wish.lit.monitor)) {
+            if changed(wish) {
                 return true;
             }
             let mut shown = self.shown.iter();

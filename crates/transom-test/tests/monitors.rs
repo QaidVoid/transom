@@ -220,6 +220,19 @@ fn a_new_monitor_that_needs_too_much_gets_a_lower_mode() {
 }
 
 #[test]
+fn a_monitor_that_was_refused_can_be_turned_on_later() {
+    let mut harness = one("later", "");
+    harness.limit(Some(100 * 80 * 60));
+    harness.unplug("DP-1");
+    harness.plug(&monitor("DP-2", Some("2")));
+    harness.plug(&monitor("DP-1", Some("1")));
+    assert_eq!(harness.output_at("DP-1"), None);
+    harness.limit(None);
+    harness.tap(&[SUPER, F4]);
+    assert_eq!(size(&mut harness, "DP-1"), (100, 80));
+}
+
+#[test]
 fn a_monitor_with_a_lower_mode_does_not_keep_others_from_changing() {
     let mut harness = one("beside", "");
     harness.limit(Some(100 * 80 * 100));

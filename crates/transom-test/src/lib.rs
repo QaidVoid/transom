@@ -7,6 +7,7 @@
 
 mod activation;
 mod any;
+mod arrangements;
 mod carry;
 mod client;
 mod clipboard;
@@ -26,6 +27,7 @@ mod taskbar;
 mod virtual_input;
 
 pub use any::any;
+pub use arrangements::{HeadInfo, HeadWish, Plan, PlanAnswer};
 pub use carry::CarryEvent;
 pub use client::{
     Client, Configure, GpuBuffer, GpuMemory, MemoryOffer, Panel, PanelWish, Popup, Position,
@@ -51,6 +53,7 @@ pub use transom::headless::{
 pub use transom::trust::Source;
 pub use transom_core::OutputId;
 pub use virtual_input::{VirtualKeyboard, VirtualPointer, keymap_of};
+pub use wayland_client::protocol::wl_output::Transform;
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 pub use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
     ContentHint, ContentPurpose,

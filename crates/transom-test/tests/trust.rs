@@ -22,7 +22,7 @@ const OUTPUT: VirtualOutput = VirtualOutput {
 };
 
 /// The global of each privileged protocol that the compositor has so far.
-const PRIVILEGED: [(Protocol, &str); 14] = [
+const PRIVILEGED: [(Protocol, &str); 15] = [
     (Protocol::SecurityContext, "wp_security_context_manager_v1"),
     (Protocol::LayerShell, "zwlr_layer_shell_v1"),
     (Protocol::DataControl, "ext_data_control_manager_v1"),
@@ -33,6 +33,7 @@ const PRIVILEGED: [(Protocol, &str); 14] = [
     (Protocol::SessionLock, "ext_session_lock_manager_v1"),
     (Protocol::IdleNotify, "ext_idle_notifier_v1"),
     (Protocol::Gamma, "zwlr_gamma_control_manager_v1"),
+    (Protocol::OutputManagement, "zwlr_output_manager_v1"),
     (Protocol::OutputManagement, "zwlr_output_power_manager_v1"),
     (Protocol::ForeignWindows, "ext_foreign_toplevel_list_v1"),
     (Protocol::ForeignWindows, "ext_workspace_manager_v1"),

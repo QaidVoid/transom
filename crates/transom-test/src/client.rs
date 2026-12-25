@@ -91,10 +91,11 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation, carry::Carries,
-    clipboard::Selections, colors::ColorControls, constraints::Holds, input_method::Texts,
-    keyboard::Keyboard, locker::Locker, outputs::Outputs, pointer::Pointer, power::PowerSwitches,
-    relations::Relations, sleeper::Sleeper, taskbar::Taskbar, virtual_input::VirtualDevices,
+    KeyEvent, KeyModifiers, Place, PointerEvent, activation::Activation,
+    arrangements::Arrangements, carry::Carries, clipboard::Selections, colors::ColorControls,
+    constraints::Holds, input_method::Texts, keyboard::Keyboard, locker::Locker, outputs::Outputs,
+    pointer::Pointer, power::PowerSwitches, relations::Relations, sleeper::Sleeper,
+    taskbar::Taskbar, virtual_input::VirtualDevices,
 };
 
 /// Identifies a window of a [`Client`].
@@ -1461,6 +1462,7 @@ pub(crate) struct State {
     pub(crate) sleeper: Sleeper,
     pub(crate) power: PowerSwitches,
     pub(crate) colors: ColorControls,
+    pub(crate) arrangements: Arrangements,
     cursor: Option<WlSurface>,
     cursor_frames: usize,
     /// The newest version of the protocols for windows and panels that this

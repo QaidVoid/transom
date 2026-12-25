@@ -71,22 +71,58 @@ impl State {
         let head = screen.and_then(|screen| self.monitors.head_of(&screen.output));
         let head = head.or_else(|| self.monitors.find(output));
         let head = head.ok_or(Refusal::NoSuchMonitor)?;
-        let undo = self.monitors.change(head, change, confirm, now)?;
+        self.change_outputs(&[(head, change)], confirm, now)
+    }
+
+    /// Changes several outputs by hand, all of them or none. Each is given by its
+    /// place among the connected monitors.
+    ///
+    /// # Errors
+    ///
+    /// Fails when they cannot be like this. Everything is as before then.
+    pub(crate) fn change_outputs(
+        &mut self,
+        changes: &[(usize, OutputChange)],
+        confirm: bool,
+        now: Duration,
+    ) -> Result<(), Refusal> {
+        let undo = self.monitors.change(changes, confirm, now)?;
         self.has_news = true;
-        let wishes = self.monitors.wishes_for(head);
+        let wishes = self.monitors.wishes_for(changes);
         let mut result = Ok(());
         let outcome = self.switch(&wishes, now, |switching, wanted| {
             let (outcome, answer) = switching.change(wanted);
             result = answer;
             outcome
         });
+        let mut changes = changes.iter().map(|(_, change)| change);
         if result.is_err() {
             self.monitors.undo(undo);
-        } else if matches!(change, OutputChange::Mode(_) | OutputChange::Enabled(_)) {
+        } else if changes.any(|it| matches!(it, OutputChange::Mode(_) | OutputChange::Enabled(_))) {
             self.look_at_monitors();
         }
         self.show_monitors(self.monitors.wishes(), outcome, now);
         result
+    }
+
+    /// Finds out whether outputs can change like this, without doing it.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when they cannot.
+    pub(crate) fn test_outputs(
+        &mut self,
+        changes: &[(usize, OutputChange)],
+        now: Duration,
+    ) -> Result<(), Refusal> {
+        let undo = self.monitors.change(changes, false, now)?;
+        let wishes = self.monitors.wishes_for(changes);
+        self.monitors.undo(undo);
+        let wanted: Vec<_> = wishes.into_iter().map(|wish| wish.lit).collect();
+        match self.backend.test(&wanted) {
+            true => Ok(()),
+            false => Err(Refusal::Driver),
+        }
     }
 
     /// Lets the monitors show something again when all of them slept, because the
@@ -144,6 +180,7 @@ impl State {
         for id in gone {
             self.remove_output(id, now);
         }
+        self.arrangements.is_stale = true;
         let mut is_changed = false;
         for (wish, place) in wishes.iter().zip(monitors::places(&wishes)) {
             let mut shown = self.monitors.shown.iter();
