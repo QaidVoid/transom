@@ -213,6 +213,30 @@ fn a_child_gets_the_pointer_beyond_its_window() {
 }
 
 #[test]
+fn a_child_moves_only_when_its_window_commits() {
+    let mut harness = halves("moving", "");
+    let [_, (client, window)] = two(&mut harness);
+    harness[client].add_child(window, (0, 0), (40, 40), GREEN);
+    fill(&mut harness, client, window, BLUE);
+    harness[client].free_child(window);
+    harness.show();
+    harness.point(80.0, 32.0);
+    let child = Place::Child(window);
+    assert_eq!(harness[client].pointer(), Some((child, (28.0, 30.0))));
+
+    harness[client].move_child(window, (20, 10));
+    harness[client].commit_child(window);
+    harness.settle();
+    harness.show();
+    assert_eq!(harness[client].pointer(), Some((child, (28.0, 30.0))));
+
+    harness[client].commit(window);
+    harness.settle();
+    harness.show();
+    assert_eq!(harness[client].pointer(), Some((child, (8.0, 20.0))));
+}
+
+#[test]
 fn a_held_button_keeps_the_pointer_at_its_window() {
     let mut harness = halves("held", "");
     let [left, right] = two(&mut harness);

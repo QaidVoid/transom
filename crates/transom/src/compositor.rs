@@ -88,6 +88,7 @@ use crate::{
     backend::Backend,
     captures::Captures,
     carry::Carried,
+    children,
     clipboard::{self, Clipboard},
     colors::Colors,
     cursor::{Cursor, Defaults, Visible},
@@ -1440,10 +1441,14 @@ impl CompositorHandler for State {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
-        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| state.hold(surface));
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            children::note(surface);
+            state.hold(surface);
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        children::settle(surface);
         on_commit_buffer_handler::<Self>(surface);
         if is_sync_subsurface(surface) {
             return;

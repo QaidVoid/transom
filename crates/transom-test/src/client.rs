@@ -1029,6 +1029,38 @@ impl Client {
         parent.child = Some((surface, role));
     }
 
+    /// Lets the child of a window change without waiting for the window.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the window has no child.
+    pub fn free_child(&mut self, window: Window) {
+        self.child(window).1.set_desync();
+    }
+
+    /// Asks for another place for the child of a window.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the window has no child.
+    pub fn move_child(&mut self, window: Window, (x, y): (i32, i32)) {
+        self.child(window).1.set_position(x, y);
+    }
+
+    /// Commits only the child of a window.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the window has no child.
+    pub fn commit_child(&mut self, window: Window) {
+        self.child(window).0.commit();
+    }
+
+    fn child(&self, window: Window) -> &(WlSurface, WlSubsurface) {
+        let child = self.state.windows[window.0].child.as_ref();
+        child.expect("the window has a child")
+    }
+
     /// Opens a panel on an output, which is counted from the first one, or on
     /// one that the compositor chooses. The compositor answers with a size.
     ///

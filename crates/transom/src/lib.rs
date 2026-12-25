@@ -6,6 +6,7 @@ mod backend;
 mod bell;
 mod captures;
 mod carry;
+mod children;
 mod clipboard;
 mod colors;
 pub mod compositor;
