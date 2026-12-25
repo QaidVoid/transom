@@ -13,7 +13,8 @@ use transom_core::{
 
 use super::*;
 use crate::{
-    Clipboard, Cursor, Dragging, Gpu, LayoutChoice, OutputMode, OutputSettings,
+    Clipboard, Cursor, Dragging, Gpu, LayoutChoice, OutputChange, OutputMode, OutputPosition,
+    OutputSettings, Turn,
     binds::{Bind, Binds, Command, Mode, Start},
     config::{Program, Protocol, SandboxGrant},
     keys::{Modifiers, Stroke, Trigger},
@@ -92,6 +93,10 @@ fn every_setting_reaches_the_model() {
         output desk {
           connector = "DP-1", make = "ABC", model = "D", serial = "E"
           mode = { width = 2560, height = 1440, refresh = 169.9 }
+          scale = 1.25
+          turn = left
+          position = { x = -10, y = 20 }
+          enabled = false
         }
 
         mod_key = alt
@@ -179,6 +184,10 @@ fn every_setting_reaches_the_model() {
                     height: 1440,
                     refresh: Some(169.9),
                 }),
+                scale: 1.25,
+                turn: Turn::Left,
+                position: Some(OutputPosition { x: -10, y: 20 }),
+                enabled: false,
             },
         )]),
         keyboard: Config::default().keyboard,
@@ -547,6 +556,11 @@ fn every_action_can_be_bound() {
     let model = actions()
         .into_iter()
         .map(|(text, action)| (text, Command::Model(action)));
+    let change = |change| Command::ChangeOutput {
+        output: OutputRef::Next,
+        change,
+        confirm: false,
+    };
     let others = [
         ("spawn([\"foot\", \"-e\"])", spawn(&["foot", "-e"])),
         (
@@ -578,6 +592,37 @@ fn every_action_can_be_bound() {
         ),
         ("toggle_inhibit", Command::ToggleInhibit),
         ("free_pointer", Command::FreePointer),
+        ("turn_monitors_off", Command::TurnMonitorsOff),
+        ("keep_outputs", Command::KeepOutputs),
+        ("restore_outputs", Command::RestoreOutputs),
+        (
+            "change_output(current, scale(1.5), confirm = true)",
+            Command::ChangeOutput {
+                output: OutputRef::Active,
+                change: OutputChange::Scale(1.5),
+                confirm: true,
+            },
+        ),
+        (
+            "change_output(next, enabled(toggle))",
+            change(OutputChange::Enabled(Switch::Toggle)),
+        ),
+        (
+            "change_output(next, mode(1920, 1080))",
+            change(OutputChange::Mode(OutputMode {
+                width: 1920,
+                height: 1080,
+                refresh: None,
+            })),
+        ),
+        (
+            "change_output(next, turn(right))",
+            change(OutputChange::Turn(Turn::Right)),
+        ),
+        (
+            "change_output(next, position(-5, 6))",
+            change(OutputChange::Position(OutputPosition { x: -5, y: 6 })),
+        ),
     ];
     let table: Vec<_> = model.chain(others).collect();
     let mut text =

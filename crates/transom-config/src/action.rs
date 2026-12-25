@@ -10,6 +10,7 @@ use transom_core::{
 use crate::{
     binds::{Command, Start},
     keyboard::LayoutChoice,
+    outputs::{OutputChange, OutputMode, OutputPosition, Turn},
     schema::{SourceDirection, SourceLayoutName, SourceLength, millionths},
 };
 
@@ -140,6 +141,14 @@ pub(crate) enum Source {
     },
     ToggleInhibit,
     FreePointer,
+    TurnMonitorsOff,
+    ChangeOutput {
+        output: Output,
+        change: SourceOutputChange,
+        confirm: bool,
+    },
+    KeepOutputs,
+    RestoreOutputs,
     DragToMove,
     DragToResize,
 }
@@ -167,6 +176,7 @@ pub(crate) enum Workspace {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Output {
+    Current,
     Next,
     Toward { direction: SourceDirection },
     Named { name: String },
@@ -260,6 +270,20 @@ impl From<Source> for Command {
             Source::UseKeyboardLayout { layout } => return Self::UseLayout(layout.into()),
             Source::ToggleInhibit => return Self::ToggleInhibit,
             Source::FreePointer => return Self::FreePointer,
+            Source::TurnMonitorsOff => return Self::TurnMonitorsOff,
+            Source::ChangeOutput {
+                output,
+                change,
+                confirm,
+            } => {
+                return Self::ChangeOutput {
+                    output: output.into(),
+                    change: change.into(),
+                    confirm,
+                };
+            }
+            Source::KeepOutputs => return Self::KeepOutputs,
+            Source::RestoreOutputs => return Self::RestoreOutputs,
             Source::DragToMove => return Self::Drag(DragKind::Move),
             Source::DragToResize => return Self::Drag(DragKind::Resize(None)),
             Source::ShowWorkspace { workspace } => Action::ShowWorkspace(workspace.into()),
@@ -400,9 +424,53 @@ impl From<Workspace> for WorkspaceRef {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum SourceOutputChange {
+    Enabled {
+        switch: SourceSwitch,
+    },
+    Mode {
+        width: u16,
+        height: u16,
+        refresh: Option<f64>,
+    },
+    Scale {
+        factor: f64,
+    },
+    Turn {
+        turn: Turn,
+    },
+    Position {
+        x: i32,
+        y: i32,
+    },
+}
+
+impl From<SourceOutputChange> for OutputChange {
+    fn from(source: SourceOutputChange) -> Self {
+        match source {
+            SourceOutputChange::Enabled { switch } => Self::Enabled(switch.into()),
+            SourceOutputChange::Mode {
+                width,
+                height,
+                refresh,
+            } => Self::Mode(OutputMode {
+                width,
+                height,
+                refresh,
+            }),
+            SourceOutputChange::Scale { factor } => Self::Scale(factor),
+            SourceOutputChange::Turn { turn } => Self::Turn(turn),
+            SourceOutputChange::Position { x, y } => Self::Position(OutputPosition { x, y }),
+        }
+    }
+}
+
 impl From<Output> for OutputRef {
     fn from(source: Output) -> Self {
         match source {
+            Output::Current => Self::Active,
             Output::Next => Self::Next,
             Output::Toward { direction } => Self::Toward(direction.into()),
             Output::Named { name } => Self::Identity(OutputIdentity(name)),

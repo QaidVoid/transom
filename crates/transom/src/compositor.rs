@@ -2,6 +2,7 @@
 //! protocols they speak.
 
 use std::{
+    collections::BTreeMap,
     fmt, io,
     os::{
         fd::{AsFd, OwnedFd},
@@ -75,10 +76,8 @@ use smithay::{
     },
 };
 use tracing::{debug, info, warn};
-use transom_config::{Config, Start};
-use transom_core::{
-    Action, DragKind, Input, NewOutput, Origin, OutputId, OutputIdentity, WindowState,
-};
+use transom_config::{Config, OutputSettings, Start};
+use transom_core::{Action, DragKind, Input, NewOutput, Origin, OutputId, WindowState};
 
 use crate::{
     backend::Backend,
@@ -87,17 +86,20 @@ use crate::{
     cursor::{Cursor, Defaults},
     drag, feedback,
     foreign::{self, Exports},
+    hotplug::plain_names,
     input_method::{self, Writing},
     keyboard::Keyboard,
     layers::{self, Layers},
     limits::{MAX_SANDBOXES, MAX_WAITING, Meter},
     lines::Lines,
+    monitors::{Head, Monitors, Names},
     pointer::{Pointer, Scroll},
     popups::{Hosts, Popups},
     presses::{Attention, Presses},
     relations,
     render::{self, DrawError, Element, Picture},
     screen::Screen,
+    switching::OutputPicture,
     trust::{self, Pass, Source, Trust},
     virtual_input::{self, Doer, VirtualKeyboards},
     windows::Windows,
@@ -170,6 +172,7 @@ impl Compositor {
             backend,
             event_loop,
             screens: Vec::new(),
+            monitors: Monitors::default(),
             trust: trust::Rules::new(),
             sandboxes: Arc::default(),
             leaving: Vec::new(),
@@ -204,41 +207,40 @@ impl Compositor {
     /// Starts to show an output. Returns nothing when there is one with this
     /// name.
     pub(crate) fn add_output(&mut self, output: Output) -> Option<OutputId> {
-        let state = &mut self.state;
-        let input = Input::OutputAdded(NewOutput {
-            identity: OutputIdentity(output.name()),
-            area: render::area(&output),
-            is_virtual: false,
-        });
-        let id = state.windows.tell(input).new_output?;
-        let global = output.create_global::<State>(&self.display.handle());
-        if let Backend::Headless(memory) = &mut state.backend {
-            memory.add(output.clone());
+        let names = plain_names(&output);
+        let id = self.state.show_output(output.clone(), names)?;
+        if let Backend::Headless(memory) = &mut self.state.backend {
+            memory.add(output);
         }
-        let transform = state.backend.transform();
-        state
-            .screens
-            .push(Screen::new(id, output, global, transform));
         Some(id)
     }
 
     /// Stops showing an output. Its workspaces go to another one.
     pub(crate) fn remove_output(&mut self, id: OutputId, now: Duration) {
+        self.state.remove_output(id, now);
+    }
+
+    /// Uses the monitors that are connected, now and whenever that changes.
+    /// Returns false when there are some, but none of them can show anything.
+    pub(crate) fn use_monitors(
+        &mut self,
+        settings: &BTreeMap<String, OutputSettings>,
+        now: Duration,
+    ) -> bool {
         let state = &mut self.state;
-        let Some(index) = state.screens.iter().position(|screen| screen.id == id) else {
-            return;
-        };
-        let screen = state.screens.remove(index);
-        if let Backend::Headless(memory) = &mut state.backend {
-            memory.remove(&screen.output);
+        state.monitors.configure(settings);
+        state.look_at_monitors();
+        state.follow_monitors(now);
+        if state.monitors.heads().is_empty() {
+            warn!("no monitor is connected, so nothing can be seen until one is");
+            return true;
         }
-        self.display
-            .handle()
-            .disable_global::<State>(screen.global.clone());
-        state.leaving.push((now + GRACE, screen.global.clone()));
-        state.close_layers(id);
-        state.windows.tell(Input::OutputRemoved(id));
-        state.keep_pointer();
+        !state.screens.is_empty()
+    }
+
+    /// Notes that monitors may have been connected or disconnected.
+    pub(crate) fn look_at_monitors(&mut self) {
+        self.state.look_at_monitors();
     }
 
     /// Makes a token that gives a program the focus, for one that is about to
@@ -276,6 +278,7 @@ impl Compositor {
     /// nobody may use a privileged protocol.
     pub fn configure(&mut self, config: &Config, now: Duration) {
         self.state.trust.set(Trust::from(config));
+        self.state.monitors.configure(&config.outputs);
         self.state.windows.configure(config);
         self.state.configure_keyboard(config, now);
         self.state.configure_clipboard(config);
@@ -296,7 +299,9 @@ impl Compositor {
 
     /// Moves the pointer to a place among the outputs, in logical pixels.
     pub(crate) fn move_pointer(&mut self, location: Point<f64, Logical>, now: Duration) {
-        self.state.move_pointer(location, now);
+        if !self.state.wake_monitors() {
+            self.state.move_pointer(location, now);
+        }
     }
 
     /// Moves the pointer by a distance in logical pixels. `raw` is the distance
@@ -307,7 +312,9 @@ impl Compositor {
         raw: Point<f64, Logical>,
         now: Duration,
     ) {
-        self.state.push_pointer(distance, raw, now);
+        if !self.state.wake_monitors() {
+            self.state.push_pointer(distance, raw, now);
+        }
     }
 
     /// Moves the pointer to a place on the first output, where `(0, 0)` is its
@@ -316,18 +323,22 @@ impl Compositor {
         if let Some(screen) = self.state.screens.first() {
             let area = screen.bounds();
             let place = Point::from((area.size.w * x, area.size.h * y));
-            self.state.move_pointer(area.loc + place, now);
+            self.move_pointer(area.loc + place, now);
         }
     }
 
     /// Handles a button that goes down or up. `code` is that of the kernel.
     pub(crate) fn button(&mut self, code: u32, is_pressed: bool, now: Duration) {
-        self.state.button(code, is_pressed, &Doer::User, now);
+        if !(is_pressed && self.state.wake_monitors()) {
+            self.state.button(code, is_pressed, &Doer::User, now);
+        }
     }
 
     /// Handles a wheel or fingers on a touchpad.
     pub(crate) fn scroll(&mut self, scroll: Scroll, now: Duration) {
-        self.state.scroll(scroll, &Doer::User, now);
+        if !self.state.wake_monitors() {
+            self.state.scroll(scroll, &Doer::User, now);
+        }
     }
 
     /// Does what somebody asked for. Something that cannot be done changes
@@ -405,6 +416,7 @@ impl Compositor {
         self.state.elapse_clipboard(now);
         self.state.repeat_binds(now);
         self.state.elapse_carrying(now);
+        self.state.follow_monitors(now);
         let has_moved = self.state.arrange_layers();
         let is_changed = self.settle(now) | has_moved;
         if is_changed {
@@ -462,7 +474,8 @@ impl Compositor {
     /// Whether every output shows the latest state.
     pub(crate) fn is_idle(&self) -> bool {
         let state = &self.state;
-        state.windows.is_settled() && state.screens.iter().all(Screen::is_idle)
+        let is_shown = state.monitors.is_dark || state.screens.iter().all(Screen::is_idle);
+        state.windows.is_settled() && is_shown
     }
 
     /// The time at which [`run`](Self::run) has something to do, even when no
@@ -475,6 +488,7 @@ impl Compositor {
             .chain(self.state.keyboard.deadline())
             .chain(self.state.cursor.deadline())
             .chain(self.state.clipboard.deadline())
+            .chain(self.state.monitors.deadline())
             .chain(self.state.carried.as_ref().and_then(Carried::deadline))
             .min()
     }
@@ -525,6 +539,8 @@ impl Compositor {
         if let Backend::Displays(displays) = &mut self.state.backend {
             displays.resume()?;
         }
+        self.state.monitors.is_dark = false;
+        self.state.look_at_monitors();
         self.state.screens.iter_mut().for_each(Screen::start_over);
         Ok(())
     }
@@ -542,6 +558,10 @@ impl Compositor {
         state.layers.disturb();
         state.arrange_layers();
         state.keep_pointer();
+    }
+
+    pub(crate) fn backend(&mut self) -> &mut Backend {
+        &mut self.state.backend
     }
 
     pub(crate) fn screens(&self) -> &[Screen] {
@@ -666,6 +686,7 @@ pub(crate) struct State {
     pub(crate) backend: Backend,
     pub(crate) event_loop: LoopHandle<'static, Compositor>,
     pub(crate) screens: Vec<Screen>,
+    pub(crate) monitors: Monitors,
     trust: trust::Rules,
     /// Every sandbox that can connect programs has a copy of this.
     sandboxes: Arc<()>,
@@ -727,6 +748,65 @@ fn offer_dmabuf(renderer: &GlesRenderer, handle: &DisplayHandle) -> DmabufState 
 }
 
 impl State {
+    /// Adds an output that has something to show it already. Returns nothing
+    /// when one is recognized by the same name.
+    pub(crate) fn show_output(&mut self, output: Output, names: Names) -> Option<OutputId> {
+        let input = Input::OutputAdded(NewOutput {
+            identity: names.identity,
+            other_names: names.others,
+            area: render::area(&output),
+            is_virtual: false,
+        });
+        let id = self.windows.tell(input).new_output?;
+        let global = output.create_global::<Self>(&self.display);
+        let transform = self.backend.transform();
+        self.screens
+            .push(Screen::new(id, output, global, transform));
+        Some(id)
+    }
+
+    /// Stops showing an output. Its workspaces go to another one.
+    pub(crate) fn remove_output(&mut self, id: OutputId, now: Duration) {
+        let Some(index) = self.screens.iter().position(|screen| screen.id == id) else {
+            return;
+        };
+        let screen = self.screens.remove(index);
+        if let Backend::Headless(memory) = &mut self.backend {
+            memory.remove(&screen.output);
+        }
+        screen.output.leave_all();
+        self.display.disable_global::<Self>(screen.global.clone());
+        self.leaving.push((now + GRACE, screen.global));
+        self.close_layers(id);
+        self.windows.tell(Input::OutputRemoved(id));
+        self.keep_pointer();
+    }
+
+    /// What is needed to change the monitors: the backend, the monitors that
+    /// are connected, and what the outputs show.
+    pub(crate) fn stage(
+        &mut self,
+        now: Duration,
+    ) -> (&mut Backend, &[Head], Vec<OutputPicture<'_>>) {
+        let Self {
+            screens,
+            backend,
+            windows,
+            layers,
+            popups,
+            cursor,
+            monitors,
+            ..
+        } = self;
+        let hosts = Hosts { windows, layers };
+        let pictures = screens.iter().map(|screen| {
+            let elements = elements(backend.renderer(), screen, hosts, popups, cursor, now);
+            (screen.output.clone(), elements)
+        });
+        let pictures = pictures.collect();
+        (backend, monitors.heads(), pictures)
+    }
+
     pub(crate) fn is_nested(&self) -> bool {
         matches!(self.backend, Backend::Nested(_))
     }
@@ -766,6 +846,7 @@ impl State {
             layers,
             popups,
             cursor,
+            monitors,
             ..
         } = self;
         let hosts = Hosts { windows, layers };
@@ -773,7 +854,7 @@ impl State {
             if !screen.is_due(now) {
                 continue;
             }
-            if !backend.is_ready() {
+            if !backend.is_ready() || monitors.is_dark {
                 screen.hold();
                 continue;
             }

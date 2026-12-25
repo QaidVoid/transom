@@ -1,0 +1,475 @@
+//! Decides which monitors are on, what they show, and where they stand.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use smithay::{
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    utils::{Logical, Physical, Point, Size, Transform},
+};
+use tracing::{info, warn};
+use transom_config::{OutputChange, OutputSettings, Turn};
+use transom_core::{OutputIdentity, OutputRef};
+
+use crate::{
+    edid::Monitor,
+    modes::{self, Offer},
+};
+
+/// How long a change waits for somebody who says that it is good.
+const TRIAL: Duration = Duration::from_secs(15);
+
+/// The finest step of a scale. Programs learn about scales in this unit.
+const SCALE_STEPS: f64 = 120.0;
+
+/// A monitor that is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Head {
+    /// The name of the connector, such as `DP-1`.
+    pub(crate) connector: String,
+    pub(crate) monitor: Monitor,
+    /// What it can show.
+    pub(crate) offers: Vec<Offer>,
+    /// The width and height in millimeters, or zeros.
+    pub(crate) size: (i32, i32),
+    pub(crate) subpixel: Subpixel,
+}
+
+/// A monitor that shows something, or should.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lit {
+    pub(crate) connector: String,
+    pub(crate) monitor: Monitor,
+    pub(crate) mode: Offer,
+}
+
+/// A monitor that shows something, and the output that stands for it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Shown {
+    pub(crate) lit: Lit,
+    pub(crate) output: Output,
+}
+
+/// How a monitor should be.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Wish {
+    pub(crate) lit: Lit,
+    pub(crate) scale: f64,
+    pub(crate) turn: Turn,
+    pub(crate) position: Option<(i32, i32)>,
+    pub(crate) names: Names,
+}
+
+/// What an output is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Names {
+    /// What it is recognized by when it returns.
+    pub(crate) identity: OutputIdentity,
+    pub(crate) others: Vec<OutputIdentity>,
+}
+
+/// The settings that the user gave a monitor by hand.
+#[derive(Debug, Clone, PartialEq)]
+struct ByHand {
+    connector: String,
+    monitor: Monitor,
+    settings: OutputSettings,
+}
+
+/// A change that goes away again unless somebody keeps it.
+#[derive(Debug, Clone)]
+struct Trial {
+    until: Duration,
+    before: Vec<ByHand>,
+}
+
+/// The monitors, and what is wanted from them.
+#[derive(Debug, Default)]
+pub(crate) struct Monitors {
+    settings: BTreeMap<String, OutputSettings>,
+    heads: Vec<Head>,
+    pub(crate) shown: Vec<Shown>,
+    by_hand: Vec<ByHand>,
+    trial: Option<Trial>,
+    /// Whether the user turned off the last monitor by hand, and nothing was
+    /// connected or disconnected since.
+    is_empty: bool,
+    /// Whether something may have been connected or disconnected.
+    pub(crate) is_stale: bool,
+    /// Whether the user turned the monitors off until the next input.
+    pub(crate) is_dark: bool,
+}
+
+/// The reasons why the monitors stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Refusal {
+    /// There is no such monitor.
+    #[error("no such monitor is connected")]
+    NoSuchMonitor,
+    /// The monitor cannot show pictures like this.
+    #[error("the monitor does not offer this mode")]
+    NoSuchMode,
+    /// The graphics card cannot do this.
+    #[error("the graphics card cannot do this")]
+    Driver,
+}
+
+impl Head {
+    /// Whether this is the monitor that is meant.
+    pub(crate) fn is(&self, connector: &str, monitor: &Monitor) -> bool {
+        self.connector == connector && self.monitor == *monitor
+    }
+
+    /// What the monitor says about itself, when that tells it apart.
+    fn data(&self) -> Option<String> {
+        let Monitor {
+            make,
+            model,
+            serial,
+        } = &self.monitor;
+        let serial = serial.as_ref()?;
+        let known = [make, model].into_iter().flatten().chain([serial]);
+        Some(known.map(String::as_str).collect::<Vec<_>>().join(" "))
+    }
+
+    /// An output that stands for this monitor in a mode.
+    pub(crate) fn output(&self, mode: Offer) -> Output {
+        let unknown = |text: &Option<String>| text.clone().unwrap_or_else(|| "Unknown".to_owned());
+        let output = Output::new(
+            self.connector.clone(),
+            PhysicalProperties {
+                size: self.size.into(),
+                subpixel: self.subpixel,
+                make: unknown(&self.monitor.make),
+                model: unknown(&self.monitor.model),
+                serial_number: unknown(&self.monitor.serial),
+            },
+        );
+        for offer in &self.offers {
+            output.add_mode((*offer).into());
+        }
+        if let Some(best) = modes::best(&self.offers) {
+            output.set_preferred(self.offers[best].into());
+        }
+        let normal = (Some(Transform::Normal), Some(Scale::Fractional(1.0)));
+        output.change_current_state(Some(mode.into()), normal.0, normal.1, None);
+        output
+    }
+}
+
+impl From<Offer> for Mode {
+    fn from(offer: Offer) -> Self {
+        Self {
+            size: (i32::from(offer.size.0), i32::from(offer.size.1)).into(),
+            refresh: i32::try_from(offer.refresh).unwrap_or(i32::MAX),
+        }
+    }
+}
+
+impl Lit {
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.connector == other.connector && self.monitor == other.monitor
+    }
+}
+
+impl Wish {
+    /// How the picture is turned to compensate for the way in which the monitor
+    /// is mounted.
+    pub(crate) fn transform(&self) -> Transform {
+        match self.turn {
+            Turn::Upright => Transform::Normal,
+            Turn::Left => Transform::_90,
+            Turn::Around => Transform::_180,
+            Turn::Right => Transform::_270,
+        }
+    }
+
+    /// The width and height in logical pixels.
+    fn size(&self) -> Size<i32, Logical> {
+        let size: Size<i32, Physical> = Mode::from(self.lit.mode).size;
+        let size = self.transform().transform_size(size);
+        size.to_f64().to_logical(self.scale).to_i32_round()
+    }
+}
+
+impl Monitors {
+    /// Uses other settings. What the user changed by hand stays, unless the
+    /// settings are different now.
+    pub(crate) fn configure(&mut self, settings: &BTreeMap<String, OutputSettings>) {
+        if self.settings != *settings {
+            self.settings.clone_from(settings);
+            self.by_hand.clear();
+            self.trial = None;
+            self.is_stale = true;
+        }
+    }
+
+    /// The monitors that are connected.
+    pub(crate) fn heads(&self) -> &[Head] {
+        &self.heads
+    }
+
+    /// The time at which a change goes away again.
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        let trial = self.trial.as_ref().filter(|_| !self.is_dark);
+        trial.map(|trial| trial.until)
+    }
+
+    /// Takes a change back when nobody kept it in time.
+    pub(crate) fn elapse(&mut self, now: Duration) {
+        if self.deadline().is_some_and(|until| until <= now) {
+            info!("nobody kept the change of the monitors, so it is undone");
+            self.restore();
+        }
+    }
+
+    /// Keeps the change that is on trial.
+    pub(crate) fn keep(&mut self) {
+        self.trial = None;
+    }
+
+    /// Takes the change back that is on trial.
+    pub(crate) fn restore(&mut self) {
+        if let Some(trial) = self.trial.take() {
+            self.by_hand = trial.before;
+            self.is_empty = false;
+            self.is_stale = true;
+        }
+    }
+
+    /// Changes the settings of a monitor by hand. Returns what makes the change
+    /// undone, for the case that the graphics card refuses it.
+    pub(crate) fn change(
+        &mut self,
+        head: usize,
+        change: OutputChange,
+        confirm: bool,
+        now: Duration,
+    ) -> Result<Undo, Refusal> {
+        let head = self.heads.get(head).ok_or(Refusal::NoSuchMonitor)?;
+        let is_on = self
+            .shown
+            .iter()
+            .any(|shown| head.is(&shown.lit.connector, &shown.lit.monitor));
+        let mut settings = self.settings_of(head).cloned().unwrap_or_default();
+        settings.enabled = is_on;
+        change.apply(&mut settings);
+        if let Some(mode) = settings.mode
+            && matches!(change, OutputChange::Mode(_))
+            && modes::wanted(&head.offers, mode).is_none()
+        {
+            return Err(Refusal::NoSuchMode);
+        }
+        let mine = ByHand {
+            connector: head.connector.clone(),
+            monitor: head.monitor.clone(),
+            settings,
+        };
+        let undo = Undo {
+            by_hand: self.by_hand.clone(),
+            trial: self.trial.clone(),
+            is_empty: self.is_empty,
+        };
+        let (connector, monitor) = (&mine.connector, &mine.monitor);
+        self.by_hand
+            .retain(|other| other.connector != *connector || other.monitor != *monitor);
+        self.by_hand.push(mine);
+        self.is_empty = self.enabled(false).is_empty();
+        if confirm || self.is_empty {
+            let before = self.trial.take().map(|trial| trial.before);
+            self.trial = Some(Trial {
+                until: now + TRIAL,
+                before: before.unwrap_or_else(|| undo.by_hand.clone()),
+            });
+        }
+        Ok(undo)
+    }
+
+    /// Forgets a change that was refused.
+    pub(crate) fn undo(&mut self, undo: Undo) {
+        self.by_hand = undo.by_hand;
+        self.trial = undo.trial;
+        self.is_empty = undo.is_empty;
+    }
+
+    /// Learns which monitors are connected now.
+    pub(crate) fn connect(&mut self, heads: Vec<Head>) {
+        if self.heads != heads {
+            self.heads = heads;
+            self.is_empty = false;
+        }
+    }
+
+    /// The connected monitor that has this name.
+    pub(crate) fn find(&self, reference: &OutputRef) -> Option<usize> {
+        let OutputRef::Identity(name) = reference else {
+            return None;
+        };
+        let names: Vec<_> = self.heads.iter().map(|head| self.names(head)).collect();
+        let exact = names.iter().position(|names| names.identity == *name);
+        exact.or_else(|| names.iter().position(|names| names.others.contains(name)))
+    }
+
+    /// The connected monitor that this output stands for.
+    pub(crate) fn head_of(&self, output: &Output) -> Option<usize> {
+        let shown = self.shown.iter().find(|shown| shown.output == *output)?;
+        let Lit {
+            connector, monitor, ..
+        } = &shown.lit;
+        self.heads
+            .iter()
+            .position(|head| head.is(connector, monitor))
+    }
+
+    /// The settings that fit a monitor, without those by hand.
+    fn configured(&self, head: &Head) -> Option<(&String, &OutputSettings)> {
+        let Monitor {
+            make,
+            model,
+            serial,
+        } = &head.monitor;
+        self.settings.iter().find(|(_, settings)| {
+            settings.is_for(
+                &head.connector,
+                make.as_deref(),
+                model.as_deref(),
+                serial.as_deref(),
+            )
+        })
+    }
+
+    fn settings_of(&self, head: &Head) -> Option<&OutputSettings> {
+        let mut by_hand = self.by_hand.iter();
+        let by_hand = by_hand.find(|other| head.is(&other.connector, &other.monitor));
+        by_hand
+            .map(|other| &other.settings)
+            .or_else(|| self.configured(head).map(|(_, settings)| settings))
+    }
+
+    /// What a monitor is called. It is recognized by what it says about itself.
+    /// When it says nothing that tells it apart, or another one says the same,
+    /// the connector decides.
+    pub(crate) fn names(&self, head: &Head) -> Names {
+        let connector = &head.connector;
+        let same = |shown: &&Shown| shown.lit.connector == *connector;
+        let data = head.data();
+        let is_unique = |data: &String| {
+            let others = self.heads.iter().filter(|it| it.connector != *connector);
+            others.filter_map(Head::data).all(|other| other != *data)
+        };
+        let configured = self.configured(head).map(|(name, _)| name.clone());
+        let given = self.shown.iter().find(same).and_then(|shown| {
+            let names = shown.output.user_data().get::<OutputIdentity>()?;
+            (shown.lit.monitor == head.monitor).then(|| names.0.clone())
+        });
+        let identity = given
+            .or_else(|| data.clone().filter(is_unique))
+            .unwrap_or_else(|| connector.clone());
+        let mut others: Vec<_> = [configured, Some(connector.clone()), data]
+            .into_iter()
+            .flatten()
+            .filter(|name| *name != identity)
+            .map(OutputIdentity)
+            .collect();
+        others.dedup();
+        Names {
+            identity: OutputIdentity(identity),
+            others,
+        }
+    }
+
+    /// How the connected monitors should be. When the settings turn off all of
+    /// them, nobody could use the session, so all of them are on then. Only the
+    /// user can do that by hand.
+    pub(crate) fn wishes(&self) -> Vec<Wish> {
+        let enabled = self.enabled(false);
+        match enabled.is_empty() && !self.is_empty {
+            true => self.enabled(true),
+            false => enabled,
+        }
+    }
+
+    /// How the monitors should be when only one of them changes. The others stay
+    /// as they are, even when the settings want something from them that did not
+    /// work.
+    pub(crate) fn wishes_for(&self, head: usize) -> Vec<Wish> {
+        let changed = self.heads.get(head);
+        let mut wishes = self.wishes();
+        wishes.retain_mut(|wish| {
+            if changed.is_some_and(|head| head.is(&wish.lit.connector, &wish.lit.monitor)) {
+                return true;
+            }
+            let mut shown = self.shown.iter();
+            let present = shown.find(|shown| shown.lit.is(&wish.lit));
+            wish.lit.mode = present.map_or(wish.lit.mode, |shown| shown.lit.mode);
+            present.is_some()
+        });
+        wishes
+    }
+
+    fn enabled(&self, with_disabled: bool) -> Vec<Wish> {
+        let heads = self.heads.iter();
+        heads
+            .filter_map(|head| self.wish(head, with_disabled))
+            .collect()
+    }
+
+    fn wish(&self, head: &Head, with_disabled: bool) -> Option<Wish> {
+        let usual = OutputSettings::default();
+        let settings = self.settings_of(head).unwrap_or(&usual);
+        if !settings.enabled && !with_disabled {
+            return None;
+        }
+        let name = &head.connector;
+        let found = settings
+            .mode
+            .and_then(|mode| modes::wanted(&head.offers, mode));
+        if let Some(wanted) = settings.mode.filter(|_| found.is_none()) {
+            warn!(output = name, ?wanted, "the monitor does not offer this");
+        }
+        let Some(mode) = found.or_else(|| modes::best(&head.offers)) else {
+            warn!(output = name, "the monitor offers no picture size");
+            return None;
+        };
+        Some(Wish {
+            lit: Lit {
+                connector: name.clone(),
+                monitor: head.monitor.clone(),
+                mode: head.offers[mode],
+            },
+            scale: (settings.scale * SCALE_STEPS).round() / SCALE_STEPS,
+            turn: settings.turn,
+            position: settings.position.map(|position| (position.x, position.y)),
+            names: self.names(head),
+        })
+    }
+}
+
+/// What the settings by hand were before a change.
+#[derive(Debug)]
+pub(crate) struct Undo {
+    by_hand: Vec<ByHand>,
+    trial: Option<Trial>,
+    is_empty: bool,
+}
+
+/// The places of the upper left corners. Monitors without a place stand to the
+/// right of all others, in their order.
+pub(crate) fn places(wishes: &[Wish]) -> Vec<Point<i32, Logical>> {
+    let right = |(wish, (x, _)): (&Wish, (i32, i32))| x + wish.size().w;
+    let fixed = wishes
+        .iter()
+        .filter_map(|wish| Some((wish, wish.position?)));
+    let mut end = fixed.map(right).max().unwrap_or(0);
+    let place = |wish: &Wish| {
+        let place = wish.position.unwrap_or((end, 0));
+        if wish.position.is_none() {
+            end += wish.size().w;
+        }
+        place.into()
+    };
+    wishes.iter().map(place).collect()
+}
+
+#[cfg(test)]
+#[path = "monitors_tests.rs"]
+mod tests;

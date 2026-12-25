@@ -39,7 +39,7 @@ pub enum Held {
 }
 
 /// What to do with something that was pressed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     /// No bind wants it, so it goes to the window.
     Pass,

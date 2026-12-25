@@ -7,7 +7,7 @@ use std::{
 
 use transom::{
     gl::Device,
-    headless::{Counts, Headless, Picture, Scroll, VirtualOutput},
+    headless::{Counts, Fate, Headless, Picture, Scroll, VirtualMonitor, VirtualOutput},
     trust::Source,
 };
 use transom_config::{Config, Start};
@@ -50,15 +50,79 @@ impl Harness {
     ///
     /// Panics when the device cannot be used.
     pub fn on_device(output: VirtualOutput, device: &Device) -> Self {
-        let mut compositor = Headless::new(device)
-            .unwrap_or_else(|error| panic!("the compositor did not start: {error}"));
-        compositor.configure(&Config::default(), Duration::ZERO);
+        let mut compositor = start(device, &Config::default());
         Self {
             output: compositor.add_output(output),
             compositor,
             clients: Vec::new(),
             now: Duration::ZERO,
         }
+    }
+
+    /// Starts a compositor that uses these monitors as the settings say. The
+    /// first one that is on counts as the first output.
+    ///
+    /// # Panics
+    ///
+    /// Panics when software GL is not installed, or when no monitor is on.
+    pub fn on_monitors(monitors: &[VirtualMonitor], config: &Config) -> Self {
+        let device = Device::software().unwrap_or_else(|error| panic!("{error}"));
+        let mut compositor = start(&device, config);
+        for monitor in monitors {
+            compositor.plug(monitor);
+        }
+        compositor
+            .dispatch(Duration::ZERO)
+            .expect("the compositor uses the monitors");
+        let mut connectors = monitors.iter().map(|monitor| &*monitor.connector);
+        let output = connectors.find_map(|connector| compositor.output_at(connector));
+        Self {
+            output: output.expect("a monitor is on"),
+            compositor,
+            clients: Vec::new(),
+            now: Duration::ZERO,
+        }
+    }
+
+    /// Plugs a monitor in, in place of the one that is there.
+    pub fn plug(&mut self, monitor: &VirtualMonitor) {
+        self.settle();
+        self.compositor.plug(monitor);
+        self.settle();
+    }
+
+    /// Unplugs the monitor at this connector.
+    pub fn unplug(&mut self, connector: &str) {
+        self.settle();
+        self.compositor.unplug(connector);
+        self.settle();
+    }
+
+    /// Lets the graphics card refuse to show more pixels than this in a second
+    /// on all monitors together.
+    pub fn limit(&mut self, pixels: Option<u32>) {
+        self.compositor.limit(pixels);
+    }
+
+    /// Decides what becomes of the next changes of monitors that the graphics
+    /// card did not refuse. Those after them work.
+    pub fn decide(&mut self, fates: impl IntoIterator<Item = Fate>) {
+        self.compositor.decide(fates);
+    }
+
+    /// The output that stands for the monitor at this connector.
+    pub fn output_at(&self, connector: &str) -> Option<OutputId> {
+        self.compositor.output_at(connector)
+    }
+
+    /// Whether an output shows nothing at all, not even the background.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the picture cannot be read.
+    pub fn is_black(&mut self, output: OutputId) -> bool {
+        let picture = self.compositor.picture(output);
+        picture.expect("the picture can be read").is_none()
     }
 
     /// The output that the compositor started with.
@@ -352,6 +416,14 @@ impl Harness {
             .expect("the output can be drawn")
             .expect("the output exists")
     }
+}
+
+/// Starts a compositor without outputs.
+fn start(device: &Device, config: &Config) -> Headless {
+    let mut compositor = Headless::new(device)
+        .unwrap_or_else(|error| panic!("the compositor did not start: {error}"));
+    compositor.configure(config, Duration::ZERO);
+    compositor
 }
 
 impl Index<ClientId> for Harness {

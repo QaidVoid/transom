@@ -22,6 +22,7 @@ fn two_outputs(layout: LayoutKind) -> (Desk, [OutputId; 2]) {
     let outputs = [("A", 0), ("B", 1920)].map(|(name, left)| {
         let changes = desk.apply(Input::OutputAdded(NewOutput {
             identity: OutputIdentity(name.into()),
+            other_names: Vec::new(),
             area: Rect::new(left, 0, 1920, 1080),
             is_virtual: false,
         }));

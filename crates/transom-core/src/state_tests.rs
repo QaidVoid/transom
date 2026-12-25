@@ -174,6 +174,7 @@ impl Desk {
     pub(crate) fn plug_as(&mut self, name: &str, is_virtual: bool) -> OutputId {
         let changes = self.apply(Input::OutputAdded(NewOutput {
             identity: OutputIdentity(name.into()),
+            other_names: Vec::new(),
             area: Rect::new(0, 0, 1920, 1080),
             is_virtual,
         }));
@@ -631,6 +632,41 @@ fn a_workspace_belongs_to_the_first_output_it_is_shown_on() {
     assert_eq!(workspace.unwrap().preferred, identity);
 }
 
+#[test]
+fn a_workspace_belongs_to_an_output_by_any_of_its_names() {
+    let monitor = |connector: &str| {
+        Input::OutputAdded(NewOutput {
+            identity: OutputIdentity("ABC Wide 123".into()),
+            other_names: ["desk", connector]
+                .map(|name| OutputIdentity(name.into()))
+                .into(),
+            area: Rect::new(1920, 0, 1920, 1080),
+            is_virtual: false,
+        })
+    };
+    let mut desk = Desk::default();
+    let other = desk.plug("A");
+    let mut settings = settings(&[1, 2]);
+    settings.fixed[1].output = Some(OutputIdentity("desk".into()));
+    desk.apply(Input::Configured(settings));
+    let output = desk.apply(monitor("DP-1")).new_output.unwrap();
+    assert!(desk.numbers(output).contains(&2));
+
+    desk.unplug(output);
+    assert!(desk.numbers(other).contains(&2));
+    let output = desk.apply(monitor("DP-2")).new_output.unwrap();
+    assert!(desk.numbers(output).contains(&2));
+
+    desk.apply(Input::OutputRenamed {
+        output,
+        other_names: vec![OutputIdentity("wall".into())],
+    });
+    let find = |name: &str| WorkspaceRef::On(OutputRef::Identity(OutputIdentity(name.into())));
+    let show = |name| by_user(Action::ShowWorkspace(find(name)));
+    assert_eq!(desk.try_apply(show("desk")), Err(Refusal::NoSuchOutput));
+    assert!(desk.try_apply(show("wall")).is_ok());
+}
+
 /// Three outputs with two fixed workspaces and one window on each.
 fn three_outputs() -> (Desk, [OutputId; 3]) {
     let mut desk = Desk::default();
@@ -792,6 +828,7 @@ fn an_output_that_is_there_cannot_appear_again() {
     let output = desk.plug("A");
     let again = Input::OutputAdded(NewOutput {
         identity: OutputIdentity("A".into()),
+        other_names: Vec::new(),
         area: Rect::default(),
         is_virtual: false,
     });

@@ -30,11 +30,14 @@ use crate::{Client, Place, Window, client::State};
 #[derive(Debug, Default)]
 pub(crate) struct Outputs {
     pub(crate) list: Vec<WlOutput>,
+    /// The numbers under which the compositor offered them.
+    names: Vec<u32>,
     scales: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
     areas: Option<ZxdgOutputManagerV1>,
     /// The place and the size of outputs, in logical pixels.
     logical: Vec<((i32, i32), (i32, i32))>,
+    logical_outputs: Vec<ZxdgOutputV1>,
     surfaces: Vec<(ObjectId, Knowledge)>,
     viewports: Vec<(ObjectId, WpViewport)>,
 }
@@ -56,7 +59,8 @@ impl Outputs {
         handle: &QueueHandle<State>,
     ) {
         if interface == WlOutput::interface().name {
-            self.list.push(registry.bind(name, 1, handle, ()));
+            self.list.push(registry.bind(name, 3, handle, ()));
+            self.names.push(name);
         } else if interface == WpFractionalScaleManagerV1::interface().name {
             self.scales = Some(registry.bind(name, 1, handle, ()));
         } else if interface == WpViewporter::interface().name {
@@ -66,9 +70,20 @@ impl Outputs {
         }
         if let Some(areas) = &self.areas {
             for index in self.logical.len()..self.list.len() {
-                areas.get_xdg_output(&self.list[index], handle, index);
+                let output = areas.get_xdg_output(&self.list[index], handle, index);
+                self.logical_outputs.push(output);
                 self.logical.push(Default::default());
             }
+        }
+    }
+
+    /// Gives an output back that is gone. It keeps its place in the list.
+    pub(crate) fn forget(&mut self, name: u32) {
+        if let Some(index) = self.names.iter().position(|known| *known == name) {
+            if let Some(logical) = self.logical_outputs.get(index) {
+                logical.destroy();
+            }
+            self.list[index].release();
         }
     }
 
@@ -121,6 +136,11 @@ impl Client {
         let scales = self.outputs().scales.as_ref();
         let scales = scales.expect("the compositor offers exact scales");
         scales.get_fractional_scale(surface, &self.handle(), surface.id());
+    }
+
+    /// How many outputs the compositor has offered to this client so far.
+    pub fn known_outputs(&self) -> usize {
+        self.outputs().list.len()
     }
 
     /// The place and the size of an output, in logical pixels.

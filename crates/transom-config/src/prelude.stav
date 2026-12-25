@@ -68,7 +68,8 @@ struct Config {
 struct FixedWorkspace {
   ## Its number, which gives its place among the others.
   number: Int where 1..=9999
-  ## The output it belongs to, by its connector, such as `DP-1`.
+  ## The output it belongs to, by its connector, such as `DP-1`, or by the name
+  ## of its settings in `outputs`.
   output: Option<Str>
   ## Its layout, if it is not the usual one.
   layout: Option<LayoutName>
@@ -102,6 +103,17 @@ struct OutputSettings {
   ## The size and refresh rate. Without them, it is the size that the monitor
   ## prefers, as often as it can show it.
   mode:      Option<OutputMode>
+  ## How many pixels of the monitor one logical pixel takes in each direction.
+  ## Sizes everywhere else are given in logical pixels.
+  scale:     Float where 0.5..=8.0 = 1.0
+  ## How the picture is turned, for a monitor that is mounted another way.
+  turn:      Turn = upright
+  ## The place of the upper left corner among the other outputs, in logical
+  ## pixels. Outputs without one stand to the right of all others.
+  position:  Option<OutputPosition>
+  ## Whether the monitor shows anything. When no other one is left, it does in
+  ## any case.
+  enabled:   Bool = true
 
   check self.connector != none || self.make != none || self.model != none ||
     self.serial != none : "say which output this is, such as with `connector`"
@@ -114,6 +126,16 @@ struct OutputMode {
   ## The refresh rate in hertz. Without one, it is the highest.
   refresh: Option<Float where 1.0..=1000.0>
 }
+
+## The place of an output among the others.
+struct OutputPosition {
+  x: Int where -100000..=100000
+  y: Int where -100000..=100000
+}
+
+## How a picture is turned. With `right` it is turned clockwise, for a monitor
+## that was turned counterclockwise.
+type Turn = upright | right | around | left
 
 ## What happens to some windows without being asked for.
 struct WindowRule {
@@ -423,9 +445,12 @@ type Workspace =
   | named(name: Str)
   | on(output: Output)
 
-## A way to say which output is meant. `next` goes from left to right and
+## A way to say which output is meant. `current` is the one with the focus.
+## `named` takes a connector, a name in `outputs`, or the maker, the model and
+## the serial number with spaces in between. `next` goes from left to right and
 ## starts again at the end.
 type Output =
+  | current
   | next
   | toward(direction: Direction)
   | named(name: Str)
@@ -449,6 +474,18 @@ type Anchor =
 
 ## The width and height of a floating window.
 struct FloatSize { width: Length, height: Length }
+
+## A change of an output. Without a refresh rate, a mode has the highest one.
+type OutputChange =
+  | enabled(switch: Switch)
+  | mode(
+      width: Int where 1..=65535,
+      height: Int where 1..=65535,
+      refresh: Option<Float where 1.0..=1000.0> = none,
+    )
+  | scale(factor: Float where 0.5..=8.0)
+  | turn(turn: Turn)
+  | position(x: Int where -100000..=100000, y: Int where -100000..=100000)
 
 ## Something that a key can do. Where an action is about a window, it is the
 ## focused one.
@@ -552,3 +589,15 @@ type Action =
   ## Takes the pointer back from a window that locked it or keeps it inside. The
   ## window can have it again after a click. It never gets the keys of this bind.
   | free_pointer
+  ## Turns all monitors off until the next key, button or movement, which no
+  ## window gets.
+  | turn_monitors_off
+  ## Changes an output until the session ends or its settings change. One that is
+  ## off can only be named. With `confirm`, the change goes away after 15 seconds
+  ## unless `keep_outputs` follows. That is always so for the last output that is
+  ## turned off.
+  | change_output(output: Output, change: OutputChange, confirm: Bool = false)
+  ## Keeps the changes of outputs that would go away.
+  | keep_outputs
+  ## Takes these changes back at once.
+  | restore_outputs

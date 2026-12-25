@@ -11,6 +11,7 @@ use smithay::{
             Event, Session,
             libseat::{self, LibSeatSession, LibSeatSessionNotifier},
         },
+        udev::{UdevBackend, UdevEvent},
     },
     reexports::input::Libinput,
 };
@@ -44,6 +45,9 @@ pub enum OpenError {
     /// The monitors cannot be used.
     #[error(transparent)]
     Displays(#[from] DisplayError),
+    /// Monitors are connected, but none of them can show anything.
+    #[error("no monitor is connected that works")]
+    NoMonitor,
     /// The keyboards and mice cannot be used.
     #[error("the input devices could not be opened")]
     Input,
@@ -68,12 +72,12 @@ pub(crate) fn open(
     let events = wait(events, &session)?;
     let gpu = gpus::find(&session.seat(), &config.gpu)?;
     info!(card = %gpu.card.display(), render = ?gpu.render, "chose a graphics card");
-    let (mut displays, frames) = Displays::open(&mut session, &gpu)?;
-    let outputs = displays.turn_on(&config.outputs)?;
+    let (displays, frames) = Displays::open(&mut session, &gpu)?;
+    let card = displays.id();
     let backend = Backend::Displays(Box::new(displays));
     let mut compositor = Compositor::new(backend, handle.clone(), now())?;
-    for output in outputs {
-        compositor.add_output(output);
+    if !compositor.use_monitors(&config.outputs, now()) {
+        return Err(OpenError::NoMonitor);
     }
     let insert_failed = |error: calloop::Error| OpenError::Loop(error);
     handle
@@ -81,6 +85,17 @@ pub(crate) fn open(
             DrmEvent::VBlank(crtc) => compositor.appeared(crtc, time(metadata.as_ref())),
             DrmEvent::Error(error) => error!(%error, "the graphics card failed"),
         })
+        .map_err(|error| insert_failed(error.into()))?;
+
+    handle
+        .insert_source(
+            UdevBackend::new(session.seat())?,
+            move |event, _, compositor| {
+                if matches!(event, UdevEvent::Changed { device_id } if device_id == card) {
+                    compositor.look_at_monitors();
+                }
+            },
+        )
         .map_err(|error| insert_failed(error.into()))?;
 
     let mut devices = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));

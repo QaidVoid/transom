@@ -722,6 +722,7 @@ impl Windows {
             let output = model.output(workspace.output?)?;
             Some(Situation {
                 output: &output.identity.0,
+                output_names: &output.other_names,
                 workspace: workspace.number,
                 workspace_name: workspace.name.as_deref(),
                 is_floating: window.is_floating,

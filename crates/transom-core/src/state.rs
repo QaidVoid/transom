@@ -35,7 +35,7 @@ pub struct State {
     ids: Ids,
     settings: Settings,
     outputs: BTreeMap<OutputId, Output>,
-    absent: BTreeMap<OutputIdentity, Strip>,
+    absent: BTreeMap<OutputIdentity, Absent>,
     waiting: Strip,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
     windows: BTreeMap<WindowId, Window>,
@@ -53,8 +53,10 @@ pub struct State {
 /// An output that is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
-    /// What it is recognized by.
+    /// What it is recognized by when it returns.
     pub identity: OutputIdentity,
+    /// What else it can be called, such as its connector.
+    pub other_names: Vec<OutputIdentity>,
     /// Its place among the other outputs.
     pub area: Rect,
     /// The part of it that panels leave free.
@@ -64,7 +66,19 @@ pub struct Output {
     strip: Strip,
 }
 
+/// What is remembered of an output that went away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Absent {
+    other_names: Vec<OutputIdentity>,
+    strip: Strip,
+}
+
 impl Output {
+    /// Whether this is its identity or another name of it.
+    pub fn is_called(&self, name: &OutputIdentity) -> bool {
+        self.identity == *name || self.other_names.contains(name)
+    }
+
     /// Its workspaces in their order. There is always at least one.
     pub fn workspaces(&self) -> &[WorkspaceId] {
         &self.strip.order
@@ -192,6 +206,10 @@ impl State {
                 area,
                 usable,
             } => self.change_output(output, area, usable, &mut changes)?,
+            Input::OutputRenamed {
+                output,
+                other_names,
+            } => self.rename_output(output, other_names, &mut changes)?,
             Input::OutputRemoved(output) => self.remove_output(output, &mut changes)?,
             Input::Configured(settings) => self.configure(settings, &mut changes)?,
             Input::WindowOpened(window) => self.open_window(window, &mut changes),

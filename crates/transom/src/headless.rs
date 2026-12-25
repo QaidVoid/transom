@@ -16,13 +16,17 @@ use crate::{
     backend::Backend,
     compositor::Compositor,
     cursor::Defaults,
+    edid::Monitor,
     gl::{self, CreateError, Device},
     keyboard::XKB_OFFSET,
     memory::Memory,
+    modes::Offer,
+    monitors::Head,
     trust::Source,
 };
 
 pub use crate::{
+    memory::Fate,
     pointer::{Scroll, ScrollAxis, ScrollSource},
     render::{DrawError, Picture},
     screen::Counts,
@@ -68,6 +72,41 @@ impl VirtualOutput {
             Some(self.position.into()),
         );
         output
+    }
+}
+
+/// A monitor that is not real.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirtualMonitor {
+    /// Where it is plugged in, such as `DP-1`.
+    pub connector: String,
+    /// The serial number, for one that has any.
+    pub serial: Option<String>,
+    /// The width and height in pixels, and the refresh rate in thousandths of a
+    /// hertz. The monitor prefers the first one.
+    pub modes: Vec<(u16, u16, u32)>,
+}
+
+impl VirtualMonitor {
+    fn head(&self) -> Head {
+        let modes = self.modes.iter().enumerate();
+        let offers = modes.map(|(index, (width, height, refresh))| Offer {
+            size: (*width, *height),
+            refresh: *refresh,
+            is_preferred: index == 0,
+            is_interlaced: false,
+        });
+        Head {
+            connector: self.connector.clone(),
+            monitor: Monitor {
+                make: Some("ABC".to_owned()),
+                model: Some("Virtual".to_owned()),
+                serial: self.serial.clone(),
+            },
+            offers: offers.collect(),
+            size: (0, 0),
+            subpixel: Subpixel::Unknown,
+        }
     }
 }
 
@@ -120,6 +159,46 @@ impl Headless {
         self.compositor
             .add_output(output.create(self.outputs))
             .expect("every virtual output has another number")
+    }
+
+    /// Plugs a monitor in, in place of the one that is there. The compositor uses
+    /// it as the settings say.
+    pub fn plug(&mut self, monitor: &VirtualMonitor) {
+        if let Backend::Headless(memory) = self.compositor.backend() {
+            memory.connect(monitor.head());
+        }
+        self.compositor.look_at_monitors();
+    }
+
+    /// Unplugs the monitor at this connector.
+    pub fn unplug(&mut self, connector: &str) {
+        if let Backend::Headless(memory) = self.compositor.backend() {
+            memory.disconnect(connector);
+        }
+        self.compositor.look_at_monitors();
+    }
+
+    /// Lets the graphics card refuse to show more pixels than this in a second
+    /// on all monitors together.
+    pub fn limit(&mut self, pixels: Option<u32>) {
+        if let Backend::Headless(memory) = self.compositor.backend() {
+            memory.limit(pixels.map(|pixels| i64::from(pixels) * 1000));
+        }
+    }
+
+    /// Decides what becomes of the next changes of monitors that the graphics
+    /// card did not refuse. Those after them work.
+    pub fn decide(&mut self, fates: impl IntoIterator<Item = Fate>) {
+        if let Backend::Headless(memory) = self.compositor.backend() {
+            memory.decide(fates);
+        }
+    }
+
+    /// The output that stands for the monitor at this connector.
+    pub fn output_at(&self, connector: &str) -> Option<OutputId> {
+        let mut screens = self.compositor.screens().iter();
+        let screen = screens.find(|screen| screen.output.name() == connector)?;
+        Some(screen.id)
     }
 
     /// Takes an output away at the time `now`.

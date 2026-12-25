@@ -56,6 +56,11 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// The width and height in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
     /// The red, green, blue and alpha values at a position counted from the
     /// top left corner.
     ///
@@ -74,10 +79,11 @@ impl Picture {
     }
 }
 
-/// The size of an output in physical pixels, and its scale.
+/// The size of an output in physical pixels, as a person sees it, and its scale.
 pub(crate) fn extent(output: &Output) -> (Size<i32, Physical>, f64) {
     let mode = output.current_mode().expect("every output has a mode");
-    (mode.size, output.current_scale().fractional_scale())
+    let size = output.current_transform().transform_size(mode.size);
+    (size, output.current_scale().fractional_scale())
 }
 
 /// The place of an output among the others, in logical pixels. This has the

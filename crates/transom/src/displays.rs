@@ -1,6 +1,6 @@
 //! The monitors of a graphics card.
 
-use std::{collections::BTreeMap, io, time::Duration};
+use std::{io, time::Duration};
 
 use smithay::{
     backend::{
@@ -28,28 +28,21 @@ use smithay::{
             libseat::{self, LibSeatSession},
         },
     },
-    output::{Mode, Output, PhysicalProperties, Scale},
-    reexports::{
-        drm::control::{
-            Device, ModeFlags, ModeTypeFlags,
-            connector::{self, State},
-            crtc, property,
-        },
-        rustix::fs::OFlags,
-    },
-    utils::{DeviceFd, Physical, Rectangle, Transform},
+    output::Output,
+    reexports::{drm::control::crtc, rustix::fs::OFlags},
+    utils::{DeviceFd, Physical, Rectangle},
 };
-use tracing::{debug, info, warn};
-use transom_config::OutputSettings;
+use tracing::{debug, warn};
 
 use crate::{
     backend::{Accepted, Way, Work},
-    edid::Monitor,
     gl::{self, CreateError},
     gpus::Gpu,
-    modes::{self, Offer},
+    monitors::{Head, Lit},
+    probe::{self, Connected, Route},
     render::{self, DrawError, Element},
     session::now,
+    switching::Pictures,
 };
 
 /// The formats of the pictures, the best one first.
@@ -75,9 +68,6 @@ pub enum OpenError {
     /// There is no renderer.
     #[error(transparent)]
     Renderer(#[from] CreateError),
-    /// There is nothing to show something on.
-    #[error("no monitor is connected that works")]
-    NoMonitor,
 }
 
 /// The monitors of one graphics card, and the renderer that draws on it.
@@ -88,6 +78,10 @@ pub(crate) struct Displays {
     /// The device that draws, whose buffers the monitors can show.
     node: Option<DrmNode>,
     shown: Vec<Screen>,
+    /// What was connected when somebody looked last.
+    connected: Vec<Connected>,
+    /// What the last test was about.
+    routes: Vec<Route>,
 }
 
 /// A monitor that is on.
@@ -125,15 +119,6 @@ enum Obstacle {
     Driver,
 }
 
-/// A connector with a monitor.
-#[derive(Debug)]
-struct Connected {
-    info: connector::Info,
-    monitor: Monitor,
-    /// The parts of the graphics card that can drive it, the present one first.
-    crtcs: Vec<crtc::Handle>,
-}
-
 impl Displays {
     /// Opens a graphics card. The second result tells when a picture became
     /// visible.
@@ -166,72 +151,179 @@ impl Displays {
             manager,
             node,
             shown: Vec::new(),
+            connected: Vec::new(),
+            routes: Vec::new(),
         };
         Ok((displays, events))
     }
 
-    /// Turns on every monitor that is connected, from the left to the right.
-    /// One that does not work stays dark.
-    pub(crate) fn turn_on(
-        &mut self,
-        settings: &BTreeMap<String, OutputSettings>,
-    ) -> Result<Vec<Output>, OpenError> {
-        let connected = connected(self.manager.device())?;
-        let wishes: Vec<_> = connected.iter().map(|it| it.crtcs.clone()).collect();
-        let mut end = 0;
-        for (connected, crtc) in connected.iter().zip(assign(&wishes)) {
-            let name = connected.name();
-            let Some(crtc) = crtc else {
-                warn!(
-                    output = name,
-                    "the graphics card cannot drive more monitors"
-                );
-                continue;
-            };
-            let Some((mode, output)) = connected.output(settings) else {
-                warn!(output = name, "the monitor offers no picture size");
-                continue;
-            };
-            output.change_current_state(None, None, None, Some((end, 0).into()));
-            let display = self.manager.lock().initialize_output(
-                crtc,
-                mode,
-                &[connected.info.handle()],
-                &output,
-                None,
-                &mut self.renderer,
-                &DrmOutputRenderElements::<_, Element<'_>>::default(),
-            );
-            match display {
-                Ok(display) => {
-                    let area = render::area(&output);
-                    info!(
-                        output = name,
-                        width = area.width(),
-                        height = area.height(),
-                        refresh = output.current_mode().map(|mode| mode.refresh),
-                        monitor = ?connected.monitor,
-                        "turned on a monitor"
-                    );
-                    end = area.right();
-                    self.shown.push(Screen {
-                        output,
-                        display,
-                        drawn: None,
-                        planes: Planes::default(),
-                    });
+    /// The number of the device in the system.
+    pub(crate) fn id(&self) -> u64 {
+        self.manager.device().device_id()
+    }
+
+    /// The monitors that are connected.
+    pub(crate) fn heads(&mut self) -> Vec<Head> {
+        match probe::connected(self.manager.device()) {
+            Ok(connected) => self.connected = connected,
+            Err(error) => warn!(%error, "the monitors could not be listed"),
+        }
+        self.connected.iter().map(Connected::head).collect()
+    }
+
+    /// Whether exactly these monitors can show something at the same time. This
+    /// changes nothing.
+    pub(crate) fn test(&mut self, wanted: &[Lit]) -> bool {
+        self.routes = self.routes(wanted);
+        if self.routes.len() < wanted.len() {
+            debug!("the graphics card cannot drive that many monitors");
+            return false;
+        }
+        let result = probe::test(self.manager.device(), &self.routes);
+        if let Err(error) = &result {
+            debug!(%error, ?wanted, "the graphics card cannot do this");
+        }
+        result.is_ok()
+    }
+
+    /// What drives each monitor. Those that show something keep what they have.
+    fn routes(&self, wanted: &[Lit]) -> Vec<Route> {
+        let present = |lit: &Lit| {
+            let mut shown = self.shown.iter();
+            let screen = shown.find(|screen| screen.output.name() == lit.connector)?;
+            Some(screen.display.crtc())
+        };
+        let kept: Vec<_> = wanted.iter().filter_map(present).collect();
+        let connected = |lit: &Lit| {
+            let mut connected = self.connected.iter();
+            connected.find(|it| it.name() == lit.connector)
+        };
+        let wishes: Vec<_> = wanted
+            .iter()
+            .map(|lit| match (present(lit), connected(lit)) {
+                (Some(crtc), _) => vec![crtc],
+                (None, Some(connected)) => {
+                    let mut crtcs = connected.crtcs.clone();
+                    crtcs.retain(|crtc| !kept.contains(crtc));
+                    crtcs
                 }
-                Err(error) => warn!(output = name, %error, "a monitor could not be turned on"),
+                (None, None) => Vec::new(),
+            })
+            .collect();
+        let given = wanted.iter().zip(probe::assign(&wishes));
+        given
+            .filter_map(|(lit, crtc)| {
+                let connected = connected(lit)?;
+                Some(Route {
+                    connector: connected.handle(),
+                    crtc: crtc?,
+                    mode: connected.mode(lit.mode)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The route to a monitor from the last test.
+    fn route(&self, lit: &Lit) -> Option<Route> {
+        let mut connected = self.connected.iter();
+        let connected = connected.find(|it| it.name() == lit.connector)?;
+        let mut routes = self.routes.iter();
+        let route = routes.find(|route| route.connector == connected.handle())?;
+        Some(Route {
+            mode: connected.mode(lit.mode)?,
+            ..*route
+        })
+    }
+
+    /// Lets a monitor show something. The last test has to include it. Returns
+    /// whether that worked.
+    pub(crate) fn turn_on(&mut self, output: &Output, lit: &Lit, pictures: &Pictures<'_>) -> bool {
+        let Some(route) = self.route(lit) else {
+            return false;
+        };
+        let pictures = self.contents(pictures);
+        let display = self.manager.lock().initialize_output(
+            route.crtc,
+            route.mode,
+            &[route.connector],
+            output,
+            None,
+            &mut self.renderer,
+            &pictures,
+        );
+        match display {
+            Ok(display) => {
+                self.shown.push(Screen {
+                    output: output.clone(),
+                    display,
+                    drawn: None,
+                    planes: Planes::default(),
+                });
+                true
+            }
+            Err(error) => {
+                let output = &lit.connector;
+                warn!(output, %error, "a monitor could not be turned on");
+                false
             }
         }
-        if self.shown.is_empty() {
-            return Err(OpenError::NoMonitor);
+    }
+
+    /// Gives a monitor another mode. Returns whether that worked.
+    pub(crate) fn set_mode(&mut self, output: &Output, lit: &Lit, pictures: &Pictures<'_>) -> bool {
+        let Some(route) = self.route(lit) else {
+            return false;
+        };
+        let pictures = self.contents(pictures);
+        let mut shown = self.shown.iter_mut();
+        let Some(screen) = shown.find(|screen| screen.output == *output) else {
+            return false;
+        };
+        let result = screen
+            .display
+            .use_mode(route.mode, &mut self.renderer, &pictures);
+        if let Err(error) = &result {
+            let output = &lit.connector;
+            warn!(output, %error, "a monitor did not take another mode");
         }
-        Ok(self
-            .shown
-            .iter()
-            .map(|screen| screen.output.clone())
-            .collect())
+        result.is_ok()
+    }
+
+    /// Lets a monitor show nothing any more.
+    pub(crate) fn turn_off(&mut self, output: &Output, pictures: &Pictures<'_>) {
+        self.shown.retain(|screen| screen.output != *output);
+        let pictures = self.contents(pictures);
+        let mut manager = self.manager.lock();
+        if let Err(error) = manager.try_to_restore_modifiers(&mut self.renderer, &pictures) {
+            debug!(%error, "the other monitors keep the slower memory");
+        }
+    }
+
+    /// Lets all monitors sleep until the next frame.
+    pub(crate) fn darken(&mut self) {
+        for Screen {
+            output, display, ..
+        } in &self.shown
+        {
+            if let Err(error) = display.with_compositor(|display| display.clear()) {
+                warn!(output = output.name(), %error, "a monitor could not be turned off");
+            }
+        }
+    }
+
+    /// The pictures in the way in which the library wants them.
+    fn contents<'a, 'b>(
+        &self,
+        pictures: &'a Pictures<'b>,
+    ) -> DrmOutputRenderElements<GlesRenderer, &'a Element<'b>> {
+        let mut contents = DrmOutputRenderElements::with_capacity(pictures.len());
+        for (output, elements) in pictures {
+            let mut shown = self.shown.iter();
+            if let Some(screen) = shown.find(|screen| screen.output == *output) {
+                contents.add_output(&screen.display.crtc(), render::BACKGROUND.into(), elements);
+            }
+        }
+        contents
     }
 
     /// Notes that the renderer can read a buffer of a client. Unless the client
@@ -390,150 +482,3 @@ fn obstacle(
     }
     None
 }
-
-impl Connected {
-    /// The name of the connector, such as `DP-1`.
-    fn name(&self) -> String {
-        let info = &self.info;
-        format!("{}-{}", info.interface().as_str(), info.interface_id())
-    }
-
-    /// The output that stands for the monitor, and its mode. Returns nothing
-    /// when the monitor has none.
-    fn output(
-        &self,
-        settings: &BTreeMap<String, OutputSettings>,
-    ) -> Option<(smithay::reexports::drm::control::Mode, Output)> {
-        let name = self.name();
-        let Monitor {
-            make,
-            model,
-            serial,
-        } = &self.monitor;
-        let settings = settings.values().find(|settings| {
-            settings.is_for(&name, make.as_deref(), model.as_deref(), serial.as_deref())
-        });
-        let offers: Vec<_> = self.info.modes().iter().map(offer).collect();
-        let wanted = settings.and_then(|settings| settings.mode);
-        let found = wanted.and_then(|wanted| modes::wanted(&offers, wanted));
-        if let Some(wanted) = wanted.filter(|_| found.is_none()) {
-            warn!(output = name, ?wanted, "the monitor does not offer this");
-        }
-        let mode = self.info.modes()[found.or_else(|| modes::best(&offers))?];
-        let unknown = || "Unknown".to_owned();
-        let (width, height) = self.info.size().unwrap_or_default();
-        let millimeters = |size: u32| i32::try_from(size).unwrap_or(0);
-        let output = Output::new(
-            name,
-            PhysicalProperties {
-                size: (millimeters(width), millimeters(height)).into(),
-                subpixel: self.info.subpixel().into(),
-                make: make.clone().unwrap_or_else(unknown),
-                model: model.clone().unwrap_or_else(unknown),
-                serial_number: serial.clone().unwrap_or_else(unknown),
-            },
-        );
-        for other in self.info.modes() {
-            output.add_mode(Mode::from(*other));
-        }
-        output.set_preferred(Mode::from(mode));
-        output.change_current_state(
-            Some(Mode::from(mode)),
-            Some(Transform::Normal),
-            Some(Scale::Integer(1)),
-            None,
-        );
-        Some((mode, output))
-    }
-}
-
-/// Every connector with a monitor that shows a desktop, in the order of the
-/// graphics card.
-fn connected(device: &DrmDevice) -> io::Result<Vec<Connected>> {
-    let resources = device.resource_handles()?;
-    let mut found = Vec::new();
-    for connector in resources.connectors() {
-        let info = device.get_connector(*connector, true)?;
-        let is_headset = property(device, *connector, "non-desktop")
-            .and_then(|(info, value)| info.value_type().convert_value(value).as_boolean());
-        if info.state() != State::Connected || is_headset == Some(true) {
-            continue;
-        }
-        let present = info.current_encoder().and_then(|encoder| {
-            let encoder = device.get_encoder(encoder).ok()?;
-            encoder.crtc()
-        });
-        let encoders = info.encoders().iter();
-        let possible = encoders
-            .filter_map(|encoder| device.get_encoder(*encoder).ok())
-            .flat_map(|encoder| resources.filter_crtcs(encoder.possible_crtcs()));
-        let monitor = property(device, *connector, "EDID")
-            .and_then(|(info, value)| info.value_type().convert_value(value).as_blob())
-            .and_then(|blob| device.get_property_blob(blob).ok())
-            .and_then(|data| Monitor::read(&data));
-        found.push(Connected {
-            crtcs: present.into_iter().chain(possible).collect(),
-            monitor: monitor.unwrap_or_default(),
-            info,
-        });
-    }
-    Ok(found)
-}
-
-/// What a connector says about something.
-fn property(
-    device: &DrmDevice,
-    connector: connector::Handle,
-    name: &str,
-) -> Option<(property::Info, property::RawValue)> {
-    let properties = device.get_properties(connector).ok()?;
-    properties.into_iter().find_map(|(property, value)| {
-        let info = device.get_property(property).ok()?;
-        (info.name().to_str() == Ok(name)).then_some((info, value))
-    })
-}
-
-fn offer(mode: &smithay::reexports::drm::control::Mode) -> Offer {
-    Offer {
-        size: mode.size(),
-        refresh: u32::try_from(Mode::from(*mode).refresh).unwrap_or(0),
-        is_preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
-        is_interlaced: mode.flags().contains(ModeFlags::INTERLACE),
-    }
-}
-
-/// Gives each one of its wishes to as many as possible. Nobody gets the same,
-/// and earlier wishes are better.
-fn assign<T: Copy + PartialEq>(wishes: &[Vec<T>]) -> Vec<Option<T>> {
-    let mut given = vec![None; wishes.len()];
-    for index in 0..wishes.len() {
-        give(index, wishes, &mut given, &mut Vec::new());
-    }
-    given
-}
-
-/// Gives one of its wishes to `index`, and something else to the one that had
-/// it. Returns whether that is possible.
-fn give<T: Copy + PartialEq>(
-    index: usize,
-    wishes: &[Vec<T>],
-    given: &mut [Option<T>],
-    tried: &mut Vec<T>,
-) -> bool {
-    for wish in &wishes[index] {
-        if tried.contains(wish) {
-            continue;
-        }
-        tried.push(*wish);
-        let owner = given.iter().position(|it| *it == Some(*wish));
-        if owner.is_none_or(|owner| give(owner, wishes, given, tried)) {
-            given[index] = Some(*wish);
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-#[path = "displays_tests.rs"]
-mod tests;

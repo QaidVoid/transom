@@ -1,7 +1,7 @@
 //! Displays that nobody sees. Each keeps a few buffers in turn, as a monitor
 //! does, and can show the picture of a client that fills it.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use smithay::{
     backend::{
@@ -20,6 +20,7 @@ use smithay::{
 
 use crate::{
     backend::Way,
+    monitors::{Head, Lit},
     render::{self, DrawError, Element, Picture},
 };
 
@@ -28,6 +29,23 @@ use crate::{
 pub(crate) struct Memory {
     pub(crate) renderer: GlesRenderer,
     displays: Vec<(Output, Display)>,
+    heads: Vec<Head>,
+    /// How many pixels all monitors together may show in a second, in
+    /// thousandths.
+    limit: Option<i64>,
+    /// What becomes of the next changes of monitors.
+    fates: VecDeque<Fate>,
+}
+
+/// What becomes of a change of one monitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// It works.
+    Works,
+    /// It fails, although the graphics card said that it can do it.
+    Fails,
+    /// It fails, because the monitor at this connector is unplugged meanwhile.
+    Unplugs(String),
 }
 
 /// The buffers of one display, and how it behaves next.
@@ -42,6 +60,8 @@ struct Display {
     work: Duration,
     takes_pictures: bool,
     objections: u32,
+    /// How many pixels its mode shows in a second, in thousandths.
+    rate: i64,
 }
 
 /// Where a display reads its picture from.
@@ -75,6 +95,90 @@ impl Memory {
         Self {
             renderer,
             displays: Vec::new(),
+            heads: Vec::new(),
+            limit: None,
+            fates: VecDeque::new(),
+        }
+    }
+
+    /// Connects a monitor in place of the one at the same connector.
+    pub(crate) fn connect(&mut self, head: Head) {
+        self.disconnect(&head.connector.clone());
+        self.heads.push(head);
+    }
+
+    pub(crate) fn disconnect(&mut self, connector: &str) {
+        self.heads.retain(|head| head.connector != *connector);
+    }
+
+    /// Lets all monitors together show at most this many pixels in a second, in
+    /// thousandths.
+    pub(crate) fn limit(&mut self, rate: Option<i64>) {
+        self.limit = rate;
+    }
+
+    /// Decides what becomes of the next changes. Those after them work.
+    pub(crate) fn decide(&mut self, fates: impl IntoIterator<Item = Fate>) {
+        self.fates = fates.into_iter().collect();
+    }
+
+    pub(crate) fn heads(&self) -> Vec<Head> {
+        self.heads.clone()
+    }
+
+    pub(crate) fn test(&self, wanted: &[Lit]) -> bool {
+        let rate = wanted.iter().map(|lit| lit.mode.rate()).sum::<i64>();
+        self.limit.is_none_or(|limit| rate <= limit)
+    }
+
+    /// Turns a monitor on, which is black until its first frame.
+    pub(crate) fn turn_on(&mut self, output: &Output, lit: &Lit) -> bool {
+        let works = self.works(output, lit);
+        if works {
+            self.start(output, lit);
+        }
+        works
+    }
+
+    /// Gives a monitor another mode, which is black until its next frame.
+    pub(crate) fn set_mode(&mut self, output: &Output, lit: &Lit) -> bool {
+        let works = self.works(output, lit);
+        if works {
+            self.remove(output);
+            self.start(output, lit);
+        }
+        works
+    }
+
+    fn start(&mut self, output: &Output, lit: &Lit) {
+        let display = Display {
+            rate: lit.mode.rate(),
+            ..Display::default()
+        };
+        self.displays.push((output.clone(), display));
+    }
+
+    fn works(&mut self, output: &Output, lit: &Lit) -> bool {
+        match self.fates.pop_front() {
+            None | Some(Fate::Works) => {}
+            Some(Fate::Fails) => return false,
+            Some(Fate::Unplugs(connector)) => {
+                self.disconnect(&connector);
+                return false;
+            }
+        }
+        let others = self.displays.iter().filter(|(other, _)| other != output);
+        let rate = others.map(|(_, display)| display.rate).sum::<i64>() + lit.mode.rate();
+        let mut heads = self.heads.iter();
+        self.limit.is_none_or(|limit| rate <= limit)
+            && heads.any(|head| head.is(&lit.connector, &lit.monitor))
+    }
+
+    /// Lets all displays be black until their next frames.
+    pub(crate) fn darken(&mut self) {
+        for (_, display) in &mut self.displays {
+            display.visible = None;
+            display.coming = None;
         }
     }
 

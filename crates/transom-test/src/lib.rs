@@ -32,7 +32,9 @@ pub use keyboard::{KeyEvent, KeyModifiers};
 pub use pointer::{Place, PointerEvent};
 pub use relations::ForeignParent;
 pub use transom::gl::Device;
-pub use transom::headless::{Counts, Picture, Scroll, ScrollAxis, ScrollSource, VirtualOutput};
+pub use transom::headless::{
+    Counts, Fate, Picture, Scroll, ScrollAxis, ScrollSource, VirtualMonitor, VirtualOutput,
+};
 pub use transom::trust::Source;
 pub use transom_core::OutputId;
 pub use virtual_input::{VirtualKeyboard, VirtualPointer, keymap_of};

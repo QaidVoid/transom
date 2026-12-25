@@ -56,8 +56,9 @@ target/release/transom --timeout 60 -- foot
 - `Ctrl+Alt+F1` to `Ctrl+Alt+F12` switch to another terminal and back. The windows stay open.
 - After the time limit the session ends. When it does not react within five more seconds, it is killed, and you get your terminal back.
 - The graphics card is the one with a monitor. When several have one, it is the one that the firmware used. `gpu.render` chooses another one, and cards in `gpu.ignored` are never opened. Use the names in `/dev/dri/by-path`, because the numbers in `/dev/dri` can change.
-- Each monitor shows the size that it prefers, as often as it can. An `output` in the configuration chooses something else.
-- Only the monitors of one graphics card are used, and only those that are connected at the start. They stand beside each other from the left to the right, at a scale of 1. The settings of keyboards, mice and touchpads beyond those listed above are not there yet.
+- Each monitor shows the size that it prefers, as often as it can, at a scale of 1. They stand beside each other from the left to the right. An `output` in the configuration chooses something else.
+- You can plug monitors in and unplug them at any time. The windows of one that is gone move to another one, and return with it.
+- Only the monitors of one graphics card are used. The settings of keyboards, mice and touchpads beyond those listed above are not there yet.
 - When Transom crashes, a report is written next to the log, with `.panic` at the end of its name.
 
 ```stav
@@ -66,8 +67,25 @@ gpu { ignored = ["/dev/dri/by-path/pci-0000:01:00.0-card"] }
 output desk {
   connector = "DP-1"
   mode = { width = 2560, height = 1440, refresh = 144 }
+  scale = 1.25
+}
+
+output side {
+  make = "ABC"
+  serial = "SAMPLE000001"
+  turn = right
+  position = { x = 2048, y = 0 }
+}
+
+binds {
+  "Mod+Shift+M" = turn_monitors_off
+  "Mod+Shift+S" = change_output(named("side"), enabled(toggle))
+  "Mod+Shift+B" = change_output(current, scale(1.5), confirm = true)
+  "Mod+Shift+Y" = keep_outputs
 }
 ```
+
+A change with `confirm` goes away after 15 seconds unless `keep_outputs` follows. This also happens when you turn off the last monitor, so you cannot lock yourself out.
 
 ## The checks
 
@@ -79,7 +97,7 @@ tests/gates.sh
 
 It prints `GATES_OK` when everything passes. The log of each step is in `target/gates/`.
 
-Another script runs Transom on the monitors of a virtual machine, with two graphics cards, a switch between terminals and a crash. Your own monitors and session are not touched. It needs QEMU, `virtme-ng`, `strace`, `openvt`, `foot`, `seatd` and a kernel image that you can read, whose modules are installed.
+Another script runs Transom on the monitors of a virtual machine, with two graphics cards, a switch between terminals, a monitor that comes and goes, and a crash. Your own monitors and session are not touched. It needs QEMU, `virtme-ng`, `strace`, `openvt`, `foot`, `seatd`, `udevd` and a kernel image that you can read, whose modules are installed.
 
 ```sh
 cargo build

@@ -22,8 +22,8 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 TARGET = HERE.parent.parent / "target"
-PROGRAMS = ["qemu-system-x86_64", "vng", "strace", "openvt", "foot", "seatd"]
-PATIENCE = 20
+PROGRAMS = ["qemu-system-x86_64", "vng", "strace", "openvt", "foot", "seatd", "udevd", "udevadm"]
+PATIENCE = 25
 HEADER = 20
 IGNORED, USED = "card0", "card1"
 KEYS = {" ": "spc", "\n": "ret"}
@@ -38,7 +38,7 @@ class Machine:
         devices = [
             "-vga none",
             "-device virtio-gpu-pci,id=ignored,addr=10",
-            "-device virtio-gpu-pci,id=used,addr=11",
+            "-device virtio-gpu-pci,id=used,addr=11,max_outputs=2",
             "-device virtio-keyboard-pci",
             f"-qmp unix:{path},server,nowait",
         ]
@@ -113,10 +113,25 @@ class Machine:
         path = self.shared / f"{name}.typed"
         self.wait_for(f"{text!r} in {path.name}", lambda: text in path.read_text())
 
-    def picture(self, name):
+    def picture(self, name, monitor=0):
         path = self.shared / f"{name}.ppm"
-        self.ask("screendump", filename=str(path), device="used", head=0)
+        self.ask("screendump", filename=str(path), device="used", head=monitor)
         return path.read_bytes()
+
+    def wait_for_picture(self, name, is_right, monitor=0):
+        """Waits until a monitor shows a picture that is right."""
+        self.wait_for(name, lambda: is_right(self.picture(name, monitor)))
+
+
+def size(picture):
+    """The width and height of a picture."""
+    return tuple(int(number) for number in picture.split(b"\n", 3)[1].split())
+
+
+def is_off(picture):
+    """Whether a monitor is off. All that is there then is a message of the
+    virtual machine in small letters."""
+    return len(picture) - picture.count(0) < len(picture) / 100
 
 
 def check(what, is_right):
@@ -135,6 +150,10 @@ def scenario(machine, shared):
 
     def shows_window():
         return len(set(machine.picture("start")[HEADER:])) > 2
+
+    def shows_window_on_second():
+        machine.press("meta_l", "t")
+        return not is_off(machine.picture("second", 1))
 
     machine.wait_for_file("switch.ready")
     machine.wait_for("a window", shows_window)
@@ -155,6 +174,28 @@ def scenario(machine, shared):
     expect("keys reach the other terminal", typed("other") == ["elsewhere"])
     expect("the time limit ends the session", (shared / "switch.code").read_text() == "0\n")
 
+    machine.wait_for_file("change.ready")
+    machine.wait_for_picture("full", lambda it: not is_off(it))
+    full = size(machine.picture("full"))
+    machine.press("meta_l", "r")
+    machine.wait_for_picture("small", lambda it: size(it) == (800, 600) and not is_off(it))
+    machine.press("meta_l", "b")
+    machine.wait_for_picture("again", lambda it: size(it) == full and not is_off(it))
+    expect("a monitor changes its mode and goes back", True)
+    machine.press("meta_l", "m")
+    machine.wait_for_picture("asleep", is_off)
+    machine.press("a")
+    machine.wait_for_picture("awake", lambda it: not is_off(it))
+    expect("a monitor sleeps until a key goes down", True)
+    (shared / "on").touch()
+    machine.wait_for("the second monitor", shows_window_on_second)
+    (shared / "off").touch()
+    machine.wait_for_picture("unplugged", is_off, 1)
+    machine.wait_for_picture("alone", lambda it: not is_off(it))
+    expect("a monitor can be plugged in and unplugged", True)
+    expect("all of that happens in one session", not (shared / "change.code").exists())
+
+    machine.wait_for_file("change.code")
     machine.wait_for_file("after.ready")
     machine.type_into("after", "usable")
     expect("the terminal is usable after a crash", typed("after") == ["usable"])
@@ -162,7 +203,7 @@ def scenario(machine, shared):
     reports = [path.read_text() for path in shared.glob("*.panic")]
     expect("a crash leaves a report", any("this was asked for" in it for it in reports))
 
-    traces = "".join((shared / f"{it}.trace").read_text() for it in ["seat", "switch", "crash"])
+    traces = "".join((shared / f"{it}.trace").read_text() for it in ["seat", "switch", "change", "crash"])
     expect("the chosen graphics card is opened", f'"/dev/dri/{USED}"' in traces)
     expect("the ignored graphics card is never opened", f'"/dev/dri/{IGNORED}"' not in traces)
     return all(results)

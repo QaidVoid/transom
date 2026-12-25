@@ -5,7 +5,7 @@ use std::time::Duration;
 use regex::{RegexSet, RegexSetBuilder};
 use serde::Deserialize;
 use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan, Span};
-use transom_core::{Anchor, Length, PinTo, WorkspaceRef};
+use transom_core::{Anchor, Length, OutputIdentity, PinTo, WorkspaceRef};
 
 use crate::{
     action::{SourceAnchor, SourcePinTo, Workspace},
@@ -72,8 +72,10 @@ pub struct Identity<'a> {
 /// Where a window is and in which state.
 #[derive(Debug, Clone, Copy)]
 pub struct Situation<'a> {
-    /// The connector of its output.
+    /// What its output is recognized by.
     pub output: &'a str,
+    /// What else its output is called.
+    pub output_names: &'a [OutputIdentity],
     /// The number of its workspace.
     pub workspace: u32,
     /// The name of its workspace.
@@ -298,18 +300,16 @@ enum SourceWorkspaceName {
 
 impl SourceState {
     fn fits(&self, window: &Situation<'_>) -> bool {
-        self.output
+        self.output.as_ref().is_none_or(|output| {
+            let mut names = window.output_names.iter();
+            output == window.output || names.any(|name| name.0 == *output)
+        }) && self
+            .workspace
             .as_ref()
-            .is_none_or(|output| output == window.output)
-            && self
-                .workspace
-                .as_ref()
-                .is_none_or(|workspace| match workspace {
-                    SourceWorkspaceName::Number { number } => *number == window.workspace,
-                    SourceWorkspaceName::Named { name } => {
-                        Some(name.as_str()) == window.workspace_name
-                    }
-                })
+            .is_none_or(|workspace| match workspace {
+                SourceWorkspaceName::Number { number } => *number == window.workspace,
+                SourceWorkspaceName::Named { name } => Some(name.as_str()) == window.workspace_name,
+            })
             && self
                 .floating
                 .is_none_or(|floating| floating == window.is_floating)

@@ -100,7 +100,7 @@ impl State {
         }
         let outputs = self.outputs.values_mut().map(|output| &mut output.strip);
         for strip in outputs
-            .chain(self.absent.values_mut())
+            .chain(self.absent.values_mut().map(|absent| &mut absent.strip))
             .chain([&mut self.waiting])
         {
             strip.sort_like(&order);

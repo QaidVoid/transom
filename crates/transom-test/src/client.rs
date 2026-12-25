@@ -17,7 +17,7 @@ use wayland_client::{
     backend::WaylandError,
     delegate_noop, event_created_child,
     protocol::{
-        wl_buffer::WlBuffer,
+        wl_buffer::{self, WlBuffer},
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
@@ -1430,9 +1430,26 @@ impl Pixels {
         let (width, height) = (self.width, self.height);
         let pool = shm.create_pool(file.as_fd(), width * height * 4, handle, ());
         let format = wl_shm::Format::Xrgb8888;
-        let buffer = pool.create_buffer(0, width, height, width * 4, format, handle, ());
+        let buffer = pool.create_buffer(0, width, height, width * 4, format, handle, Once);
         pool.destroy();
         buffer
+    }
+}
+
+/// Marks a buffer that is not used again after the compositor gave it back.
+#[derive(Debug)]
+struct Once;
+
+impl Dispatch<WlBuffer, Once> for State {
+    fn event(
+        _: &mut Self,
+        buffer: &WlBuffer,
+        _: wl_buffer::Event,
+        _: &Once,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        buffer.destroy();
     }
 }
 
@@ -1469,6 +1486,9 @@ impl Dispatch<WlRegistry, ()> for State {
             version,
         } = event
         else {
+            if let wl_registry::Event::GlobalRemove { name } = event {
+                state.outputs.forget(name);
+            }
             return;
         };
         let globals = &mut state.globals;

@@ -28,6 +28,13 @@ pub enum Input {
         /// The part of it that panels leave free.
         usable: Rect,
     },
+    /// An output is called something else now, besides its identity.
+    OutputRenamed {
+        /// The output.
+        output: OutputId,
+        /// Its other names.
+        other_names: Vec<OutputIdentity>,
+    },
     /// An output went away. One that is only turned off is still there. Its
     /// workspaces move to another output and return with it.
     OutputRemoved(OutputId),
@@ -412,8 +419,10 @@ pub enum WindowRef {
 pub enum OutputRef {
     /// The one with this id.
     Id(OutputId),
-    /// The one with this identity.
+    /// The one with this identity or other name.
     Identity(OutputIdentity),
+    /// The active one.
+    Active,
     /// The one after the active one from left to right, and the first one
     /// after the last.
     Next,
@@ -430,8 +439,10 @@ pub struct OutputIdentity(pub String);
 /// An output that appears.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewOutput {
-    /// What it is recognized by.
+    /// What it is recognized by when it returns.
     pub identity: OutputIdentity,
+    /// What else it can be called, such as its connector.
+    pub other_names: Vec<OutputIdentity>,
     /// Its place among the other outputs.
     pub area: Rect,
     /// Whether nobody can see it, because it has no monitor. Workspaces never

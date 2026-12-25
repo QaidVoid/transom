@@ -640,8 +640,15 @@ fn name(bytes: Bytes) -> Result<String> {
 
 fn identity(bytes: Bytes) -> Result<OutputIdentity> {
     Ok(OutputIdentity(
-        (*bytes.choose(&["A", "B", "C", "V"])?).into(),
+        (*bytes.choose(&["A", "B", "C", "V", "desk"])?).into(),
     ))
+}
+
+fn other_names(bytes: Bytes) -> Result<Vec<OutputIdentity>> {
+    let names = maybe(bytes, |bytes| {
+        Ok(vec![identity(bytes)?, OutputIdentity("desk".into())])
+    })?;
+    Ok(names.unwrap_or_default())
 }
 
 fn area(bytes: Bytes) -> Result<Rect> {
@@ -765,10 +772,11 @@ impl Desk {
 
     fn output_reference(&self, bytes: Bytes) -> Result<OutputRef> {
         Ok(
-            match (bytes.int_in_range(0..=3)?, self.some_output(bytes)?) {
+            match (bytes.int_in_range(0..=4)?, self.some_output(bytes)?) {
                 (0, _) => OutputRef::Next,
                 (1, _) => OutputRef::Identity(identity(bytes)?),
                 (2, Some(output)) => OutputRef::Id(output),
+                (3, _) => OutputRef::Active,
                 _ => OutputRef::Toward(direction(bytes)?),
             },
         )
@@ -801,6 +809,7 @@ impl Desk {
                 Input::OutputAdded(NewOutput {
                     is_virtual: identity.0 == "V",
                     identity,
+                    other_names: other_names(bytes)?,
                     area: area(bytes)?,
                 })
             }
@@ -813,6 +822,10 @@ impl Desk {
                     usable: area.shrink(bytes.int_in_range(0..=40)?),
                 }
             }
+            (59, Some(output), _) => Input::OutputRenamed {
+                output,
+                other_names: other_names(bytes)?,
+            },
             (4, ..) => Input::Configured(settings(bytes)?),
             (5..=9, ..) => Input::WindowOpened(NewWindow {
                 workspace: maybe(bytes, |bytes| self.workspace_reference(bytes))?

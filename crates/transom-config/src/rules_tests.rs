@@ -20,6 +20,7 @@ fn is_about(rules: &Rules, window: &Identity<'_>) -> bool {
 
 const PLACE: Situation<'_> = Situation {
     output: "DP-1",
+    output_names: &[],
     workspace: 3,
     workspace_name: Some("web"),
     is_floating: false,
@@ -162,6 +163,12 @@ fn what_is_live_follows_the_state_of_the_window() {
         ..away
     };
     assert_eq!(requests(elsewhere), Some(FocusRequests::Allow));
+    let names = [OutputIdentity("DP-1".into())];
+    let renamed = Situation {
+        output_names: &names,
+        ..elsewhere
+    };
+    assert_eq!(requests(renamed), Some(FocusRequests::Ignore));
     let fourth = Situation {
         workspace: 4,
         workspace_name: None,

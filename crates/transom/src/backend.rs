@@ -11,9 +11,11 @@ use smithay::{
 use crate::{
     displays::Displays,
     memory::Memory,
+    monitors::{Head, Lit},
     nested::Nested,
     render::{DrawError, Element},
     schedule::Schedule,
+    switching::Pictures,
 };
 
 /// The place where the pictures go, together with the renderer that draws them.
@@ -75,6 +77,63 @@ impl Backend {
         match self {
             Self::Headless(_) | Self::Displays(_) => Transform::Normal,
             Self::Nested(_) => Transform::Flipped180,
+        }
+    }
+
+    /// The monitors that are connected, when they can be changed now. Otherwise
+    /// this returns nothing.
+    pub(crate) fn heads(&mut self) -> Option<Vec<Head>> {
+        match self {
+            Self::Headless(memory) => Some(memory.heads()),
+            Self::Nested(_) => None,
+            Self::Displays(displays) => displays.is_ready().then(|| displays.heads()),
+        }
+    }
+
+    /// Whether exactly these monitors can show something at the same time. This
+    /// changes nothing.
+    pub(crate) fn test(&mut self, wanted: &[Lit]) -> bool {
+        match self {
+            Self::Headless(memory) => memory.test(wanted),
+            Self::Nested(_) => false,
+            Self::Displays(displays) => displays.test(wanted),
+        }
+    }
+
+    /// Lets a monitor show something. Returns whether that worked.
+    pub(crate) fn turn_on(&mut self, output: &Output, lit: &Lit, pictures: &Pictures<'_>) -> bool {
+        match self {
+            Self::Headless(memory) => memory.turn_on(output, lit),
+            Self::Nested(_) => false,
+            Self::Displays(displays) => displays.turn_on(output, lit, pictures),
+        }
+    }
+
+    /// Gives a monitor another mode. Returns whether that worked. If not, it has
+    /// the mode before.
+    pub(crate) fn set_mode(&mut self, output: &Output, lit: &Lit, pictures: &Pictures<'_>) -> bool {
+        match self {
+            Self::Headless(memory) => memory.set_mode(output, lit),
+            Self::Nested(_) => false,
+            Self::Displays(displays) => displays.set_mode(output, lit, pictures),
+        }
+    }
+
+    /// Lets a monitor show nothing any more.
+    pub(crate) fn turn_off(&mut self, output: &Output, pictures: &Pictures<'_>) {
+        match self {
+            Self::Headless(memory) => memory.remove(output),
+            Self::Nested(_) => {}
+            Self::Displays(displays) => displays.turn_off(output, pictures),
+        }
+    }
+
+    /// Lets all monitors sleep until the next frame.
+    pub(crate) fn darken(&mut self) {
+        match self {
+            Self::Headless(memory) => memory.darken(),
+            Self::Nested(_) => {}
+            Self::Displays(displays) => displays.darken(),
         }
     }
 

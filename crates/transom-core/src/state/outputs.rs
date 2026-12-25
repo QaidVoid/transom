@@ -1,6 +1,6 @@
 //! Outputs that appear, change and go away.
 
-use super::{Output, State};
+use super::{Absent, Output, State};
 use crate::{
     geometry::{Rect, nearest},
     id::{OutputId, WorkspaceId},
@@ -20,25 +20,26 @@ impl State {
         new: NewOutput,
         changes: &mut Changes,
     ) -> Result<(), Refusal> {
-        if self.live_output(&new.identity).is_some() {
+        let mut outputs = self.outputs.values();
+        if outputs.any(|output| output.identity == new.identity) {
             return Err(Refusal::OutputExists);
         }
         let id = self.ids.output();
         let identity = new.identity.clone();
         let is_visible = !new.is_virtual;
         let current = self.current_workspace();
-        self.outputs.insert(
-            id,
-            Output {
-                identity: new.identity,
-                area: new.area,
-                usable: new.area,
-                is_virtual: new.is_virtual,
-                strip: Strip::default(),
-            },
-        );
-
-        let returning = |workspace: &&Workspace| workspace.preferred.as_ref() == Some(&identity);
+        let output = Output {
+            identity: new.identity,
+            other_names: new.other_names,
+            area: new.area,
+            usable: new.area,
+            is_virtual: new.is_virtual,
+            strip: Strip::default(),
+        };
+        let returning = |workspace: &&Workspace| {
+            let preferred = workspace.preferred.as_ref();
+            preferred.is_some_and(|name| output.is_called(name))
+        };
         let is_waiting = |workspace: &&Workspace| is_visible && workspace.output.is_none();
         let arriving: Vec<_> = self
             .hosts()
@@ -49,11 +50,12 @@ impl State {
                 returning(&workspace) || is_waiting(&workspace)
             })
             .collect();
+        self.outputs.insert(id, output);
         for workspace in arriving {
             self.host(workspace, Some(id), changes);
         }
 
-        let before = self.absent.remove(&identity).unwrap_or_default();
+        let before = self.absent.remove(&identity).unwrap_or_default().strip;
         let brings_current = is_visible && self.workspaces[&current].output == Some(id);
         let strip = self.strip_mut(Some(id));
         strip.sort_like(&before.order);
@@ -87,18 +89,39 @@ impl State {
         Ok(())
     }
 
+    pub(super) fn rename_output(
+        &mut self,
+        id: OutputId,
+        other_names: Vec<OutputIdentity>,
+        changes: &mut Changes,
+    ) -> Result<(), Refusal> {
+        let output = self.outputs.get_mut(&id).ok_or(Refusal::NoSuchOutput)?;
+        changes.workspaces |= output.other_names != other_names;
+        output.other_names = other_names;
+        Ok(())
+    }
+
     pub(super) fn remove_output(
         &mut self,
         id: OutputId,
         changes: &mut Changes,
     ) -> Result<(), Refusal> {
         let output = self.outputs.get(&id).ok_or(Refusal::NoSuchOutput)?;
-        let (identity, strip) = (output.identity.clone(), output.strip.clone());
+        let Output {
+            identity,
+            other_names,
+            strip,
+            ..
+        } = output.clone();
         for workspace in &strip.order {
             self.host(*workspace, self.shelter(*workspace, id), changes);
         }
         self.outputs.remove(&id);
-        self.absent.insert(identity, strip.clone());
+        let absent = Absent {
+            other_names,
+            strip: strip.clone(),
+        };
+        self.absent.insert(identity, absent);
         changes.arrange.remove(&id);
         changes.workspaces = true;
 
@@ -130,13 +153,19 @@ impl State {
             .map(|(id, _)| id)
     }
 
-    pub(super) fn find_output(&self, reference: &OutputRef) -> Result<OutputId, Refusal> {
+    /// The output that is meant.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is none.
+    pub fn find_output(&self, reference: &OutputRef) -> Result<OutputId, Refusal> {
         match reference {
             OutputRef::Id(id) if self.outputs.contains_key(id) => Ok(*id),
             OutputRef::Id(_) => Err(Refusal::NoSuchOutput),
             OutputRef::Identity(identity) => {
                 self.live_output(identity).ok_or(Refusal::NoSuchOutput)
             }
+            OutputRef::Active => self.active.ok_or(Refusal::NoSuchOutput),
             OutputRef::Next => {
                 let active = self.active.ok_or(Refusal::NoSuchOutput)?;
                 let visible = self.outputs().filter(|(_, output)| !output.is_virtual);
@@ -164,15 +193,16 @@ impl State {
     /// Forgets the outputs that no workspace would return to.
     pub(super) fn forget_outputs(&mut self) {
         let workspaces = &self.workspaces;
-        self.absent.retain(|identity, _| {
-            let mut preferred = workspaces.values().map(|other| other.preferred.as_ref());
-            preferred.any(|preferred| preferred == Some(identity))
+        self.absent.retain(|identity, absent| {
+            let mut preferred = workspaces.values().filter_map(|it| it.preferred.as_ref());
+            preferred.any(|name| name == identity || absent.other_names.contains(name))
         });
     }
 
-    pub(super) fn live_output(&self, identity: &OutputIdentity) -> Option<OutputId> {
-        self.outputs()
-            .find(|(_, output)| output.identity == *identity)
-            .map(|(id, _)| id)
+    /// The output with this identity, or else the one with this other name.
+    pub(super) fn live_output(&self, name: &OutputIdentity) -> Option<OutputId> {
+        let exact = self.outputs().find(|(_, output)| output.identity == *name);
+        let named = || self.outputs().find(|(_, output)| output.is_called(name));
+        exact.or_else(named).map(|(id, _)| id)
     }
 }

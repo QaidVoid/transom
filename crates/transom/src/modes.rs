@@ -19,6 +19,13 @@ pub(crate) struct Offer {
     pub(crate) is_interlaced: bool,
 }
 
+impl Offer {
+    /// How many pixels it shows in a second, in thousandths.
+    pub(crate) fn rate(self) -> i64 {
+        i64::from(self.size.0) * i64::from(self.size.1) * i64::from(self.refresh)
+    }
+}
+
 /// The position of the wanted mode among the offers. Returns nothing when there
 /// is none like it.
 pub(crate) fn wanted(offers: &[Offer], mode: OutputMode) -> Option<usize> {

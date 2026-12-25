@@ -345,6 +345,7 @@ impl State {
             false => KeyState::Released,
         };
         let mut is_cancelled = false;
+        let is_waking = is_pressed && self.wake_monitors();
         let answer = handle.input_intercept(
             KeyboardSource::MAIN,
             self,
@@ -361,6 +362,10 @@ impl State {
                 if terminal.is_some() {
                     state.keyboard.matcher.take(Held::Key(code.raw()));
                     state.terminal = terminal;
+                    return Answer::Take;
+                }
+                if is_waking {
+                    state.keyboard.matcher.take(Held::Key(code.raw()));
                     return Answer::Take;
                 }
                 let modifiers = [&before, after].map(|it| modifiers(it, is_nested));
@@ -575,6 +580,19 @@ impl State {
                 Command::UseLayout(choice) => self.choose_layout(choice),
                 Command::ToggleInhibit => self.toggle_inhibit(),
                 Command::FreePointer => self.free_pointer(self.windows.now()),
+                Command::TurnMonitorsOff => self.turn_monitors_off(),
+                Command::ChangeOutput {
+                    output,
+                    change,
+                    confirm,
+                } => {
+                    let now = self.windows.now();
+                    if let Err(error) = self.change_output(output, *change, *confirm, now) {
+                        warn!(%error, "an output was not changed");
+                    }
+                }
+                Command::KeepOutputs => self.monitors.keep(),
+                Command::RestoreOutputs => self.monitors.restore(),
                 Command::EnterMode(_) | Command::LeaveMode | Command::Drag(_) => {}
             }
         }

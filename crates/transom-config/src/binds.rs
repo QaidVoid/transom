@@ -4,12 +4,15 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use stav::{AttrPath, Diagnostic, Evaluated, FileDiagnostic, SourceSpan};
-use transom_core::{Action, Change, DragKind, FloatCommand, WindowCommand, WorkspaceRef};
+use transom_core::{
+    Action, Change, DragKind, FloatCommand, OutputRef, WindowCommand, WorkspaceRef,
+};
 
 use crate::{
     action,
     keyboard::LayoutChoice,
     keys::{self, Modifiers, Stroke},
+    outputs::OutputChange,
 };
 
 /// How many errors get a suggestion. Finding one is slow, and nobody reads
@@ -17,7 +20,7 @@ use crate::{
 const MAX_SUGGESTIONS: usize = 20;
 
 /// All binds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Binds {
     /// The binds outside of any mode.
     pub main: Vec<Bind>,
@@ -28,7 +31,7 @@ pub struct Binds {
 }
 
 /// A set of binds that replaces the main ones while it is active.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Mode {
     /// The binds of the mode.
     pub binds: Vec<Bind>,
@@ -38,7 +41,7 @@ pub struct Mode {
 }
 
 /// Keys and what they do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Bind {
     /// What has to be pressed, one after the other. There is at least one, and
     /// no bind of the same mode starts with the keys of another one.
@@ -59,7 +62,7 @@ pub struct Bind {
 }
 
 /// Something that a bind does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Changes the windows or workspaces.
     Model(Action),
@@ -73,6 +76,22 @@ pub enum Command {
     /// Takes the pointer back from the program that locked it or keeps it inside
     /// of a region.
     FreePointer,
+    /// Turns all monitors off until the user presses or moves something.
+    TurnMonitorsOff,
+    /// Changes an output until the session ends.
+    ChangeOutput {
+        /// The output. One that is off can only be named.
+        output: OutputRef,
+        /// What becomes different.
+        change: OutputChange,
+        /// Whether the change goes away again unless
+        /// [`KeepOutputs`](Self::KeepOutputs) follows soon.
+        confirm: bool,
+    },
+    /// Keeps the changes of outputs that would go away.
+    KeepOutputs,
+    /// Takes the changes of outputs back that would go away.
+    RestoreOutputs,
     /// Makes the mode with this name active. It exists.
     EnterMode(String),
     /// Goes back to the main binds.
